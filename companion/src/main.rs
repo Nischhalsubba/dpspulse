@@ -4,6 +4,46 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
+
+// ---------- bulletproof logging / visibility ----------
+fn log_paths() -> Vec<PathBuf> {
+    let mut v = Vec::new();
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(d) = exe.parent() { v.push(d.join("dpspulse.log")); }
+    }
+    let base = std::env::var("APPDATA").map(PathBuf::from).unwrap_or_else(|_| std::env::temp_dir());
+    v.push(base.join("DPSPULSE").join("dpspulse.log"));
+    v
+}
+fn log(msg: &str) {
+    println!("{msg}");
+    let _ = std::io::stdout().flush();
+    let ts = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    for path in log_paths() {
+        if let Some(d) = path.parent() { let _ = std::fs::create_dir_all(d); }
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+            let _ = writeln!(f, "[{ts}] {msg}");
+        }
+    }
+}
+#[cfg(target_os = "windows")]
+fn message_box(title: &str, text: &str) {
+    #[link(name = "user32")]
+    extern "system" { fn MessageBoxW(h: *mut std::ffi::c_void, t: *const u16, c: *const u16, ty: u32) -> i32; }
+    let t: Vec<u16> = text.encode_utf16().chain([0]).collect();
+    let c: Vec<u16> = title.encode_utf16().chain([0]).collect();
+    unsafe { MessageBoxW(std::ptr::null_mut(), t.as_ptr(), c.as_ptr(), 0x10); } // MB_ICONERROR
+}
+#[cfg(not(target_os = "windows"))]
+fn message_box(_t: &str, _x: &str) {}
+static FATAL: AtomicBool = AtomicBool::new(false);
+fn fatal(msg: &str) { FATAL.store(true, Ordering::SeqCst);
+    log(&format!("ERROR: {msg}"));
+    log("If this keeps happening, send dpspulse.log (next to DPSPULSE.exe) as a screenshot/file.");
+    message_box("DPSPULSE error", &format!("{msg}\n\nDetails written to dpspulse.log next to DPSPULSE.exe — please send that file/screenshot."));
+    pause("DPSPULSE stopped. See error above.");
+}
+
 fn pause(msg: &str) {
     println!("\n{msg}");
     print!("\nPress Enter to close...");
@@ -36,8 +76,8 @@ fn pick_folder() -> Option<PathBuf> {
             $d.ShowNewFolderButton = $false; \
             if ($d.ShowDialog() -eq 'OK') { Write-Output $d.SelectedPath }";
         let out = std::process::Command::new("powershell")
-            .args(["-NoProfile", "-STA", "-Command", script]).output().ok()?;
-        let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            .args(["-NoProfile","-ExecutionPolicy","Bypass","-STA","-Command", script]).output().map_err(|e|{log(&format!("picker failed to start powershell: {e}"));e}).ok()?;
+        log(&format!("picker exit={:?} stdout={:?} stderr={:?}", out.status.code(), String::from_utf8_lossy(&out.stdout).trim(), String::from_utf8_lossy(&out.stderr).trim())); let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
         if s.is_empty() { None } else { Some(PathBuf::from(s)) }
     }
     #[cfg(not(target_os = "windows"))]
@@ -46,15 +86,17 @@ fn pick_folder() -> Option<PathBuf> {
 fn open_browser(url: &str) {
     // rundll32 avoids cmd.exe splitting the URL at '&' (old bug: ?live=...&code= broke)
     #[cfg(target_os = "windows")]
-    { let _ = std::process::Command::new("rundll32")
-        .args(["url.dll,FileProtocolHandler", url]).spawn(); }
+    { match std::process::Command::new("rundll32").args(["url.dll,FileProtocolHandler", url]).spawn() {
+        Ok(c) => log(&format!("browser open spawned pid={} url={url}", c.id())),
+        Err(e) => log(&format!("browser open FAILED {e} — open manually: {url}")),
+      } }
     #[cfg(target_os = "macos")]
     { let _ = std::process::Command::new("open").arg(url).spawn(); }
     #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
     { let _ = std::process::Command::new("xdg-open").arg(url).spawn(); }
 }
 
-fn main() {
+fn run() {
     let args: Vec<String> = std::env::args().collect();
     let get = |flag: &str| args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1)).cloned();
     let has = |flag: &str| args.iter().any(|a| a == flag);
@@ -84,7 +126,7 @@ fn main() {
         }
     };
     if !has("--replay") && folder.is_none() {
-        pause("No folder chosen, so DPSPULSE cannot read live logs yet.\n\
+        fatal("No folder chosen, so DPSPULSE cannot read live logs yet.\n\
                Run DPSPULSE again and pick: Neverwinter\\Live\\logs\\GameClient\n\
                (the folder that contains combatlog_*.log files).\n\
                Tip: in game type /combatlog 1 first so the folder/file exists.");
@@ -92,7 +134,7 @@ fn main() {
     }
     if let Some(f) = &folder {
         if !f.is_dir() {
-            pause(&format!("Folder not found: {}\nCheck the path and run again with --pick.", f.display()));
+            fatal(&format!("Folder not found: {}\nCheck the path and run again with --pick.", f.display()));
             return;
         }
         match newest_log(f) {
@@ -111,7 +153,7 @@ fn main() {
     let bound = match serve_ws(WsConfig { port, pairing_code: code.clone(), allowed_origins: origins }, sh.clone(), stop.clone()) {
         Ok(p) => p,
         Err(e) => {
-            pause(&format!("Could not start live sync on 127.0.0.1:{port} ({e}).\n\
+            fatal(&format!("Could not start live sync on 127.0.0.1:{port} ({e}).\n\
                             DPSPULSE is probably already running — close the other DPSPULSE window first."));
             return;
         }
@@ -139,8 +181,12 @@ fn main() {
                 if let Some(f) = &folder { cmd.arg("--folder").arg(f); }
                 cmd.arg("--code").arg(&code);
                 match cmd.spawn() {
-                    Ok(_) => println!("✓ Overlay started (top-left, always on top)"),
-                    Err(e) => println!("! Overlay failed to start: {e}"),
+                    Ok(mut child) => { log(&format!("✓ Overlay started pid={}", child.id()));
+                        std::thread::spawn(move || match child.wait() {
+                            Ok(st) => log(&format!("! Overlay exited code={:?} — web sync still works. Check dpspulse-overlay.log", st.code())),
+                            Err(e) => log(&format!("! Overlay wait failed: {e}")),
+                        }); }
+                    Err(e) => log(&format!("! Overlay failed to start: {e}")),
                 }
             } else { println!("! overlay.exe not found next to DPSPULSE — web sync still works"); }
         }
@@ -167,6 +213,24 @@ fn main() {
             if log.is_empty() { "waiting for combatlog_*.log (/combatlog 1 in game)".into() } else { log });
         if clients == 0 {
             println!("         No web client yet — open: {live_url}");
+        }
+    }
+}
+
+fn main() {
+    log("=== DPSPULSE starting ===");
+    if let Ok(exe) = std::env::current_exe() { log(&format!("exe: {}", exe.display())); }
+    log(&format!("args: {:?}", std::env::args().collect::<Vec<_>>()));
+    std::panic::set_hook(Box::new(|info| {
+        log(&format!("PANIC: {info}"));
+    }));
+    match std::panic::catch_unwind(run) {
+        Ok(()) => { log("DPSPULSE exited normally."); if !FATAL.load(Ordering::SeqCst) { pause("DPSPULSE finished."); } }
+        Err(e) => {
+            let m = if let Some(s) = e.downcast_ref::<&str>() { s.to_string() }
+                    else if let Some(s) = e.downcast_ref::<String>() { s.clone() }
+                    else { "unknown panic".into() };
+            fatal(&format!("DPSPULSE crashed: {m}"));
         }
     }
 }
