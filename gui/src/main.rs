@@ -50,6 +50,7 @@ fn log_file_paths() -> Vec<PathBuf> {
         if let Some(d) = exe.parent() { v.push(d.join("dpspulse.log")); }
     }
     v.push(config_dir().join("dpspulse.log"));
+    if let Ok(up)=std::env::var("USERPROFILE"){ v.push(PathBuf::from(up).join("Desktop").join("dpspulse.log")); }
     v
 }
 fn write_log(msg: &str) {
@@ -317,7 +318,9 @@ impl eframe::App for App {
                 .with_position([20.0, 20.0])
                 .with_always_on_top()
                 .with_decorations(true)
-                .with_taskbar(true);
+                .with_taskbar(true)
+        .with_position([120.0, 80.0])
+        .with_visible(true);
             ctx.show_viewport_immediate(
                 egui::ViewportId::from_hash_of("dpspulse-overlay"),
                 builder,
@@ -394,22 +397,26 @@ impl eframe::App for App {
 }
 
 fn main() {
-    write_log("=== DPSPULSE GUI launching ===");
-    std::panic::set_hook(Box::new(|info| write_log(&format!("PANIC: {info}"))));
+    write_log("=== DPSPULSE GUI launching (MSVC build) ===");
+    if std::env::args().any(|a| a=="--smoke") { write_log("smoke ok: early log works, exiting before GUI"); return; }
+    // Debug: create dpspulse-debug.txt beside exe or pass --debug for startup popup
+    let debug = std::env::args().any(|a| a=="--debug") || std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join("dpspulse-debug.txt").exists())).unwrap_or(false);
+    if debug { rfd::MessageDialog::new().set_title("DPSPULSE starting").set_description("Exe started OK. Log: dpspulse.log beside exe + Desktop. Click OK, GUI window should appear.").show(); }
+    std::panic::set_hook(Box::new(|info| { write_log(&format!("PANIC: {info}")); let _ = rfd::MessageDialog::new().set_title("DPSPULSE crashed").set_description(format!("{info}\n\nLog: dpspulse.log")).set_level(rfd::MessageLevel::Error).show(); }));
     let viewport = egui::ViewportBuilder::default()
         .with_title("DPSPULSE — Live combat, exact numbers")
         .with_inner_size([560.0, 680.0])
         .with_min_inner_size([480.0, 520.0])
-        .with_taskbar(true);
+        .with_taskbar(true)
+        .with_position([120.0, 80.0])
+        .with_visible(true);
     let options = eframe::NativeOptions { viewport, ..Default::default() };
-    let result = eframe::run_native("DPSPULSE", options, Box::new(|cc| {
-        let mut fonts = egui::FontDefinitions::default();
-        fonts.font_data.insert("Inter".into(), Arc::new(egui::FontData::from_static(
-            include_bytes!("../../overlay/assets/Inter-Regular.ttf"))));
-        fonts.families.entry(egui::FontFamily::Proportional).or_default().insert(0, "Inter".into());
-        cc.egui_ctx.set_fonts(fonts);
+    write_log("calling eframe::run_native (glow)");
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| eframe::run_native("DPSPULSE", options, Box::new(|cc| {
+        write_log("eframe app creator running");
+        let _ = cc;
         Ok(Box::new(App::new()))
-    }));
+    })))).unwrap_or_else(|_| Err(eframe::Error::AppCreation(Box::new(std::io::Error::new(std::io::ErrorKind::Other, "panic during GUI startup (see dpspulse.log)")))));
     if let Err(e) = result {
         write_log(&format!("GUI failed to start: {e}. Try updating GPU drivers."));
         // No console to print to: native error popup so failure is never silent.
