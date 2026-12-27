@@ -1,8 +1,9 @@
-//! DPSPULSE GUI — single exe, Windows subsystem (NO console/cmd flash).
+//! DPSPULSE GUI — single exe. Console subsystem so CI smoke test can wait for
+//! exit code (GUI subsystem leaves PowerShell $LASTEXITCODE null); console is
+//! hidden immediately on GUI launch, so user sees no cmd window.
 //! Embedded companion: tailer + localhost WS/dashboard server in-process threads.
 //! Folder picker (native dialog), remembered config, Start/Stop live,
 //! Open Local Dashboard / Open Web Sync, integrated overlay viewport.
-#![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
 use eframe::egui;
 use nw_companion::{gen_pairing_code, newest_log, serve_ws, tail_folder, Shared, WsConfig};
@@ -396,9 +397,17 @@ impl eframe::App for App {
     }
 }
 
+#[cfg(target_os = "windows")]
+fn hide_console() {
+    extern "system" { fn GetConsoleWindow() -> isize; fn ShowWindow(hwnd: isize, cmd: i32) -> i32; fn FreeConsole() -> i32; }
+    unsafe { let h = GetConsoleWindow(); if h != 0 { ShowWindow(h, 0); } FreeConsole(); }
+}
 fn main() {
+    let smoke = std::env::args().any(|a| a=="--smoke");
+    #[cfg(target_os = "windows")]
+    if !smoke { hide_console(); }
     write_log("=== DPSPULSE GUI launching (MSVC build) ===");
-    if std::env::args().any(|a| a=="--smoke") { write_log("smoke ok: early log works, exiting before GUI"); return; }
+    if smoke { write_log("smoke ok: early log works, exiting before GUI"); println!("DPSPULSE smoke ok"); return; }
     // Debug: create dpspulse-debug.txt beside exe or pass --debug for startup popup
     let debug = std::env::args().any(|a| a=="--debug") || std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join("dpspulse-debug.txt").exists())).unwrap_or(false);
     if debug { rfd::MessageDialog::new().set_title("DPSPULSE starting").set_description("Exe started OK. Log: dpspulse.log beside exe + Desktop. Click OK, GUI window should appear.").show(); }
