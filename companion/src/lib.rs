@@ -17,13 +17,16 @@ pub struct Shared {
     pub seq: AtomicU64,
     pub lines_recent: Mutex<Vec<(Instant, u64)>>, // for lines/sec
     pub log_file: Mutex<String>,
+    pub clients: AtomicU64,
+    pub lines_total: AtomicU64,
 }
 impl Shared {
     pub fn new() -> Arc<Self> {
         Arc::new(Self { agg: Mutex::new(Aggregator::new()), seq: AtomicU64::new(0),
-            lines_recent: Mutex::new(Vec::new()), log_file: Mutex::new(String::new()) })
+            lines_recent: Mutex::new(Vec::new()), log_file: Mutex::new(String::new()), clients: AtomicU64::new(0), lines_total: AtomicU64::new(0) })
     }
     pub fn feed(&self, line: &str) {
+        self.lines_total.fetch_add(1, Ordering::SeqCst);
         self.agg.lock().unwrap().feed_line(line);
         let now = Instant::now();
         let mut v = self.lines_recent.lock().unwrap();
@@ -236,6 +239,36 @@ pub fn serve_ws(cfg: WsConfig, sh: Arc<Shared>, stop: Arc<AtomicBool>) -> std::i
     Ok(port)
 }
 
+
+pub fn dashboard_html(code: &str, port: u16) -> String {
+    format!(r#"<!doctype html><meta charset=utf-8><title>DPSPULSE — Local Live</title>
+<style>body{{font-family:Inter,system-ui,sans-serif;background:#fafafa;color:#171717;margin:0;padding:24px}}
+.card{{background:#fff;border:1px solid #e5e5e5;border-radius:16px;padding:20px;max-width:960px;margin:0 auto 16px}}
+h1{{font-size:20px;margin:0}} .muted{{color:#737373;font-size:13px}} table{{width:100%;border-collapse:collapse}}
+td,th{{padding:8px;text-align:right;border-bottom:1px solid #eee}} td:first-child,th:first-child{{text-align:left}}
+.bar{{height:4px;background:#eee;border-radius:2px}} .fill{{height:4px;background:#6366f1;border-radius:2px}}
+button{{background:#171717;color:#fff;border:0;border-radius:999px;padding:10px 16px;cursor:pointer;font-weight:600}}
+.pill{{display:inline-block;padding:2px 10px;border-radius:999px;background:#dcfce7;color:#166534;font-size:12px;font-weight:600}}</style>
+<div class=card><h1>DPSPULSE <span class=muted>local live dashboard</span></h1>
+<p class=muted id=status>Connecting…</p>
+<p><button onclick="window.open('https://dpspulse.vercel.app/?live=ws://127.0.0.1:{port}/?code={code}','_blank')">Open in DPSPULSE Web (sync) ↗</button></p>
+<p class=muted>Pairing code: <b>{code}</b> · Local only — nothing uploaded. In game: /combatlog 1</p></div>
+<div class=card><div id=enc class=muted>No encounter yet</div><table><thead><tr><th># Player</th><th>Combat DPS</th><th>Damage</th><th>Crit</th><th>CA</th><th>Deaths</th></tr></thead><tbody id=rows></tbody></table>
+<p class=muted id=health></p></div>
+<script>
+const fmt=n=>n>=1e9?(n/1e9).toFixed(1)+'B':n>=1e6?(n/1e6).toFixed(1)+'M':n>=1e3?(n/1e3).toFixed(1)+'K':Math.round(n);
+function connect(){{const ws=new WebSocket('ws://127.0.0.1:{port}/?code={code}');
+ws.onopen=()=>status.innerHTML='<span class=pill>● Connected · Synced live</span>';
+ws.onclose=()=>{{status.textContent='Reconnecting…';setTimeout(connect,1000)}};
+ws.onmessage=e=>{{const d=JSON.parse(e.data);if(d.type!=='snapshot')return;
+enc.textContent=(d.encounter.name||'Idle')+' · '+Math.floor(d.encounter.elapsed_s/60)+'m '+Math.floor(d.encounter.elapsed_s%60)+'s · encounter '+d.encounter.id+'/'+d.encounter.count;
+const top=d.players[0]?.damage||1;
+rows.innerHTML=d.players.map((p,i)=>'<tr><td>'+(i+1)+' '+p.name+'<div class=bar><div class=fill style="width:'+(p.damage/top*100)+'%"></div></div></td><td><b>'+fmt(p.combat_dps)+'</b></td><td>'+fmt(p.damage)+'</td><td>'+(p.crit_rate*100).toFixed(1)+'%</td><td>'+(p.ca_rate*100).toFixed(1)+'%</td><td>'+p.deaths+'</td></tr>').join('')||'<tr><td colspan=6 class=muted>Waiting for combat… /combatlog 1 in game, then fight.</td></tr>';
+health.textContent='Log: '+(d.log_file||'waiting')+' · parsed '+d.parse_health.parsed+' · dropped '+d.parse_health.dropped+' · '+d.parse_health.lines_per_sec.toFixed(0)+' lines/s';}}}}
+connect();
+</script>"#)
+}
+
 fn handle_client(mut s: TcpStream, cfg: &WsConfig, sh: &Shared, stop: &AtomicBool) -> std::io::Result<()> {
     s.set_read_timeout(Some(Duration::from_secs(5)))?;
     let mut buf = [0u8; 8192];
@@ -247,6 +280,13 @@ fn handle_client(mut s: TcpStream, cfg: &WsConfig, sh: &Shared, stop: &AtomicBoo
         if i == 0 { path = line.split_whitespace().nth(1).unwrap_or("").to_string(); }
         else if let Some((k, v)) = line.split_once(':') { headers.insert(k.trim().to_lowercase(), v.trim().to_string()); }
     }
+    if !headers.contains_key("sec-websocket-key") {
+        // Local dashboard (same port/origin, no pairing friction locally)
+        let port = s.local_addr().map(|a| a.port()).unwrap_or(17321);
+        let body = dashboard_html(&cfg.pairing_code, port);
+        s.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body).as_bytes())?;
+        return Ok(());
+    }
     let code_ok = path.split("code=").nth(1).map(|c| c.split('&').next().unwrap_or("") == cfg.pairing_code).unwrap_or(false);
     if !code_ok || !cfg.origin_ok(headers.get("origin").map(|x| x.as_str())) {
         s.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n")?;
@@ -254,7 +294,8 @@ fn handle_client(mut s: TcpStream, cfg: &WsConfig, sh: &Shared, stop: &AtomicBoo
     }
     let key = headers.get("sec-websocket-key").cloned().unwrap_or_default();
     s.write_all(format!("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {}\r\n\r\n", ws_accept(&key)).as_bytes())?;
-    send_text(&mut s, "{\"v\":1,\"type\":\"hello\",\"parser\":\"nw-core 0.1.0\",\"paired\":true}")?;
+    sh.clients.fetch_add(1, Ordering::SeqCst);
+    let _r = (|| -> std::io::Result<()> { send_text(&mut s, "{\"v\":1,\"type\":\"hello\",\"parser\":\"nw-core 0.1.0\",\"paired\":true}")?;
     s.set_read_timeout(Some(Duration::from_millis(10)))?;
     while !stop.load(Ordering::SeqCst) {
         // drain client frames (ping/close); read-only stream
@@ -267,7 +308,9 @@ fn handle_client(mut s: TcpStream, cfg: &WsConfig, sh: &Shared, stop: &AtomicBoo
         if send_text(&mut s, &snapshot_json(sh)).is_err() { break; }
         std::thread::sleep(Duration::from_millis(250)); // 4x/sec
     }
-    Ok(())
+    Ok(()) })();
+    sh.clients.fetch_sub(1, Ordering::SeqCst);
+    _r
 }
 
 pub fn gen_pairing_code() -> String {

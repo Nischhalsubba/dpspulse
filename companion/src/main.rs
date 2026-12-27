@@ -1,41 +1,53 @@
 use nw_companion::*;
+use std::io::Write;
 use std::path::PathBuf;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
-fn candidate_folders() -> Vec<PathBuf> {
-    let mut v = Vec::new();
-    let suffixes = [
-        r"Games\Cryptic Studios\Neverwinter\Live\logs\GameClient",
-        r"Cryptic Studios\Neverwinter\Live\logs\GameClient",
-        r"Neverwinter\Live\logs\GameClient",
-        r"Arc\Neverwinter\Live\logs\GameClient",
-        r"Steam\steamapps\common\Neverwinter\Live\logs\GameClient",
-    ];
-    for drive in ["C:", "D:", "E:"] {
-        for base in [format!(r"{}\Users\Public", drive), format!(r"{}\Program Files", drive),
-                     format!(r"{}\Program Files (x86)", drive), drive.to_string()] {
-            for s in suffixes { v.push(PathBuf::from(format!(r"{}\{}", base, s))); }
-        }
-    }
-    if let Ok(home) = std::env::var("USERPROFILE") {
-        for s in suffixes { v.push(PathBuf::from(format!(r"{}\{}", home, s))); }
-    }
-    v
+fn pause(msg: &str) {
+    println!("\n{msg}");
+    print!("\nPress Enter to close...");
+    let _ = std::io::stdout().flush();
+    let mut l = String::new();
+    let _ = std::io::stdin().read_line(&mut l);
 }
-fn detect_folder() -> Option<PathBuf> {
-    // Prefer folder containing a combatlog, else existing folder
-    let cands = candidate_folders();
-    for c in &cands {
-        if let Ok(rd) = std::fs::read_dir(c) {
-            if rd.flatten().any(|e| e.file_name().to_string_lossy().starts_with("combatlog_")) { return Some(c.clone()); }
-        }
+fn config_path() -> PathBuf {
+    let base = std::env::var("APPDATA").map(PathBuf::from)
+        .unwrap_or_else(|_| std::env::temp_dir());
+    base.join("DPSPULSE").join("config.txt")
+}
+fn load_config() -> Option<PathBuf> {
+    let s = std::fs::read_to_string(config_path()).ok()?;
+    let p = PathBuf::from(s.trim());
+    if p.is_dir() { Some(p) } else { None }
+}
+fn save_config(p: &PathBuf) {
+    let c = config_path();
+    if let Some(d) = c.parent() { let _ = std::fs::create_dir_all(d); }
+    let _ = std::fs::write(&c, p.display().to_string());
+}
+/// Native folder picker (Windows: PowerShell FolderBrowserDialog, no deps).
+fn pick_folder() -> Option<PathBuf> {
+    #[cfg(target_os = "windows")]
+    {
+        let script = "Add-Type -AssemblyName System.Windows.Forms; \
+            $d = New-Object System.Windows.Forms.FolderBrowserDialog; \
+            $d.Description = 'Choose your Neverwinter log folder: Neverwinter\\Live\\logs\\GameClient (the folder containing combatlog_*.log files)'; \
+            $d.ShowNewFolderButton = $false; \
+            if ($d.ShowDialog() -eq 'OK') { Write-Output $d.SelectedPath }";
+        let out = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-STA", "-Command", script]).output().ok()?;
+        let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if s.is_empty() { None } else { Some(PathBuf::from(s)) }
     }
-    cands.into_iter().find(|c| c.is_dir())
+    #[cfg(not(target_os = "windows"))]
+    { None }
 }
 fn open_browser(url: &str) {
+    // rundll32 avoids cmd.exe splitting the URL at '&' (old bug: ?live=...&code= broke)
     #[cfg(target_os = "windows")]
-    { let _ = std::process::Command::new("cmd").args(["/C", "start", "", url]).spawn(); }
+    { let _ = std::process::Command::new("rundll32")
+        .args(["url.dll,FileProtocolHandler", url]).spawn(); }
     #[cfg(target_os = "macos")]
     { let _ = std::process::Command::new("open").arg(url).spawn(); }
     #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
@@ -46,59 +58,115 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     let get = |flag: &str| args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1)).cloned();
     let has = |flag: &str| args.iter().any(|a| a == flag);
+    println!("========================================");
+    println!("  DPSPULSE — Live combat, exact numbers");
+    println!("========================================");
+    println!("Neverwinter stores combat logs in:");
+    println!("  Neverwinter\\Live\\logs\\GameClient\\combatlog_YYYY-MM-DD_HH-MM-SS.log");
+    println!("In game type /combatlog 1 to start logging (file grows live).");
+    println!();
+
+    // 1) Folder: --folder > remembered config > YOU pick (no PC-wide search)
+    let folder: Option<PathBuf> = if let Some(f) = get("--folder") {
+        Some(PathBuf::from(f))
+    } else if has("--replay") {
+        None
+    } else if !has("--pick") && load_config().is_some() {
+        let f = load_config().unwrap();
+        println!("Using remembered log folder: {}", f.display());
+        println!("(run with --pick to choose a different folder)");
+        Some(f)
+    } else {
+        println!("Choose your GameClient log folder in the picker window...");
+        match pick_folder() {
+            Some(f) => { save_config(&f); println!("✓ Folder saved: {}", f.display()); Some(f) }
+            None => None,
+        }
+    };
+    if !has("--replay") && folder.is_none() {
+        pause("No folder chosen, so DPSPULSE cannot read live logs yet.\n\
+               Run DPSPULSE again and pick: Neverwinter\\Live\\logs\\GameClient\n\
+               (the folder that contains combatlog_*.log files).\n\
+               Tip: in game type /combatlog 1 first so the folder/file exists.");
+        return;
+    }
+    if let Some(f) = &folder {
+        if !f.is_dir() {
+            pause(&format!("Folder not found: {}\nCheck the path and run again with --pick.", f.display()));
+            return;
+        }
+        match newest_log(f) {
+            Some(l) => println!("✓ Newest log: {}", l.display()),
+            None => println!("! No combatlog_*.log in that folder yet — in game type /combatlog 1. DPSPULSE will pick it up automatically."),
+        }
+    }
+
+    // 2) WebSocket server (error = stay open with plain message, never flash-close)
     let port: u16 = get("--port").and_then(|v| v.parse().ok()).unwrap_or(17321);
     let code = get("--code").unwrap_or_else(gen_pairing_code);
     let mut origins: Vec<String> = vec!["https://dpspulse.vercel.app".into()];
     if let Some(o) = get("--origin") { origins.push(o); }
     let sh = Shared::new();
     let stop = Arc::new(AtomicBool::new(false));
-    let bound = serve_ws(WsConfig { port, pairing_code: code.clone(), allowed_origins: origins }, sh.clone(), stop.clone())
-        .expect("bind 127.0.0.1 — is DPSPULSE already running?");
-    let live_url = format!("https://dpspulse.vercel.app/?live=ws://127.0.0.1:{}/?code={}", bound, code);
-    println!("========================================");
-    println!("  DPSPULSE — Live combat, exact numbers");
-    println!("========================================");
+    let bound = match serve_ws(WsConfig { port, pairing_code: code.clone(), allowed_origins: origins }, sh.clone(), stop.clone()) {
+        Ok(p) => p,
+        Err(e) => {
+            pause(&format!("Could not start live sync on 127.0.0.1:{port} ({e}).\n\
+                            DPSPULSE is probably already running — close the other DPSPULSE window first."));
+            return;
+        }
+    };
+    let live_url = format!("http://127.0.0.1:{}/", bound);
+    let web_url = format!("https://dpspulse.vercel.app/?live=ws://127.0.0.1:{}/?code={}", bound, code);
 
+    // 3) Tail / replay
     if let Some(file) = get("--replay") {
         let speed: f64 = get("--speed").and_then(|v| v.parse().ok()).unwrap_or(10.0);
-        println!("Replaying {} at {}x", file, speed);
+        println!("Replaying {file} at {speed}x");
         let sh2 = sh.clone();
         std::thread::spawn(move || { let _ = replay(std::path::Path::new(&file), speed, &sh2); });
-    } else {
-        let folder = get("--folder").map(PathBuf::from).or_else(detect_folder);
-        match folder {
-            Some(f) => {
-                println!("✓ Log folder found: {}", f.display());
-                println!("  In game type /combatlog 1 if logging is not on yet.");
-                let sh2 = sh.clone(); let stop2 = stop.clone(); let f2 = f.clone();
-                std::thread::spawn(move || tail_folder(f2, sh2, stop2));
-                if has("--overlay") {
-                    if let Ok(exe) = std::env::current_exe() {
-                        let overlay = exe.with_file_name(if cfg!(windows) { "overlay.exe" } else { "overlay" });
-                        if overlay.exists() {
-                            let _ = std::process::Command::new(&overlay).arg("--folder").arg(&f).spawn();
-                            println!("✓ Overlay started");
-                        } else { println!("! overlay.exe not found next to companion — skipping overlay"); }
-                    }
+    } else if let Some(f) = folder.clone() {
+        let sh2 = sh.clone(); let stop2 = stop.clone();
+        std::thread::spawn(move || tail_folder(f, sh2, stop2));
+    }
+
+    // 4) Overlay (default ON for DPSPULSE launcher; --no-overlay to skip)
+    if !has("--no-overlay") {
+        if let Ok(exe) = std::env::current_exe() {
+            let overlay = exe.with_file_name(if cfg!(windows) { "overlay.exe" } else { "overlay" });
+            if overlay.exists() {
+                let mut cmd = std::process::Command::new(&overlay);
+                if let Some(f) = &folder { cmd.arg("--folder").arg(f); }
+                cmd.arg("--code").arg(&code);
+                match cmd.spawn() {
+                    Ok(_) => println!("✓ Overlay started (top-left, always on top)"),
+                    Err(e) => println!("! Overlay failed to start: {e}"),
                 }
-            }
-            None => {
-                println!("! Neverwinter log folder not found automatically.");
-                println!("  1. In game type /combatlog 1, play a minute, /combatlog 0");
-                println!("  2. Find combatlog_*.log under Neverwinter\\Live\\logs\\GameClient");
-                println!("  3. Re-run: companion.exe --folder \"C:\\path\\to\\GameClient\"");
-                println!("  Opening web upload mode meanwhile — drop your .log there.");
-            }
+            } else { println!("! overlay.exe not found next to DPSPULSE — web sync still works"); }
         }
     }
-    println!("✓ Live sync ready (pairing code {})", code);
+
+    // 5) Open web paired
+    println!("\n✓ Live sync ready. Pairing code: {code}");
+    println!("  Local dashboard: {live_url}");
+    println!("  DPSPULSE Web (optional sync): {web_url}");
     if !has("--no-open") {
-        println!("✓ Opening {} …", live_url);
-        println!("  Browser may ask Local Network permission — click Allow. Then you're synced.");
+        println!("✓ Opening local dashboard...");
         open_browser(&live_url);
-    } else {
-        println!("Open: {}", live_url);
     }
-    println!("Keep this window open while playing. Close it to stop.");
-    loop { std::thread::sleep(std::time::Duration::from_secs(3600)); }
+    println!("\nKeep this window open while playing. Close it to stop DPSPULSE.");
+    println!("Status updates every 5 seconds:\n");
+
+    // 6) Stay open with live status
+    loop {
+        std::thread::sleep(std::time::Duration::from_secs(5));
+        let clients = sh.clients.load(Ordering::SeqCst);
+        let lines = sh.lines_total.load(Ordering::SeqCst);
+        let log = sh.log_file.lock().unwrap().clone();
+        println!("[status] web clients connected: {clients} | log lines read: {lines} | log: {}",
+            if log.is_empty() { "waiting for combatlog_*.log (/combatlog 1 in game)".into() } else { log });
+        if clients == 0 {
+            println!("         No web client yet — open: {live_url}");
+        }
+    }
 }

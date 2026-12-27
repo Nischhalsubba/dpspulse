@@ -168,10 +168,25 @@ impl eframe::App for App {
     }
 }
 
-fn main() -> eframe::Result<()> {
+fn main() {
+    // error log next to exe so failures are never silent
+    std::panic::set_hook(Box::new(|info| {
+        if let Ok(exe) = std::env::current_exe() {
+            let _ = std::fs::write(exe.with_file_name("dpspulse-overlay.log"), format!("DPSPULSE Overlay crashed: {info}\n"));
+        }
+    }));
+    if let Err(e) = run() {
+        if let Ok(exe) = std::env::current_exe() {
+            let _ = std::fs::write(exe.with_file_name("dpspulse-overlay.log"), format!("DPSPULSE Overlay failed to start: {e}\nTry updating GPU drivers.\n"));
+        }
+        eprintln!("DPSPULSE Overlay failed: {e} (see dpspulse-overlay.log)");
+        #[cfg(windows)] { let mut l=String::new(); println!("Press Enter to close..."); let _=std::io::stdin().read_line(&mut l); }
+    }
+}
+fn run() -> eframe::Result<()> {
     let args: Vec<String> = std::env::args().collect();
     let get = |k: &str| args.windows(2).find(|w| w[0] == k).map(|w| w[1].clone());
-    let self_name = get("--self").unwrap_or_else(|| "PlayerOne".into());
+    let self_name = get("--self").unwrap_or_else(|| "You".into());
     let code = get("--code").unwrap_or_else(nw_companion::gen_pairing_code);
     let screenshot = get("--screenshot");
 
@@ -191,14 +206,17 @@ fn main() -> eframe::Result<()> {
         let _ = Ordering::SeqCst;
     }
 
-    let mut viewport = egui::ViewportBuilder::default()
-        .with_inner_size([300.0, 420.0])
-        .with_min_inner_size([260.0, 200.0])
-        .with_always_on_top() // Windows: WS_EX_TOPMOST via winit
-        .with_decorations(false)
-        .with_transparent(true)
-        .with_title("Neverwinter Live Overlay");
-    if screenshot.is_some() { viewport = viewport.with_decorations(true); }
+    // Visible-by-default: solid decorated window (transparent+borderless rendered
+    // invisible on some Windows/GPU combos). Click-through OFF by default.
+    let viewport = egui::ViewportBuilder::default()
+        .with_inner_size([320.0, 460.0])
+        .with_min_inner_size([280.0, 240.0])
+        .with_position([20.0, 20.0])
+        .with_always_on_top()
+        .with_decorations(true)
+        .with_transparent(false)
+        .with_taskbar(true)
+        .with_title("DPSPULSE Overlay");
 
     let options = eframe::NativeOptions { viewport, ..Default::default() };
     eframe::run_native("nw-overlay", options, Box::new(move |cc| {
@@ -210,7 +228,7 @@ fn main() -> eframe::Result<()> {
         cc.egui_ctx.set_fonts(fonts);
         Ok(Box::new(App {
             shared, self_name, code,
-            opacity: 0.95, click_through: false,
+            opacity: 1.0, click_through: false,
             frames: 0, screenshot, shot_sent: false,
         }))
     }))
