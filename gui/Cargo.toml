@@ -1,0 +1,21 @@
+[package]
+name = "dpspulse-gui"
+version = "0.2.0"
+edition = "2021"
+description = "DPSPULSE GUI app: egui window, embedded companion server/tailer, no console"
+
+[[bin]]
+name = "DPSPULSE"
+path = "src/main.rs"
+
+[dependencies]
+eframe = { version = "0.32", default-features = false, features = ["glow", "default_fonts", "x11", "wayland"] }
+rfd = "0.15"
+nw-core = { path = "../core" }
+nw-companion = { path = "../companion" }
+nw-overlay = { path = "../overlay" }
+
+[profile.release]
+opt-level = 3
+lto = true
+strip = true
