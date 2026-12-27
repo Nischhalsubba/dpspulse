@@ -23,10 +23,12 @@ jobs:
       - name: Smoke test early log
         shell: pwsh
         run: |
-          $exe = "gui/target/x86_64-pc-windows-msvc/release/DPSPULSE.exe"
-          & $exe --smoke
-          if ($LASTEXITCODE -ne 0) { throw "smoke exit $LASTEXITCODE" }
-          Get-Content (Join-Path (Split-Path $exe) "dpspulse.log")
+          $exe = (Resolve-Path "gui/target/x86_64-pc-windows-msvc/release/DPSPULSE.exe").Path
+          $p = Start-Process $exe -ArgumentList "--smoke" -Wait -PassThru
+          Write-Host "smoke exit $($p.ExitCode)"
+          $log = Join-Path (Split-Path $exe) "dpspulse.log"
+          if (Test-Path $log) { Get-Content $log } else { Write-Host "no dpspulse.log beside exe" }
+          if ($p.ExitCode -ne 0) { throw "smoke exit $($p.ExitCode)" }
       - name: Package zip (one exe + README)
         shell: pwsh
         run: |
