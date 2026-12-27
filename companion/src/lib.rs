@@ -19,25 +19,39 @@ pub struct Shared {
     pub log_file: Mutex<String>,
     pub clients: AtomicU64,
     pub lines_total: AtomicU64,
+    pub status: Mutex<String>,
+    pub last_line_unix: AtomicU64,
 }
 impl Shared {
     pub fn new() -> Arc<Self> {
         Arc::new(Self { agg: Mutex::new(Aggregator::new()), seq: AtomicU64::new(0),
-            lines_recent: Mutex::new(Vec::new()), log_file: Mutex::new(String::new()), clients: AtomicU64::new(0), lines_total: AtomicU64::new(0) })
+            lines_recent: Mutex::new(Vec::new()), log_file: Mutex::new(String::new()), clients: AtomicU64::new(0), lines_total: AtomicU64::new(0),
+            status: Mutex::new("Waiting for new log — type /combatlog 1 in game".into()), last_line_unix: AtomicU64::new(0) })
     }
     pub fn feed(&self, line: &str) {
         self.lines_total.fetch_add(1, Ordering::SeqCst);
+        self.last_line_unix.store(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0), Ordering::SeqCst);
         self.agg.lock().unwrap().feed_line(line);
         let now = Instant::now();
         let mut v = self.lines_recent.lock().unwrap();
         v.push((now, 1));
         v.retain(|(t, _)| now.duration_since(*t) < Duration::from_secs(5));
     }
-    fn lines_per_sec(&self) -> f64 {
+    pub fn lines_per_sec(&self) -> f64 {
         let now = Instant::now();
         let v = self.lines_recent.lock().unwrap();
         let n: u64 = v.iter().filter(|(t, _)| now.duration_since(*t) < Duration::from_secs(5)).map(|(_, c)| c).sum();
         n as f64 / 5.0
+    }
+    pub fn set_status(&self, msg: impl Into<String>) { *self.status.lock().unwrap() = msg.into(); }
+    pub fn status(&self) -> String { self.status.lock().unwrap().clone() }
+    /// Reset encounter/session aggregates. Tailer offset stays at EOF, so only
+    /// lines appended after the reset are counted — a fresh recording.
+    pub fn reset_session(&self) {
+        *self.agg.lock().unwrap() = Aggregator::new();
+        self.lines_total.store(0, Ordering::SeqCst);
+        self.lines_recent.lock().unwrap().clear();
+        self.last_line_unix.store(0, Ordering::SeqCst);
     }
 }
 
@@ -69,9 +83,9 @@ pub fn snapshot_json(sh: &Shared) -> String {
             p.crit_rate(), p.ca_rate(), p.deaths,
             if total_dmg > 0.0 { p.damage / total_dmg } else { 0.0 }, top.join(",")));
     }
-    format!("{{\"v\":1,\"seq\":{},\"type\":\"snapshot\",\"log_file\":\"{}\",\"encounter\":{{\"id\":{},\"name\":\"{}\",\"elapsed_s\":{:.1},\"state\":\"{}\",\"count\":{}}},\"players\":[{}],\"parse_health\":{{\"lines_per_sec\":{:.1},\"parsed\":{},\"dropped\":{}}}}}",
+    format!("{{\"v\":1,\"seq\":{},\"type\":\"snapshot\",\"log_file\":\"{}\",\"encounter\":{{\"id\":{},\"name\":\"{}\",\"elapsed_s\":{:.1},\"state\":\"{}\",\"count\":{}}},\"players\":[{}],\"parse_health\":{{\"lines_per_sec\":{:.1},\"parsed\":{},\"dropped\":{}}},\"live_status\":\"{}\",\"last_line_unix\":{}}}",
         seq, esc(&sh.log_file.lock().unwrap()), eid, esc(&ename), elapsed, estate, encs.len(),
-        players, sh.lines_per_sec(), agg.parsed, agg.dropped)
+        players, sh.lines_per_sec(), agg.parsed, agg.dropped, esc(&sh.status()), sh.last_line_unix.load(Ordering::SeqCst))
 }
 
 // ---------- tailer ----------
@@ -89,38 +103,104 @@ pub fn newest_log(folder: &Path) -> Option<PathBuf> {
     best.map(|(_, p)| p)
 }
 
-/// Tail folder's newest combatlog_*.log forever (until stop). 100ms poll,
-/// byte offset + partial-line buffer, auto-switch on newer file, truncation reset.
-pub fn tail_folder(folder: PathBuf, sh: Arc<Shared>, stop: Arc<AtomicBool>) {
-    let mut current: Option<PathBuf> = None;
-    let mut offset: u64 = 0;
-    let mut partial = String::new();
-    while !stop.load(Ordering::SeqCst) {
-        if let Some(newest) = newest_log(&folder) {
-            if current.as_ref() != Some(&newest) {
-                // switch: start at end of new file? No — from start if first, end if rotation mid-session keeps live-only.
-                offset = if current.is_none() { 0 } else { std::fs::metadata(&newest).map(|m| m.len()).unwrap_or(0) };
-                partial.clear();
-                *sh.log_file.lock().unwrap() = newest.display().to_string();
-                current = Some(newest);
-            }
+fn file_name(p: &Path) -> String {
+    p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| p.display().to_string())
+}
+fn log_files(folder: &Path) -> Vec<PathBuf> {
+    let mut v = Vec::new();
+    if let Ok(rd) = std::fs::read_dir(folder) {
+        for e in rd.flatten() {
+            let p = e.path();
+            let name = file_name(&p);
+            if name.starts_with("combatlog_") && name.ends_with(".log") { v.push(p); }
         }
-        if let Some(path) = &current {
-            if let Ok(mut f) = File::open(path) {
-                let len = f.metadata().map(|m| m.len()).unwrap_or(0);
-                if len < offset { offset = 0; partial.clear(); } // truncated/rotated
-                if len > offset && f.seek(SeekFrom::Start(offset)).is_ok() {
-                    let mut buf = Vec::new();
-                    if f.read_to_end(&mut buf).is_ok() {
-                        offset = len;
-                        partial.push_str(&String::from_utf8_lossy(&buf));
-                        while let Some(i) = partial.find('\n') {
-                            let line: String = partial.drain(..=i).collect();
-                            sh.feed(line.trim_end_matches(['\r', '\n']));
-                        }
-                    }
+    }
+    v
+}
+
+/// Read appended bytes from `path` at `offset`, feeding complete lines.
+/// Returns new offset. Label is "Catching up" for existing content, then live.
+fn drain(path: &Path, offset: &mut u64, partial: &mut String, sh: &Shared) {
+    if let Ok(mut f) = File::open(path) {
+        let len = f.metadata().map(|m| m.len()).unwrap_or(0);
+        if len < *offset { *offset = 0; partial.clear(); sh.reset_session(); } // truncated/replaced
+        if len > *offset && f.seek(SeekFrom::Start(*offset)).is_ok() {
+            let mut buf = Vec::new();
+            if f.read_to_end(&mut buf).is_ok() {
+                *offset = len;
+                partial.push_str(&String::from_utf8_lossy(&buf));
+                while let Some(i) = partial.find('\n') {
+                    let line: String = partial.drain(..=i).collect();
+                    sh.feed(line.trim_end_matches(['\r', '\n']));
                 }
             }
+        }
+    }
+}
+
+/// Tail a specific chosen log file: parse existing content (Catching up),
+/// then tail appended lines live (Recording live). Truncation resets session.
+pub fn tail_file(path: PathBuf, sh: Arc<Shared>, stop: Arc<AtomicBool>) {
+    *sh.log_file.lock().unwrap() = path.display().to_string();
+    sh.set_status(format!("Catching up: {}", file_name(&path)));
+    let (mut offset, mut partial) = (0u64, String::new());
+    drain(&path, &mut offset, &mut partial, &sh);
+    sh.set_status(format!("Recording live: {}", file_name(&path)));
+    while !stop.load(Ordering::SeqCst) {
+        drain(&path, &mut offset, &mut partial, &sh);
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// Watch folder for live recording (100ms poll = auto-switch within 1s):
+/// - No log yet: "Waiting for new log — type /combatlog 1 in game".
+/// - Existing latest log: parse it (Catching up), then tail appends (Recording live).
+/// - NEW combatlog_*.log created by /combatlog 1: reset session and switch to
+///   it from byte 0 — the new recording is captured from its first line.
+pub fn tail_folder(folder: PathBuf, sh: Arc<Shared>, stop: Arc<AtomicBool>) {
+    use std::collections::HashSet;
+    let mut known: HashSet<PathBuf> = log_files(&folder).into_iter().collect();
+    let mut current: Option<PathBuf> = newest_log(&folder);
+    let (mut offset, mut partial) = (0u64, String::new());
+    match &current {
+        Some(p) => {
+            *sh.log_file.lock().unwrap() = p.display().to_string();
+            sh.set_status(format!("Catching up: {}", file_name(p)));
+            drain(p, &mut offset, &mut partial, &sh);
+            sh.set_status(format!("Recording live: {} · Watching folder for new log (/combatlog 1 starts a fresh recording)", file_name(p)));
+        }
+        None => sh.set_status("Waiting for new log — type /combatlog 1 in game"),
+    }
+    while !stop.load(Ordering::SeqCst) {
+        // New file created since start / last check = fresh /combatlog 1 recording.
+        let files = log_files(&folder);
+        let fresh: Vec<&PathBuf> = files.iter().filter(|p| !known.contains(*p)).collect();
+        if let Some(newest_fresh) = fresh.iter().max_by_key(|p| {
+            std::fs::metadata(p).and_then(|m| m.modified()).unwrap_or(std::time::SystemTime::UNIX_EPOCH)
+        }) {
+            let p = (*newest_fresh).clone();
+            sh.reset_session();
+            offset = 0; partial.clear();
+            *sh.log_file.lock().unwrap() = p.display().to_string();
+            sh.set_status(format!("Catching up: {}", file_name(&p)));
+            drain(&p, &mut offset, &mut partial, &sh);
+            sh.set_status(format!("Recording live: {}", file_name(&p)));
+            current = Some(p);
+        }
+        known = files.into_iter().collect();
+        if let Some(p) = current.clone() {
+            let before = offset;
+            drain(&p, &mut offset, &mut partial, &sh);
+            if offset != before && !sh.status().starts_with("Recording live") {
+                sh.set_status(format!("Recording live: {}", file_name(&p)));
+            }
+        } else if let Some(p) = newest_log(&folder) {
+            // Log appeared while waiting (also caught as fresh above; belt & braces).
+            offset = 0; partial.clear();
+            *sh.log_file.lock().unwrap() = p.display().to_string();
+            drain(&p, &mut offset, &mut partial, &sh);
+            sh.set_status(format!("Recording live: {}", file_name(&p)));
+            current = Some(p);
         }
         std::thread::sleep(Duration::from_millis(100));
     }
@@ -264,7 +344,7 @@ ws.onmessage=e=>{{const d=JSON.parse(e.data);if(d.type!=='snapshot')return;
 enc.textContent=(d.encounter.name||'Idle')+' · '+Math.floor(d.encounter.elapsed_s/60)+'m '+Math.floor(d.encounter.elapsed_s%60)+'s · encounter '+d.encounter.id+'/'+d.encounter.count;
 const top=d.players[0]?.damage||1;
 rows.innerHTML=d.players.map((p,i)=>'<tr><td>'+(i+1)+' '+p.name+'<div class=bar><div class=fill style="width:'+(p.damage/top*100)+'%"></div></div></td><td><b>'+fmt(p.combat_dps)+'</b></td><td>'+fmt(p.damage)+'</td><td>'+(p.crit_rate*100).toFixed(1)+'%</td><td>'+(p.ca_rate*100).toFixed(1)+'%</td><td>'+p.deaths+'</td></tr>').join('')||'<tr><td colspan=6 class=muted>Waiting for combat… /combatlog 1 in game, then fight.</td></tr>';
-health.textContent='Log: '+(d.log_file||'waiting')+' · parsed '+d.parse_health.parsed+' · dropped '+d.parse_health.dropped+' · '+d.parse_health.lines_per_sec.toFixed(0)+' lines/s';}}}}
+health.textContent=(d.live_status||'')+' · Log: '+(d.log_file||'waiting')+' · parsed '+d.parse_health.parsed+' · dropped '+d.parse_health.dropped+' · '+d.parse_health.lines_per_sec.toFixed(0)+' lines/s';}}}}
 connect();
 </script>"#)
 }

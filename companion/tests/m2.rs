@@ -88,3 +88,32 @@ fn tail_partial_lines_and_rotation() {
     h.join().unwrap();
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn tail_folder_auto_switches_to_new_live_log() {
+    let dir = std::env::temp_dir().join(format!("nw-live-switch-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let line = |dmg: u32| format!("26:11:22:10:37:11.6::Gal,P[1 Gal@x],,*,Boss,C[3 Boss],Lashing Blade,Pn.a,Physical,,{dmg},2000\n");
+    std::fs::write(dir.join("combatlog_2026-01-01_00-00-00.log"), line(1000)).unwrap();
+    let sh = Shared::new();
+    let stop = Arc::new(AtomicBool::new(false));
+    let (d, s2, st) = (dir.clone(), sh.clone(), stop.clone());
+    let h = std::thread::spawn(move || tail_folder(d, s2, st));
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(sh.agg.lock().unwrap().players["Gal"].damage, 1000.0, "existing latest caught up");
+    assert!(sh.status().contains("Recording live"), "status: {}", sh.status());
+    // /combatlog 1 creates a NEW file: must reset + record from its first line
+    let f2 = dir.join("combatlog_2026-01-01_01-00-00.log");
+    std::fs::write(&f2, line(700)).unwrap();
+    std::thread::sleep(Duration::from_millis(600));
+    assert!(sh.log_file.lock().unwrap().contains("01-00-00"), "switched to new log");
+    assert_eq!(sh.agg.lock().unwrap().players["Gal"].damage, 700.0, "fresh session, first line counted");
+    // appended lines tail live
+    let mut f = std::fs::OpenOptions::new().append(true).open(&f2).unwrap();
+    f.write_all(line(300).as_bytes()).unwrap(); drop(f);
+    std::thread::sleep(Duration::from_millis(600));
+    assert_eq!(sh.agg.lock().unwrap().players["Gal"].damage, 1000.0, "appended line tailed live");
+    stop.store(true, std::sync::atomic::Ordering::SeqCst);
+    h.join().unwrap();
+    std::fs::remove_dir_all(&dir).ok();
+}
