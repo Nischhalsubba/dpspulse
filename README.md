@@ -1,1 +1,17 @@
-# dpspulse
+# DPSPULSE
+
+Live combat, exact numbers.
+
+Neverwinter live combat tracker: Rust parser core (native + WASM), localhost companion tailing the combat log and streaming snapshots, egui overlay, and OpenUI web dashboard (upload parsed in-browser, file never leaves device).
+
+## Layout
+- `core/` parser + aggregator, zero deps, WASM-safe
+- `companion/` log tailer + localhost WebSocket snapshots + replay
+- `overlay/` egui meter (add Inter font to overlay/assets/)
+- `openui/` web UI source (OpenUI components, Inter)
+- `web/` WASM verification
+- Docs: PLAN.md, GAME-AND-LOG.md, NW-HUB-ENGINE.md, NW-HUB-CLONE-SPEC.md, BRANDING.md
+
+Golden tests skip unless `DPSPULSE_GOLDEN_LOG=/path/to/combatlog.log` is set (logs are never committed).
+
+Unofficial fan project, not affiliated with Cryptic Studios / Arc Games.

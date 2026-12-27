@@ -1,0 +1,15 @@
+target/
+node_modules/
+*.log
+demo-*.html
+*.png
+*.zip
+*.exe
+dist-windows/
+frames.json
+real-log-analysis.json
+bundle.js
+bundle.css
+*.woff
+*.woff2
+*.ttf

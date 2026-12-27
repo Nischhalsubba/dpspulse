@@ -1,0 +1,16 @@
+[package]
+name = "nw-overlay"
+version = "0.1.0"
+edition = "2021"
+description = "Neverwinter live tracker M3 egui overlay (dark OpenUI-spec mirror)"
+
+[dependencies]
+eframe = { version = "0.32", default-features = false, features = ["glow", "default_fonts", "x11", "wayland"] }
+nw-core = { path = "../core" }
+nw-companion = { path = "../companion" }
+image = { version = "0.25", default-features = false, features = ["png"] }
+
+[profile.release]
+opt-level = 3
+lto = true
+strip = true

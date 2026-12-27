@@ -1,0 +1,13 @@
+[package]
+name = "nw-companion"
+version = "0.1.0"
+edition = "2021"
+description = "Neverwinter live tracker companion: log tailer + localhost WebSocket snapshots + replay (zero deps)"
+
+[dependencies]
+nw-core = { path = "../core" }
+
+[profile.release]
+opt-level = 3
+lto = true
+strip = true
