@@ -21,7 +21,7 @@ const params = new URLSearchParams(location.search);
 const liveUrl = params.get("live");
 
 function profileLang(f, mode) {
-  const me = f.players.find(p => p.name === "Ar-chew") || f.players[0] || {};
+  const me = f.players.find(p => p.name === "PlayerOne") || f.players[0] || {};
   const powers = (me.top_powers || []).map(p =>
     p.name + " " + (me.damage ? (100 * p.damage / me.damage).toFixed(1) : "0") + "%");
   const title = mode === "live" ? "LIVE paired" : "Parsed in your browser";
@@ -36,7 +36,7 @@ title = TextContent("Combat Log Parser", "large-heavy")
 callout = Callout("success", ${q(title)}, ${q(sub)})
 tabs = Tabs([tabProfile, tabPowers])
 tabProfile = TabItem("profile", "Player profile", [tags])
-tags = TagBlock(${strs([(me.name || "—") + (me.name === "Ar-chew" ? " (YOU)" : ""), "Damage " + B(me.damage || 0).toFixed(2) + "B", "Combat DPS " + M(me.combat_dps || 0).toFixed(2) + "M", "Crit " + Math.round(100 * (me.crit_rate || 0)) + "%", "CA " + Math.round(100 * (me.ca_rate || 0)) + "%", "Deaths " + (me.deaths || 0), "Hits " + (me.hits || 0).toLocaleString()])})
+tags = TagBlock(${strs([(me.name || "—") + (me.name === "PlayerOne" ? " (YOU)" : ""), "Damage " + B(me.damage || 0).toFixed(2) + "B", "Combat DPS " + M(me.combat_dps || 0).toFixed(2) + "M", "Crit " + Math.round(100 * (me.crit_rate || 0)) + "%", "CA " + Math.round(100 * (me.ca_rate || 0)) + "%", "Deaths " + (me.deaths || 0), "Hits " + (me.hits || 0).toLocaleString()])})
 tabPowers = TabItem("powers", "Top powers", [powers])
 powers = TagBlock(${strs(powers.length ? powers : ["—"])})
 `;
@@ -45,7 +45,7 @@ powers = TagBlock(${strs(powers.length ? powers : ["—"])})
 function webLang(f) {
   const top = f.players.slice(0, 8);
   const party = f.players.reduce((a, p) => a + p.damage, 0);
-  const me = f.players.find(p => p.name === "Ar-chew") || f.players[0] || {};
+  const me = f.players.find(p => p.name === "PlayerOne") || f.players[0] || {};
   const heal = [...f.players].sort((a, b) => b.healing - a.healing)[0] || {};
   const encs = (f.encounters && f.encounters.length ? f.encounters
     : [{ id: f.encounter.id, name: f.encounter.name, duration_s: f.encounter.elapsed_s, class: (f.encounter.state || "idle").toUpperCase() }]);
@@ -55,7 +55,7 @@ root = Dashboard([filters, lead, main, detail, bosses])
 $view = "all"
 filters = FilterBar([ChipFilter($view, [{value: "all", label: "Party"}, {value: "boss", label: "Encounters"}, {value: "pets", label: "Party Rotation"}, {value: "compare", label: "Compare"}, {value: "diag", label: "Diagnostics"}]), CompareToggle(${q(liveUrl ? "LIVE paired" : "Upload · local WASM")}, true)])
 lead = Section("", [Kpis([Kpi("Party damage (B)", ${B(party).toFixed(2)}, "number", null, null, ${q(f.encounter.count + " encounters · " + boss + " boss")}), Kpi("Combat time (min)", ${(f.combat_time_s ? f.combat_time_s / 60 : 0).toFixed(2)}, "number", null, null, "sum of encounter durations"), Kpi("Your Combat DPS (M)", ${M(me.combat_dps || 0).toFixed(2)}, "number", null, null, "damage / total encounter time"), Kpi("Top healing (B)", ${B(heal.healing || 0).toFixed(2)}, "number", null, null, ${q(heal.name || "")})])])
-main = Section("Party", [Row([Card("Players", [Table([Column("Player", ${strs(top.map(p => p.name === "Ar-chew" ? "Ar-chew (YOU)" : p.name))}, "primary"), Column("Damage (B)", ${nums(top.map(p => B(p.damage)))}, "bar", "number"), Column("Combat DPS (M)", ${nums(top.map(p => M(p.combat_dps)))}, "number", "number"), Column("Crit %", ${nums(top.map(p => Math.round(100 * p.crit_rate)))}, "number", "percent"), Column("CA %", ${nums(top.map(p => Math.round(100 * p.ca_rate)))}, "number", "percent"), Column("Deaths", ${nums(top.map(p => p.deaths))}, "number", "number", null, "down")], 10, false)], "two-thirds", "Pets folded into owner"), Card("Damage leaderboard", [Leaderboard(${strs(top.slice(0, 5).map(p => p.name))}, ${nums(top.slice(0, 5).map(p => B(p.damage)))}, "number")], "third", "Damage (B)")])])
+main = Section("Party", [Row([Card("Players", [Table([Column("Player", ${strs(top.map(p => p.name === "PlayerOne" ? "PlayerOne (YOU)" : p.name))}, "primary"), Column("Damage (B)", ${nums(top.map(p => B(p.damage)))}, "bar", "number"), Column("Combat DPS (M)", ${nums(top.map(p => M(p.combat_dps)))}, "number", "number"), Column("Crit %", ${nums(top.map(p => Math.round(100 * p.crit_rate)))}, "number", "percent"), Column("CA %", ${nums(top.map(p => Math.round(100 * p.ca_rate)))}, "number", "percent"), Column("Deaths", ${nums(top.map(p => p.deaths))}, "number", "number", null, "down")], 10, false)], "two-thirds", "Pets folded into owner"), Card("Damage leaderboard", [Leaderboard(${strs(top.slice(0, 5).map(p => p.name))}, ${nums(top.slice(0, 5).map(p => B(p.damage)))}, "number")], "third", "Damage (B)")])])
 detail = Section("Party Rotation", [Row([Card("Diagnostics", [KeyValues([KeyValue("Lines parsed", ${f.parse_health.parsed}, "number"), KeyValue("Dropped lines", ${f.parse_health.dropped}, "number"), KeyValue("Encounters", ${f.encounter.count}, "number"), KeyValue("Boss encounters", ${boss}, "number")])], "half", "Parse health"), Card("Damage share", [SegmentedBar(${strs(top.slice(0, 5).map(p => p.name))}, ${nums(top.slice(0, 5).map(p => B(p.damage)))}, "number")], "half", "Damage (B)")])])
 bosses = Section("Encounters", [Row([Card("Encounters", [Table([Column("Boss", ${strs(encs.map(e => "#" + e.id + " " + (e.name || "—")))}, "primary"), Column("Duration", ${strs(encs.map(e => mmss(e.duration_s || 0)))}), Column("Class", ${strs(encs.map(e => (e.class || "").toUpperCase()))}, "badge")], 10, false)], "full", "5s inactivity gap · Boss / Medium / Trash")])])
 `;
@@ -63,12 +63,12 @@ bosses = Section("Encounters", [Row([Card("Encounters", [Table([Column("Boss", $
 
 function overlayLang(f) {
   const top = f.players.slice(0, 5);
-  const me = f.players.find(p => p.name === "Ar-chew") || f.players[0] || {};
+  const me = f.players.find(p => p.name === "PlayerOne") || f.players[0] || {};
   const partyDps = f.players.reduce((a, p) => a + p.combat_dps, 0);
   return `
 root = Dashboard([head, meter])
 head = Section(${q((f.encounter.name || "Idle") + " · " + mmss(f.encounter.elapsed_s) + (liveUrl ? " · LIVE" : " · upload"))}, [Kpis([Kpi("Party DPS (M)", ${M(partyDps).toFixed(1)}, "number"), Kpi("Your crit %", ${Math.round(100 * (me.crit_rate || 0))}, "percent"), Kpi("Your CA %", ${Math.round(100 * (me.ca_rate || 0))}, "percent")])])
-meter = Section("Meter", [Row([Card("Meter — Combat DPS (M)", [Leaderboard(${strs(top.map(p => p.name === "Ar-chew" ? "Ar-chew (YOU)" : p.name))}, ${nums(top.map(p => M(p.combat_dps)))}, "number")], "full")])])
+meter = Section("Meter", [Row([Card("Meter — Combat DPS (M)", [Leaderboard(${strs(top.map(p => p.name === "PlayerOne" ? "PlayerOne (YOU)" : p.name))}, ${nums(top.map(p => M(p.combat_dps)))}, "number")], "full")])])
 `;
 }
 
