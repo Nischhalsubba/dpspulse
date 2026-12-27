@@ -17,7 +17,7 @@ import WASM_B64 from "./wasm-base64.js";
    per view from the detailed snapshot (CLONE-SCHEMA.md), defensively. */
 
 const params = new URLSearchParams(location.search);
-const liveUrl = params.get("live");
+const liveUrl = params.get("live") || (typeof window !== "undefined" ? window.__DPSPULSE_LIVE__ : null);
 const theme = { radius: "16px", radiusMd: "12px", radiusSm: "8px", spaceXs: "8px", spaceSm: "12px", spaceMd: "16px", spaceLg: "20px", spaceXl: "24px" };
 
 // ---------- defensive data helpers ----------
@@ -377,7 +377,7 @@ function App() {
         setStatus(tries ? "Reconnecting to DPSPULSE companion…" : "Connecting to DPSPULSE companion…");
         ws = new WebSocket(liveUrl);
         ws.onopen = () => { tries = 0; setStatus("● Connected · Syncing live — keep companion window open"); };
-        ws.onmessage = e => { const m = JSON.parse(e.data); if (m.type === "snapshot") { setSnap(m); setStatus("● Connected · Synced live · " + (m.parse_health?.parsed || 0).toLocaleString() + " lines parsed"); } };
+        ws.onmessage = e => { const m = JSON.parse(e.data); if (m.type === "snapshot") { setSnap(m); setStatus("● Connected · Synced live · " + (m.live_status || "") + " · " + (m.parse_health?.parsed || 0).toLocaleString() + " lines parsed"); } };
         ws.onerror = () => { try { ws.close(); } catch {} };
         ws.onclose = () => { if (!closed) { tries++; setStatus("○ Companion disconnected — retrying automatically… (is companion.exe running? Allow Local Network if asked)"); timer = setTimeout(connect, Math.min(5000, 500 * tries)); } };
       };
@@ -1268,7 +1268,7 @@ function App() {
               <input key="file" ref={fileRef} type="file" accept=".log,.txt" style={{ display: "none" }}
                 onChange={e => onFile(e.target.files[0])} />,
             ])}
-            {!data.hasDetail && note("Live snapshot (v1) — basic party view. Upload a log for the full detail: rotations, timelines, timing, diagnostics.")}
+            {!data.hasDetail && note("Waiting for combat data — full Players / Encounters / Diagnostics / Compare / Rotation views appear as lines arrive. In game: /combatlog 1")}
             {activeTab === "players" && view === "party" && partyControls()}
             {activeTab === "players" && view === "compare" && compareControls()}
             {activeTab === "players" && view === "player" && playerControls()}

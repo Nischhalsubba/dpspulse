@@ -57,6 +57,19 @@ impl Shared {
 
 fn esc(s: &str) -> String { s.replace('\\', "\\\\").replace('"', "\\\"") }
 
+/// Full NW Hub clone snapshot: detailed v2 (same as web upload) + live fields.
+/// Sent to dashboard clients at 1Hz (detailed payload); overlay reads Shared directly.
+pub fn snapshot_detailed_live_json(sh: &Shared) -> String {
+    let seq = sh.seq.fetch_add(1, Ordering::SeqCst) + 1;
+    let agg = sh.agg.lock().unwrap();
+    let mut j = nw_core::snapshot_detailed_json(&agg, seq, sh.lines_per_sec());
+    drop(agg);
+    j.pop(); // closing brace
+    j.push_str(&format!(",\"log_file\":\"{}\",\"live_status\":\"{}\",\"last_line_unix\":{}}}",
+        esc(&sh.log_file.lock().unwrap()), esc(&sh.status()), sh.last_line_unix.load(Ordering::SeqCst)));
+    j
+}
+
 pub fn snapshot_json(sh: &Shared) -> String {
     let seq = sh.seq.fetch_add(1, Ordering::SeqCst) + 1;
     let agg = sh.agg.lock().unwrap();
@@ -320,6 +333,15 @@ pub fn serve_ws(cfg: WsConfig, sh: Arc<Shared>, stop: Arc<AtomicBool>) -> std::i
 }
 
 
+pub const CLONE_JS: &str = concat!(include_str!("../assets/app-0.js.part"), include_str!("../assets/app-1.js.part"), include_str!("../assets/app-2.js.part"));
+pub const CLONE_CSS: &str = include_str!("../assets/app.css");
+
+/// Full NW Hub clone UI (same bundle as dpspulse.vercel.app), embedded in exe,
+/// fed live detailed snapshots from this companion. Works offline.
+pub fn clone_html(code: &str, port: u16) -> String {
+    format!(r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>DPSPULSE — Live combat, exact numbers</title><link rel="stylesheet" href="/app.css"><style>body{{font-family:Inter,sans-serif;margin:0}}</style></head><body><div id="app"><p style="padding:24px">Loading DPSPULSE…</p></div><script>window.__DPSPULSE_LIVE__="ws://127.0.0.1:{port}/?code={code}";</script><script src="/app.js"></script></body></html>"#)
+}
+
 pub fn dashboard_html(code: &str, port: u16) -> String {
     format!(r#"<!doctype html><meta charset=utf-8><title>DPSPULSE — Local Live</title>
 <style>body{{font-family:Inter,system-ui,sans-serif;background:#fafafa;color:#171717;margin:0;padding:24px}}
@@ -361,10 +383,19 @@ fn handle_client(mut s: TcpStream, cfg: &WsConfig, sh: &Shared, stop: &AtomicBoo
         else if let Some((k, v)) = line.split_once(':') { headers.insert(k.trim().to_lowercase(), v.trim().to_string()); }
     }
     if !headers.contains_key("sec-websocket-key") {
-        // Local dashboard (same port/origin, no pairing friction locally)
+        // Local dashboard = SAME full NW Hub clone as dpspulse.vercel.app,
+        // embedded in the exe (offline). /basic = simplified fallback, labelled.
         let port = s.local_addr().map(|a| a.port()).unwrap_or(17321);
-        let body = dashboard_html(&cfg.pairing_code, port);
-        s.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body).as_bytes())?;
+        let (ctype, body): (&str, String) = if path.starts_with("/app.js") {
+            ("text/javascript; charset=utf-8", CLONE_JS.to_string())
+        } else if path.starts_with("/app.css") {
+            ("text/css; charset=utf-8", CLONE_CSS.to_string())
+        } else if path.starts_with("/basic") {
+            ("text/html; charset=utf-8", dashboard_html(&cfg.pairing_code, port))
+        } else {
+            ("text/html; charset=utf-8", clone_html(&cfg.pairing_code, port))
+        };
+        s.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: {}\r\nContent-Length: {}\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n{}", ctype, body.len(), body).as_bytes())?;
         return Ok(());
     }
     let code_ok = path.split("code=").nth(1).map(|c| c.split('&').next().unwrap_or("") == cfg.pairing_code).unwrap_or(false);
@@ -385,8 +416,8 @@ fn handle_client(mut s: TcpStream, cfg: &WsConfig, sh: &Shared, stop: &AtomicBoo
             Ok(m) if m > 0 && (b[0] & 0x0f) == 8 => break, // close
             _ => {}
         }
-        if send_text(&mut s, &snapshot_json(sh)).is_err() { break; }
-        std::thread::sleep(Duration::from_millis(250)); // 4x/sec
+        if send_text(&mut s, &snapshot_detailed_live_json(sh)).is_err() { break; }
+        std::thread::sleep(Duration::from_millis(1000)); // detailed v2 at 1Hz
     }
     Ok(()) })();
     sh.clients.fetch_sub(1, Ordering::SeqCst);
