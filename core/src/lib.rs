@@ -283,13 +283,32 @@ impl TakenStats {
 }
 
 /// One grouped activation: same power+category hits within 1.0s of the
-/// group's first hit, categorized powers only (not Proc/Unknown).
+/// group's first hit. All categories are kept, including Proc and
+/// Unknown (rotation proc chips), capped at 20000 per player.
 #[derive(Debug, Clone)]
 pub struct Activation {
     pub t: f64,
     pub power: String,
     pub category: &'static str,
     pub damage: f64,
+    pub base: f64,
+    pub crit: bool,
+    pub flank: bool,
+    pub deflected: bool,
+    /// Counted hits folded into this group.
+    pub hits: u64,
+    /// Any hit in the group carried the `DoT` flag.
+    pub dot: bool,
+}
+
+/// One counted-damage hit dealt by a player (raw hit table / tooltip).
+/// `PlayerStats::raw_hits` keeps only the last 3000.
+#[derive(Debug, Clone)]
+pub struct RawHit {
+    pub t: f64,
+    pub power: String,
+    pub target: String,
+    pub applied: f64,
     pub base: f64,
     pub crit: bool,
     pub flank: bool,
@@ -328,6 +347,11 @@ pub struct PlayerStats {
     pub death_log: Vec<(f64, String)>,
     /// Counted damage per 5s bucket from the log's first event.
     pub timeline: Vec<f64>,
+    /// Counted damage taken per 5s bucket, same bucket origin as
+    /// `timeline` (the log's first event, `Aggregator::first_t`).
+    pub incoming_timeline: Vec<f64>,
+    /// Last <=3000 counted hits dealt, chronological (oldest drained).
+    pub raw_hits: Vec<RawHit>,
     pub activations: Vec<Activation>,
     /// Open activation group index by (power, category).
     open_activation: HashMap<(String, &'static str), usize>,
@@ -355,6 +379,29 @@ pub enum EncounterClass {
     Trash,
 }
 
+/// How an encounter segment appears to have ended, from `Kill`-flag
+/// events in `[start, end + 5]`. Heuristic: the log has no explicit
+/// encounter-end record.
+#[derive(Debug, Clone, PartialEq)]
+pub enum EncounterOutcome {
+    /// A Boss-ID target was killed in the window.
+    KillDetected,
+    /// No boss kill, but >=3 player deaths in the window
+    /// (>=2 for Boss-class segments).
+    WipeDetected,
+    Unknown,
+}
+
+impl EncounterOutcome {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            EncounterOutcome::KillDetected => "KillDetected",
+            EncounterOutcome::WipeDetected => "WipeDetected",
+            EncounterOutcome::Unknown => "Unknown",
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Encounter {
     pub start: f64,
@@ -364,6 +411,12 @@ pub struct Encounter {
     /// Distinct enemy target types beyond the named top target (`+N`).
     pub extra: usize,
     pub class: EncounterClass,
+    pub outcome: EncounterOutcome,
+    /// Player deaths (`Kill` flag on a player target) in
+    /// `[start, end + 5]`.
+    pub player_deaths: u64,
+    /// A Boss-ID target was killed in `[start, end + 5]`.
+    pub boss_killed: bool,
 }
 
 /// Split-pet row aggregate, keyed (owner, pet name) in the aggregator.
@@ -375,6 +428,9 @@ pub struct PetStats {
     pub flanks: u64,
     pub first_t: f64,
     pub last_t: f64,
+    /// Per-power breakdown for clickable pet detail.
+    pub powers: HashMap<String, PowerStats>,
+    pub max_hit: f64,
 }
 
 /// One counted-damage event, kept for encounter segmentation and the
@@ -435,6 +491,13 @@ pub struct Aggregator {
     pub archived_encounters: Vec<Encounter>,
     pub archived_enc_players: Vec<HashMap<String, EncPlayer>>,
     archived_until: f64,
+    /// Counted-damage hits per target (creature) name, for diagnostics.
+    /// Distinct names capped at 4096 so memory stays bounded.
+    pub entity_counts: HashMap<String, u64>,
+    /// (t, target_is_player, target_id contains "Boss") per `Kill`-flag
+    /// event; drives encounter outcome. Pruned on compaction once the
+    /// encounters they belong to are archived (outcome preserved there).
+    kill_events: Vec<(f64, bool, bool)>,
 }
 
 impl Aggregator {
@@ -489,6 +552,9 @@ impl Aggregator {
         for f in &e.flags {
             *self.flags.entry(f.clone()).or_default() += 1;
         }
+        if e.has_flag("Kill") {
+            self.kill_events.push((e.t, e.target_is_player(), e.target_id.contains("Boss")));
+        }
         // Deaths: Kill flag on a player target (any record type).
         if e.has_flag("Kill") && e.target_is_player() && !e.target.is_empty() {
             let killer = if !e.owner.is_empty() {
@@ -524,6 +590,11 @@ impl Aggregator {
                 }
             }
             _ if is_counted_damage(e) => {
+                if !e.target.is_empty()
+                    && (self.entity_counts.len() < 4096 || self.entity_counts.contains_key(&e.target))
+                {
+                    *self.entity_counts.entry(e.target.clone()).or_default() += 1;
+                }
                 let pet = is_pet_source(e);
                 let crit = e.has_flag("Critical");
                 let flank = e.has_flag("Flank");
@@ -551,6 +622,9 @@ impl Aggregator {
                         pet_stats.hits += 1;
                         if crit { pet_stats.crits += 1; }
                         if flank { pet_stats.flanks += 1; }
+                        if e.applied > pet_stats.max_hit { pet_stats.max_hit = e.applied; }
+                        pet_stats.powers.entry(e.power.clone()).or_default()
+                            .add(e.applied, e.base, crit, flank, true);
                         if e.t < pet_stats.first_t { pet_stats.first_t = e.t; }
                         if e.t > pet_stats.last_t { pet_stats.last_t = e.t; }
                     }
@@ -582,10 +656,27 @@ impl Aggregator {
                         p.timeline.resize(bucket + 1, 0.0);
                     }
                     p.timeline[bucket] += e.applied;
-                    // Activations: categorized only, same power+category
-                    // grouped within 1.0s of the group's first hit.
-                    if category != "Proc" && category != "Unknown" {
-                        let deflected = e.has_flag("Dodge") || e.has_flag("Deflected");
+                    let deflected = e.has_flag("Dodge") || e.has_flag("Deflected");
+                    p.raw_hits.push(RawHit {
+                        t: e.t,
+                        power: e.power.clone(),
+                        target: e.target.clone(),
+                        applied: e.applied,
+                        base: e.base,
+                        crit,
+                        flank,
+                        deflected,
+                    });
+                    if p.raw_hits.len() > 3000 {
+                        let excess = p.raw_hits.len() - 3000;
+                        p.raw_hits.drain(..excess);
+                    }
+                    // Activations: every category (Proc/Unknown included
+                    // for rotation proc chips), same power+category
+                    // grouped within 1.0s of the group's first hit,
+                    // capped at 20000 groups per player.
+                    {
+                        let dot = e.has_flag("DoT");
                         let key = (e.power.clone(), category);
                         let open = p.open_activation.get(&key).copied().filter(|&i| {
                             e.t >= p.activations[i].t && e.t - p.activations[i].t <= 1.0
@@ -598,8 +689,10 @@ impl Aggregator {
                                 a.crit |= crit;
                                 a.flank |= flank;
                                 a.deflected |= deflected;
+                                a.hits += 1;
+                                a.dot |= dot;
                             }
-                            None if p.activations.len() < 4000 => {
+                            None if p.activations.len() < 20000 => {
                                 p.open_activation.insert(key, p.activations.len());
                                 p.activations.push(Activation {
                                     t: e.t,
@@ -610,6 +703,8 @@ impl Aggregator {
                                     crit,
                                     flank,
                                     deflected,
+                                    hits: 1,
+                                    dot,
                                 });
                             }
                             None => {}
@@ -624,8 +719,13 @@ impl Aggregator {
                     } else {
                         "Environment".to_string()
                     };
+                    let bucket = (((e.t - self.first_t) / 5.0).floor().max(0.0)) as usize;
                     let p = self.player(&e.target, e.t, &e.target_id);
                     p.incoming += e.applied;
+                    if bucket >= p.incoming_timeline.len() {
+                        p.incoming_timeline.resize(bucket + 1, 0.0);
+                    }
+                    p.incoming_timeline[bucket] += e.applied;
                     p.taken_by_source
                         .entry((source_label, e.power.clone()))
                         .or_default()
@@ -678,11 +778,39 @@ impl Aggregator {
         self.archived_until = keep_from;
         self.damage_events.retain(|ev| ev.t >= keep_from);
         self.heal_events.retain(|(t, _, _)| *t >= keep_from);
+        // Archived encounters already carry their outcome/deaths.
+        self.kill_events.retain(|(t, _, _)| *t >= keep_from);
     }
 
     /// Encounters: counted-damage activity split on idle gap (default 5s,
     /// NW Hub rule). Target-dummy-only segments excluded. Boss = any
     /// target ID containing "Boss"; else Medium >= 5M damage, else Trash.
+    /// Outcome from `Kill`-flag events in `[start, end + 5]` (the tail
+    /// catches a killing blow / wipe deaths just after the last counted
+    /// damage hit; the >5s idle gap means windows never overlap the
+    /// next segment).
+    fn outcome_for(&self, start: f64, end: f64, class: &EncounterClass)
+        -> (EncounterOutcome, u64, bool)
+    {
+        let mut player_deaths = 0u64;
+        let mut boss_killed = false;
+        for &(t, target_is_player, target_is_boss) in &self.kill_events {
+            if t >= start && t <= end + 5.0 {
+                if target_is_player { player_deaths += 1; }
+                if target_is_boss { boss_killed = true; }
+            }
+        }
+        let wipe_at = if *class == EncounterClass::Boss { 2 } else { 3 };
+        let outcome = if boss_killed {
+            EncounterOutcome::KillDetected
+        } else if player_deaths >= wipe_at {
+            EncounterOutcome::WipeDetected
+        } else {
+            EncounterOutcome::Unknown
+        };
+        (outcome, player_deaths, boss_killed)
+    }
+
     pub fn encounters(&self) -> Vec<Encounter> {
         let mut out = self.archived_encounters.clone();
         out.extend(self.current_encounters());
@@ -738,7 +866,12 @@ impl Aggregator {
                 } else {
                     EncounterClass::Trash
                 };
-                Encounter { start: s.0, end: s.1, damage: s.2, top_target: top, extra, class }
+                let (outcome, player_deaths, boss_killed) =
+                    self.outcome_for(s.0, s.1, &class);
+                Encounter {
+                    start: s.0, end: s.1, damage: s.2, top_target: top, extra, class,
+                    outcome, player_deaths, boss_killed,
+                }
             })
             .collect()
     }
@@ -748,6 +881,51 @@ impl Aggregator {
         v.sort_by(|a, b| b.damage.partial_cmp(&a.damage).unwrap());
         v
     }
+}
+
+/// APPROXIMATE debuff windows, inferred from activation multipliers.
+///
+/// Debuffs are NOT recorded in the combat log; this is a heuristic for
+/// display only and must be labelled approximate wherever shown.
+/// Activations with base > 0 are bucketed into absolute 5s buckets;
+/// a bucket's average multiplier is sum(damage)/sum(base). Buckets at
+/// >= 1.25x the overall weighted mean multiplier (sum damage / sum
+/// base over all such activations) are merged when adjacent and
+/// returned as `(start, end)` absolute log times (end = last bucket
+/// start + 5). Empty when no activation has base > 0.
+pub fn debuff_windows_approx(acts: &[Activation]) -> Vec<(f64, f64)> {
+    let mut buckets: HashMap<i64, (f64, f64)> = HashMap::new(); // idx -> (damage, base)
+    let (mut total_dmg, mut total_base) = (0.0f64, 0.0f64);
+    for a in acts {
+        if a.base <= 0.0 {
+            continue;
+        }
+        let idx = (a.t / 5.0).floor() as i64;
+        let b = buckets.entry(idx).or_default();
+        b.0 += a.damage;
+        b.1 += a.base;
+        total_dmg += a.damage;
+        total_base += a.base;
+    }
+    if total_base <= 0.0 {
+        return Vec::new();
+    }
+    let threshold = 1.25 * (total_dmg / total_base);
+    let mut hot: Vec<i64> = buckets
+        .iter()
+        .filter(|(_, (dmg, base))| *base > 0.0 && dmg / base >= threshold)
+        .map(|(idx, _)| *idx)
+        .collect();
+    hot.sort_unstable();
+    let mut out: Vec<(f64, f64)> = Vec::new();
+    for idx in hot {
+        let start = idx as f64 * 5.0;
+        match out.last_mut() {
+            Some((_, end)) if (start - *end).abs() < f64::EPSILON => *end = start + 5.0,
+            _ => out.push((start, start + 5.0)),
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -765,7 +943,7 @@ mod unit {
 
     #[test]
     fn commas_in_names_and_quoted_power() {
-        let e = parse_line("26:11:22:10:37:11.6::Gal,P[1 Gal@x],,*,Valkariel, the Corrupted,C[3 Boss],\"Mark of the Giant Slayer, Rank 2\",Pn.abc,Physical,,1.33681e+06,2e6").unwrap();
+        let e = parse_line("26:11:22:10:37:11.6::PlayerA,P[1 PlayerA@x],,*,Valkariel, the Corrupted,C[3 Boss],\"Mark of the Giant Slayer, Rank 2\",Pn.abc,Physical,,1.33681e+06,2e6").unwrap();
         assert_eq!(e.target, "Valkariel, the Corrupted");
         assert_eq!(e.power, "Mark of the Giant Slayer, Rank 2");
         assert!((e.applied - 1_336_810.0).abs() < 1.0);
@@ -786,6 +964,179 @@ mod unit {
         let paac = parse_line("26:11:22:10:37:42.9::Thibbledorf Pwent,P[1 T@x],,*,,*,Power at Any Cost,Pn.xyz,Physical,,2082.55,0").unwrap();
         assert!(is_counted_damage(&paac));
     }
+    // --- synthetic helpers for outcome/activation/etc tests ---
+    fn ev(t: f64, owner: &str, owner_id: &str, target: &str, target_id: &str,
+          power: &str, flags: &[&str], applied: f64, base: f64) -> Event {
+        Event {
+            t, owner: owner.into(), owner_id: owner_id.into(),
+            source: String::new(), source_id: "*".into(),
+            target: target.into(), target_id: target_id.into(),
+            power: power.into(), power_id: "Pn.test".into(),
+            kind: "Physical".into(),
+            flags: flags.iter().map(|f| f.to_string()).collect(),
+            applied, base,
+        }
+    }
+    fn hit(t: f64, target: &str, target_id: &str) -> Event {
+        ev(t, "Hero", "P[1 Hero@synthetic]", target, target_id, "Rapid Strike", &[], 100.0, 100.0)
+    }
+    fn kill(t: f64, target: &str, target_id: &str) -> Event {
+        ev(t, "Mob", "C[7 Mob]", target, target_id, "Smash", &["Kill"], 0.0, 0.0)
+    }
+
+    #[test]
+    fn outcome_kill_wipe_unknown() {
+        // Boss killed just after last damage hit -> KillDetected.
+        let mut a = Aggregator::new();
+        a.feed(&hit(100.0, "Big Boss", "C[9 Boss_Big]"));
+        a.feed(&hit(105.0, "Big Boss", "C[9 Boss_Big]"));
+        a.feed(&kill(108.0, "Big Boss", "C[9 Boss_Big]"));
+        let enc = a.encounters();
+        assert_eq!(enc.len(), 1);
+        assert_eq!(enc[0].outcome, EncounterOutcome::KillDetected);
+        assert!(enc[0].boss_killed);
+        assert_eq!(enc[0].player_deaths, 0);
+
+        // Boss segment, 2 player deaths, no boss kill -> WipeDetected.
+        let mut a = Aggregator::new();
+        a.feed(&hit(100.0, "Big Boss", "C[9 Boss_Big]"));
+        a.feed(&hit(105.0, "Big Boss", "C[9 Boss_Big]"));
+        a.feed(&kill(102.0, "Hero", "P[1 Hero@synthetic]"));
+        a.feed(&kill(104.0, "Ally", "P[2 Ally@synthetic]"));
+        let enc = a.encounters();
+        assert_eq!(enc[0].outcome, EncounterOutcome::WipeDetected);
+        assert_eq!(enc[0].player_deaths, 2);
+        assert!(!enc[0].boss_killed);
+
+        // Trash needs 3 deaths; 2 is Unknown, 3 is WipeDetected.
+        let mut a = Aggregator::new();
+        a.feed(&hit(100.0, "Mob", "C[7 Mob]"));
+        a.feed(&hit(105.0, "Mob", "C[7 Mob]"));
+        a.feed(&kill(101.0, "Hero", "P[1 Hero@synthetic]"));
+        a.feed(&kill(103.0, "Ally", "P[2 Ally@synthetic]"));
+        assert_eq!(a.encounters()[0].outcome, EncounterOutcome::Unknown);
+        a.feed(&kill(104.0, "Third", "P[3 Third@synthetic]"));
+        let enc = a.encounters();
+        assert_eq!(enc[0].outcome, EncounterOutcome::WipeDetected);
+        assert_eq!(enc[0].player_deaths, 3);
+        // JSON carries outcome + player_deaths in v1 and detailed.
+        let v1 = snapshot_json(&a, 1, 0.0);
+        let v2 = snapshot_detailed_json(&a, 1, 0.0);
+        for j in [&v1, &v2] {
+            assert!(j.contains("\"outcome\":\"WipeDetected\""), "{j}");
+            assert!(j.contains("\"player_deaths\":3"), "{j}");
+        }
+    }
+
+    #[test]
+    fn activations_include_proc_unknown_hits_dot() {
+        let mut a = Aggregator::new();
+        a.feed(&ev(100.0, "Hero", "P[1 Hero@synthetic]", "Mob", "C[7 Mob]",
+                   "Smolder", &["DoT"], 50.0, 40.0));
+        a.feed(&ev(100.5, "Hero", "P[1 Hero@synthetic]", "Mob", "C[7 Mob]",
+                   "Smolder", &[], 60.0, 40.0));
+        a.feed(&ev(102.0, "Hero", "P[1 Hero@synthetic]", "Mob", "C[7 Mob]",
+                   "Mystery Power", &[], 70.0, 40.0));
+        let acts = &a.players["Hero"].activations;
+        assert_eq!(acts.len(), 2);
+        assert_eq!(acts[0].category, "Proc");
+        assert_eq!(acts[0].hits, 2);
+        assert!(acts[0].dot);
+        assert_eq!(acts[1].category, "Unknown");
+        assert_eq!(acts[1].hits, 1);
+        assert!(!acts[1].dot);
+    }
+
+    #[test]
+    fn incoming_timeline_raw_hits_and_cap() {
+        let mut a = Aggregator::new();
+        a.feed(&hit(1000.0, "Mob", "C[7 Mob]")); // sets first_t
+        a.feed(&ev(1002.0, "Mob", "C[7 Mob]", "Hero", "P[1 Hero@synthetic]",
+                   "Smash", &[], 30.0, 30.0));
+        a.feed(&ev(1007.0, "Mob", "C[7 Mob]", "Hero", "P[1 Hero@synthetic]",
+                   "Smash", &[], 40.0, 40.0));
+        let hero = &a.players["Hero"];
+        assert_eq!(hero.incoming_timeline, vec![30.0, 40.0]);
+        assert_eq!(hero.raw_hits.len(), 1);
+        assert_eq!(hero.raw_hits[0].power, "Rapid Strike");
+        assert_eq!(hero.raw_hits[0].target, "Mob");
+
+        let mut a = Aggregator::new();
+        for i in 0..3005 {
+            a.feed(&hit(2000.0 + i as f64, "Mob", "C[7 Mob]"));
+        }
+        let raw = &a.players["Hero"].raw_hits;
+        assert_eq!(raw.len(), 3000);
+        assert_eq!(raw[0].t, 2005.0); // oldest 5 drained
+    }
+
+    #[test]
+    fn pet_powers_and_max_hit() {
+        let mut a = Aggregator::new();
+        let mut e = ev(100.0, "Hero", "P[1 Hero@synthetic]", "Mob", "C[7 Mob]",
+                       "Tail Sting", &[], 500.0, 400.0);
+        e.source = "Scorpion".into();
+        e.source_id = "C[8 Pet_Scorpion]".into();
+        a.feed(&e);
+        let mut e2 = e.clone();
+        e2.t = 101.0;
+        e2.applied = 900.0;
+        a.feed(&e2);
+        let pet = &a.pets[&("Hero".to_string(), "Scorpion".to_string())];
+        assert_eq!(pet.max_hit, 900.0);
+        assert_eq!(pet.powers["Tail Sting"].hits, 2);
+        assert_eq!(pet.powers["Tail Sting"].damage, 1400.0);
+    }
+
+    #[test]
+    fn debuff_windows_approx_merges_hot_buckets() {
+        let mk = |t: f64, damage: f64| Activation {
+            t, power: "P".into(), category: "Encounter", damage, base: 100.0,
+            crit: false, flank: false, deflected: false, hits: 1, dot: false,
+        };
+        let mut acts: Vec<Activation> =
+            (0..6).map(|i| mk(i as f64 * 5.0, 100.0)).collect(); // mult 1.0
+        acts.push(mk(30.0, 200.0)); // mult 2.0
+        acts.push(mk(35.0, 200.0));
+        // overall weighted mult = 1000/800 = 1.25, threshold 1.5625
+        assert_eq!(debuff_windows_approx(&acts), vec![(30.0, 40.0)]);
+        assert!(debuff_windows_approx(&[]).is_empty());
+    }
+
+    #[test]
+    fn combat_dps_denominator_unified_and_dummy_fallback() {
+        // Encounter 100..110 (10s), 300 damage -> combat_dps 30 in v1+v2.
+        let mut a = Aggregator::new();
+        for t in [100.0, 105.0, 110.0] {
+            a.feed(&hit(t, "Mob", "C[7 Mob]"));
+        }
+        let v1 = snapshot_json(&a, 1, 0.0);
+        let v2 = snapshot_detailed_json(&a, 1, 0.0);
+        assert!(v1.contains("\"combat_dps\":30"), "{v1}");
+        assert!(v2.contains("\"combat_dps\":30"), "{v2}");
+        // Dummy-only: no encounters, span fallback 200/10 = 20.
+        let mut a = Aggregator::new();
+        a.feed(&hit(100.0, "Target Dummy", "C[9 Targetdummy]"));
+        a.feed(&hit(110.0, "Target Dummy", "C[9 Targetdummy]"));
+        assert!(a.encounters().is_empty());
+        let v1 = snapshot_json(&a, 1, 0.0);
+        assert!(v1.contains("\"combat_dps\":20"), "{v1}");
+    }
+
+    #[test]
+    fn entity_counts_and_diagnostics_bundle() {
+        let mut a = Aggregator::new();
+        a.feed(&hit(100.0, "Mob", "C[7 Mob]"));
+        a.feed(&hit(101.0, "Mob", "C[7 Mob]"));
+        a.feed(&hit(102.0, "Other Mob", "C[8 Other]"));
+        assert_eq!(a.entity_counts["Mob"], 2);
+        assert_eq!(a.entity_counts["Other Mob"], 1);
+        let bundle = diagnostics_bundle_json(&a);
+        assert!(bundle.starts_with("{\"kind\":\"dpspulse-diagnostics-bundle\",\"snapshot\":{"));
+        assert!(bundle.contains("\"entities\":{"));
+        assert!(bundle.contains("\"registry_note\":\""));
+        assert!(bundle.ends_with("}"));
+    }
 }
 
 fn json_esc(s: &str) -> String {
@@ -805,10 +1156,14 @@ fn json_esc(s: &str) -> String {
 }
 
 /// Snapshot JSON v1 — same schema as companion WebSocket snapshots, plus
-/// `encounters` list for upload results. Combat DPS denominator: total
-/// encounter time (sum of encounter durations), labelled in UI.
+/// `encounters` list for upload results. Combat DPS denominator (same
+/// as detailed v2): the player's in-combat encounter time — sum of
+/// durations of encounters the player dealt counted damage in —
+/// falling back to the player's first-to-last span when they were in
+/// no encounter (e.g. target-dummy only, where encounters is empty).
 pub fn snapshot_json(agg: &Aggregator, seq: u64, lines_per_sec: f64) -> String {
     let encs = agg.encounters();
+    let in_combat = in_combat_map(&encs, &enc_players_for(agg, &encs));
     let (eid, ename, elapsed, estate) = match encs.last() {
         Some(e) => (encs.len(), e.top_target.clone(), e.duration(), "active"),
         None => (0, String::new(), 0.0, "idle"),
@@ -826,7 +1181,7 @@ pub fn snapshot_json(agg: &Aggregator, seq: u64, lines_per_sec: f64) -> String {
         players.push_str(&format!(
             "{{\"name\":\"{}\",\"damage\":{:.0},\"dps\":{:.0},\"combat_dps\":{:.0},\"healing\":{:.0},\"hps\":{:.0},\"incoming\":{:.0},\"shielded\":{:.0},\"hits\":{},\"crit_rate\":{:.4},\"ca_rate\":{:.4},\"deaths\":{},\"share\":{:.4},\"top_powers\":[{}]}}",
             json_esc(&p.name), p.damage, p.damage / span,
-            if combat_time > 0.0 { p.damage / combat_time } else { 0.0 },
+            combat_dps_for(p, in_combat.get(&p.name).map(|v| v.0).unwrap_or(0.0)),
             p.healing, p.healing / span, p.incoming, p.shielded, p.hits,
             p.crit_rate(), p.ca_rate(), p.deaths,
             if total_dmg > 0.0 { p.damage / total_dmg } else { 0.0 }, top.join(",")));
@@ -836,8 +1191,9 @@ pub fn snapshot_json(agg: &Aggregator, seq: u64, lines_per_sec: f64) -> String {
         if i > 0 { enc_list.push(','); }
         let class = match e.class { EncounterClass::Boss => "Boss", EncounterClass::Medium => "Medium", EncounterClass::Trash => "Trash" };
         enc_list.push_str(&format!(
-            "{{\"id\":{},\"name\":\"{}\",\"duration_s\":{:.1},\"damage\":{:.0},\"class\":\"{}\"}}",
-            i + 1, json_esc(&e.top_target), e.duration(), e.damage, class));
+            "{{\"id\":{},\"name\":\"{}\",\"duration_s\":{:.1},\"damage\":{:.0},\"class\":\"{}\",\"outcome\":\"{}\",\"player_deaths\":{},\"boss_killed\":{}}}",
+            i + 1, json_esc(&e.top_target), e.duration(), e.damage, class,
+            e.outcome.as_str(), e.player_deaths, e.boss_killed));
     }
     format!("{{\"v\":1,\"seq\":{},\"type\":\"snapshot\",\"encounter\":{{\"id\":{},\"name\":\"{}\",\"elapsed_s\":{:.1},\"state\":\"{}\",\"count\":{}}},\"encounters\":[{}],\"combat_time_s\":{:.1},\"players\":[{}],\"parse_health\":{{\"lines_per_sec\":{:.1},\"parsed\":{},\"dropped\":{}}}}}",
         seq, eid, json_esc(&ename), elapsed, estate, encs.len(), enc_list, combat_time, players,
@@ -911,28 +1267,16 @@ fn encounter_at(encs: &[Encounter], t: f64) -> Option<usize> {
     if t <= e.end { Some(i - 1) } else { None }
 }
 
-/// Detailed snapshot JSON v2 (CLONE-SCHEMA): every v1 field plus `detail`.
-/// Upload/WASM only — the companion live snapshot stays compact v1
-/// (`snapshot_json`). Combat DPS uses ONE denominator everywhere here:
-/// damage / in_combat_s, where in_combat_s is the sum of durations of
-/// encounters the player dealt counted damage in. DPS is wall-clock
-/// (damage / first-to-last-hit duration). Detail players are damage > 0
-/// (17 on the golden log; v1 also lists heal-only players).
-pub fn snapshot_detailed_json(agg: &Aggregator, seq: u64, lines_per_sec: f64) -> String {
-    let encs = agg.encounters();
-    let combat_time: f64 = encs.iter().map(|e| e.duration()).sum();
-    let (first_t, last_t) = if agg.has_span { (agg.first_t, agg.last_t) } else { (0.0, 0.0) };
-    let span = (last_t - first_t).max(0.0);
-    let n_buckets = if agg.has_span { (span / 5.0).floor() as usize + 1 } else { 0 };
-
-    // Per-encounter per-player breakdown, assigned by event time.
+/// Per-encounter per-player aggregates for `encs` (archived folds plus
+/// live damage/heal/death events assigned by time).
+fn enc_players_for(agg: &Aggregator, encs: &[Encounter]) -> Vec<HashMap<String, EncPlayer>> {
     let mut enc_players: Vec<HashMap<String, EncPlayer>> = agg.archived_enc_players.clone();
     while enc_players.len() < encs.len() { enc_players.push(HashMap::new()); }
     for ev in &agg.damage_events {
         if !ev.owner_is_player || ev.owner.is_empty() {
             continue;
         }
-        if let Some(i) = encounter_at(&encs, ev.t) {
+        if let Some(i) = encounter_at(encs, ev.t) {
             let ep = enc_players[i].entry(ev.owner.clone()).or_default();
             ep.damage += ev.applied;
             ep.hits += 1;
@@ -945,19 +1289,28 @@ pub fn snapshot_detailed_json(agg: &Aggregator, seq: u64, lines_per_sec: f64) ->
         }
     }
     for (t, owner, amount) in &agg.heal_events {
-        if let Some(i) = encounter_at(&encs, *t) {
+        if let Some(i) = encounter_at(encs, *t) {
             enc_players[i].entry(owner.clone()).or_default().healing += amount;
         }
     }
     for p in agg.players.values() {
         for (t, _) in &p.death_log {
             if *t < agg.archived_until { continue; } // already in archived aggregates
-            if let Some(i) = encounter_at(&encs, *t) {
+            if let Some(i) = encounter_at(encs, *t) {
                 enc_players[i].entry(p.name.clone()).or_default().deaths += 1;
             }
         }
     }
-    // in_combat_s + encounter count per player (damage-active encounters).
+    enc_players
+}
+
+/// Player name -> (in-combat seconds, damage-active encounter count):
+/// sum of durations of encounters the player dealt counted damage in.
+/// THE combat-DPS denominator, shared by v1 and detailed v2.
+fn in_combat_map(
+    encs: &[Encounter],
+    enc_players: &[HashMap<String, EncPlayer>],
+) -> HashMap<String, (f64, usize)> {
     let mut in_combat: HashMap<String, (f64, usize)> = HashMap::new();
     for (i, players) in enc_players.iter().enumerate() {
         for (name, ep) in players {
@@ -968,6 +1321,39 @@ pub fn snapshot_detailed_json(agg: &Aggregator, seq: u64, lines_per_sec: f64) ->
             }
         }
     }
+    in_combat
+}
+
+/// Combat DPS on the one denominator: damage / in-combat encounter
+/// time, falling back to first-to-last span when the player was in no
+/// encounter (target-dummy sessions have no encounters at all).
+fn combat_dps_for(p: &PlayerStats, in_combat_s: f64) -> f64 {
+    if in_combat_s > 0.0 {
+        p.damage / in_combat_s
+    } else {
+        p.damage / (p.last_t - p.first_t).max(1.0)
+    }
+}
+
+/// Detailed snapshot JSON v2 (CLONE-SCHEMA): every v1 field plus `detail`.
+/// Upload/WASM only — the companion live snapshot stays compact v1
+/// (`snapshot_json`). Combat DPS uses ONE denominator everywhere here:
+/// damage / in_combat_s, where in_combat_s is the sum of durations of
+/// encounters the player dealt counted damage in (span fallback when
+/// in no encounter, e.g. dummy-only). DPS is wall-clock
+/// (damage / first-to-last-hit duration). Detail players are damage > 0
+/// (17 on the golden log; v1 also lists heal-only players).
+pub fn snapshot_detailed_json(agg: &Aggregator, seq: u64, lines_per_sec: f64) -> String {
+    let encs = agg.encounters();
+    let combat_time: f64 = encs.iter().map(|e| e.duration()).sum();
+    let (first_t, last_t) = if agg.has_span { (agg.first_t, agg.last_t) } else { (0.0, 0.0) };
+    let span = (last_t - first_t).max(0.0);
+    let n_buckets = if agg.has_span { (span / 5.0).floor() as usize + 1 } else { 0 };
+
+    // Per-encounter per-player breakdown, assigned by event time.
+    let enc_players = enc_players_for(agg, &encs);
+    // in_combat_s + encounter count per player (damage-active encounters).
+    let in_combat = in_combat_map(&encs, &enc_players);
 
     let players: Vec<&PlayerStats> =
         agg.sorted_players().into_iter().filter(|p| p.damage > 0.0).collect();
@@ -990,7 +1376,7 @@ pub fn snapshot_detailed_json(agg: &Aggregator, seq: u64, lines_per_sec: f64) ->
         top_players.push_str(&format!(
             "{{\"name\":\"{}\",\"damage\":{:.0},\"dps\":{:.0},\"combat_dps\":{:.0},\"healing\":{:.0},\"hps\":{:.0},\"incoming\":{:.0},\"shielded\":{:.0},\"hits\":{},\"crit_rate\":{:.4},\"ca_rate\":{:.4},\"deaths\":{},\"share\":{:.4},\"top_powers\":[{}]}}",
             json_esc(&p.name), p.damage, p.damage / span_p,
-            if ic > 0.0 { p.damage / ic } else { 0.0 },
+            combat_dps_for(p, ic),
             p.healing, p.healing / span_p, p.incoming, p.shielded, p.hits,
             p.crit_rate(), p.ca_rate(), p.deaths,
             if total_dmg > 0.0 { p.damage / total_dmg } else { 0.0 }, top.join(",")));
@@ -1000,8 +1386,9 @@ pub fn snapshot_detailed_json(agg: &Aggregator, seq: u64, lines_per_sec: f64) ->
         if i > 0 { top_encs.push(','); }
         let class = match e.class { EncounterClass::Boss => "Boss", EncounterClass::Medium => "Medium", EncounterClass::Trash => "Trash" };
         top_encs.push_str(&format!(
-            "{{\"id\":{},\"name\":\"{}\",\"duration_s\":{:.1},\"damage\":{:.0},\"class\":\"{}\"}}",
-            i + 1, json_esc(&e.top_target), e.duration(), e.damage, class));
+            "{{\"id\":{},\"name\":\"{}\",\"duration_s\":{:.1},\"damage\":{:.0},\"class\":\"{}\",\"outcome\":\"{}\",\"player_deaths\":{},\"boss_killed\":{}}}",
+            i + 1, json_esc(&e.top_target), e.duration(), e.damage, class,
+            e.outcome.as_str(), e.player_deaths, e.boss_killed));
     }
 
     // --- detail.players ---
@@ -1056,9 +1443,9 @@ pub fn snapshot_detailed_json(agg: &Aggregator, seq: u64, lines_per_sec: f64) ->
             .iter()
             .map(|a| {
                 format!(
-                    "{{\"t_rel\":{:.1},\"power\":\"{}\",\"category\":\"{}\",\"damage\":{:.0},\"base\":{:.0},\"crit\":{},\"flank\":{},\"deflected\":{}}}",
+                    "{{\"t_rel\":{:.1},\"power\":\"{}\",\"category\":\"{}\",\"damage\":{:.0},\"base\":{:.0},\"crit\":{},\"flank\":{},\"deflected\":{},\"hits\":{},\"dot\":{}}}",
                     a.t - first_t, json_esc(&a.power), a.category, a.damage, a.base,
-                    a.crit, a.flank, a.deflected
+                    a.crit, a.flank, a.deflected, a.hits, a.dot
                 )
             })
             .collect();
@@ -1070,7 +1457,7 @@ pub fn snapshot_detailed_json(agg: &Aggregator, seq: u64, lines_per_sec: f64) ->
             powerdb::class_for_powers(&class_input),
             p.damage,
             p.damage / duration.max(1.0),
-            if ic > 0.0 { p.damage / ic } else { 0.0 },
+            combat_dps_for(p, ic),
             duration,
             ic,
             p.hits,
@@ -1103,10 +1490,11 @@ pub fn snapshot_detailed_json(agg: &Aggregator, seq: u64, lines_per_sec: f64) ->
         .iter()
         .map(|((owner, name), s)| {
             format!(
-                "{{\"owner\":\"{}\",\"name\":\"{}\",\"damage\":{:.0},\"hits\":{},\"crit_rate\":{:.4},\"ca_rate\":{:.4},\"duration_s\":{:.1}}}",
+                "{{\"owner\":\"{}\",\"name\":\"{}\",\"damage\":{:.0},\"hits\":{},\"crit_rate\":{:.4},\"ca_rate\":{:.4},\"duration_s\":{:.1},\"max_hit\":{:.0},\"powers\":{}}}",
                 json_esc(owner), json_esc(name), s.damage, s.hits,
                 rate(s.crits, s.hits), rate(s.flanks, s.hits),
-                (s.last_t - s.first_t).max(0.0)
+                (s.last_t - s.first_t).max(0.0), s.max_hit,
+                powers_json(&s.powers, true)
             )
         })
         .collect();
@@ -1161,11 +1549,14 @@ pub fn snapshot_detailed_json(agg: &Aggregator, seq: u64, lines_per_sec: f64) ->
             })
             .collect();
         detail_encs.push_str(&format!(
-            "{{\"id\":{},\"name\":\"{}\",\"extra\":{},\"class\":\"{}\",\"start_rel\":{:.1},\"duration_s\":{:.1},\"damage\":{:.0},\"dps\":{:.0},\"players\":[{}]}}",
+            "{{\"id\":{},\"name\":\"{}\",\"extra\":{},\"class\":\"{}\",\"outcome\":\"{}\",\"player_deaths\":{},\"boss_killed\":{},\"start_rel\":{:.1},\"duration_s\":{:.1},\"damage\":{:.0},\"dps\":{:.0},\"players\":[{}]}}",
             i + 1,
             json_esc(&e.top_target),
             e.extra,
             class,
+            e.outcome.as_str(),
+            e.player_deaths,
+            e.boss_killed,
             e.start - first_t,
             e.duration(),
             e.damage,
@@ -1178,13 +1569,28 @@ pub fn snapshot_detailed_json(agg: &Aggregator, seq: u64, lines_per_sec: f64) ->
         agg.dropped_samples.iter().map(|s| format!("\"{}\"", json_esc(s))).collect();
 
     format!(
-        "{{\"v\":2,\"seq\":{},\"type\":\"snapshot\",\"encounter\":{{\"id\":{},\"name\":\"{}\",\"elapsed_s\":{:.1},\"state\":\"{}\",\"count\":{}}},\"encounters\":[{}],\"combat_time_s\":{:.1},\"players\":[{}],\"parse_health\":{{\"lines_per_sec\":{:.1},\"parsed\":{},\"dropped\":{}}},\"detail\":{{\"span_s\":{:.1},\"combat_time_s\":{:.1},\"idle_s\":{:.1},\"first_t\":{:.1},\"last_t\":{:.1},\"types\":{},\"flags\":{},\"dropped_samples\":[{}],\"unknown_powers\":[{}],\"pet_attribution\":[{}],\"players\":[{}],\"pets\":[{}],\"encounters\":[{}],\"bucket_s\":5}}}}",
+        "{{\"v\":2,\"seq\":{},\"type\":\"snapshot\",\"encounter\":{{\"id\":{},\"name\":\"{}\",\"elapsed_s\":{:.1},\"state\":\"{}\",\"count\":{}}},\"encounters\":[{}],\"combat_time_s\":{:.1},\"players\":[{}],\"parse_health\":{{\"lines_per_sec\":{:.1},\"parsed\":{},\"dropped\":{}}},\"detail\":{{\"span_s\":{:.1},\"combat_time_s\":{:.1},\"idle_s\":{:.1},\"first_t\":{:.1},\"last_t\":{:.1},\"types\":{},\"flags\":{},\"dropped_samples\":[{}],\"unknown_powers\":[{}],\"entities\":{},\"pet_attribution\":[{}],\"players\":[{}],\"pets\":[{}],\"encounters\":[{}],\"bucket_s\":5}}}}",
         seq, eid, json_esc(&ename), elapsed, estate, encs.len(), top_encs, combat_time,
         top_players, lines_per_sec, agg.parsed, agg.dropped,
         span, combat_time, (span - combat_time).max(0.0), first_t, last_t,
         counts_json(&agg.types), counts_json(&agg.flags), dropped_json.join(","),
-        unknown_json.join(","), pet_attr_json.join(","), detail_players,
+        unknown_json.join(","), counts_json(&agg.entity_counts),
+        pet_attr_json.join(","), detail_players,
         pets_json.join(","), detail_encs
+    )
+}
+
+/// Single-file diagnostics bundle: the detailed v2 snapshot plus a
+/// note on what is inferred vs recorded. Valid JSON; safe to attach to
+/// a bug report (contains player names/handles from the log — the UI
+/// should warn before sharing).
+pub fn diagnostics_bundle_json(agg: &Aggregator) -> String {
+    format!(
+        "{{\"kind\":\"dpspulse-diagnostics-bundle\",\"snapshot\":{},\"registry_note\":\"{}\"}}",
+        snapshot_detailed_json(agg, 0, 0.0),
+        json_esc(
+            "detail.entities counts counted-damage hits per target name;              encounter outcome/player_deaths/boss_killed are inferred from Kill-flag              events in [start, end+5s] (no explicit encounter-end record in the log);              debuff windows are not in the log and any shown are a multiplier              approximation (debuff_windows_approx); combat_dps = damage / player              in-combat encounter time, span fallback when in no encounter."
+        )
     )
 }
 

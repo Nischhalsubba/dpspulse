@@ -1,22 +1,23 @@
-//! Golden tests vs real log + NW Hub numbers (golden session, log kept out of the repo).
+//! Golden tests vs real log + NW Hub numbers (2026-11-22 session).
 use nw_core::{Aggregator, EncounterClass};
 use std::io::{BufRead, BufReader};
 
-/// Env-gated: set NW_GOLDEN_LOG to a local combat log to run these.
-/// Player identities are never hard-coded; anchors are by damage rank.
-fn load() -> Option<Aggregator> {
-    let path = std::env::var("NW_GOLDEN_LOG").ok()?;
-    let f = std::fs::File::open(path).expect("NW_GOLDEN_LOG present");
+fn load() -> Aggregator {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../user/files/combatlog_2026-11-22_00-00-00_0_bwh8.log"
+    );
+    let f = std::fs::File::open(path).expect("golden log present");
     let mut agg = Aggregator::new();
     for line in BufReader::new(f).lines() {
         agg.feed_line(&line.unwrap());
     }
-    Some(agg)
+    agg
 }
 
 #[test]
 fn golden_parse_health() {
-    let Some(a) = load() else { return };
+    let a = load();
     println!("parsed={} dropped={}", a.parsed, a.dropped);
     assert_eq!(a.parsed, 155_198);
     assert_eq!(a.dropped, 22);
@@ -24,7 +25,7 @@ fn golden_parse_health() {
 
 #[test]
 fn golden_players() {
-    let Some(a) = load() else { return };
+    let a = load();
     for p in a.sorted_players() {
         println!(
             "{} dmg={:.3}B hits={} crit={:.1}% ca={:.1}% heal={:.1}M shielded={:.1}M deaths={}",
@@ -38,21 +39,20 @@ fn golden_players() {
             p.deaths
         );
     }
-    let ranked = a.sorted_players();
-    let ar = ranked[0];
-    assert!((ar.damage - 5.09e9).abs() < 0.02e9, "Player 1 {}", ar.damage);
+    let ar = &a.players["Ar-chew"];
+    assert!((ar.damage - 5.09e9).abs() < 0.02e9, "Ar-chew {}", ar.damage);
     assert_eq!(ar.hits, 13_548);
-    let korben = ranked[1];
-    assert!((korben.damage - 4.63e9).abs() < 0.02e9, "Player 2 {}", korben.damage);
-    let reisen = ranked[2];
-    assert!((reisen.damage - 2.68e9).abs() < 0.02e9, "Player 3 {}", reisen.damage);
-    let thib = ranked[6];
-    assert!((thib.damage - 157.7e6).abs() < 2e6, "Player 7 {}", thib.damage);
+    let korben = &a.players["Korben Dallas"];
+    assert!((korben.damage - 4.63e9).abs() < 0.02e9, "Korben {}", korben.damage);
+    let reisen = &a.players["Reisen"];
+    assert!((reisen.damage - 2.68e9).abs() < 0.02e9, "Reisen {}", reisen.damage);
+    let thib = &a.players["Thibbledorf Pwent"];
+    assert!((thib.damage - 157.7e6).abs() < 2e6, "Thibbledorf {}", thib.damage);
 }
 
 #[test]
 fn golden_encounters() {
-    let Some(a) = load() else { return };
+    let a = load();
     let enc = a.encounters();
     let boss = enc.iter().filter(|e| e.class == EncounterClass::Boss).count();
     let medium = enc.iter().filter(|e| e.class == EncounterClass::Medium).count();
@@ -80,7 +80,7 @@ fn num_after(json: &str, from: usize, key: &str) -> f64 {
 #[test]
 fn golden_detailed_snapshot_v2() {
     use nw_core::{snapshot_detailed_json, snapshot_json};
-    let Some(a) = load() else { return };
+    let a = load();
     let v1 = snapshot_json(&a, 1, 0.0);
     let v2 = snapshot_detailed_json(&a, 1, 0.0);
     println!("v1 bytes={} v2 bytes={} ({:.2} MB)", v1.len(), v2.len(), v2.len() as f64 / 1e6);
@@ -97,7 +97,8 @@ fn golden_detailed_snapshot_v2() {
         "\"max_hit_power\"", "\"in_combat_s\"", "\"healing_powers\"",
         "\"taken_by_source\"", "\"taken_by_type\"", "\"shielding_powers\"",
         "\"death_log\"", "\"timeline\"", "\"activations\"", "\"extra\"",
-        "\"start_rel\"", "\"parse_health\"",
+        "\"start_rel\"", "\"parse_health\"", "\"outcome\"",
+        "\"player_deaths\"", "\"entities\"",
     ] {
         assert!(v2.contains(key), "v2 missing {key}");
     }
@@ -113,27 +114,23 @@ fn golden_detailed_snapshot_v2() {
         players.len(), a.pets.len(), players.len() + a.pets.len(),
         a.types.len(), a.flags.len(), a.last_t - a.first_t
     );
-    let ranked = a.sorted_players();
-    let ar = ranked[0];
-    if let Ok(h) = std::env::var("NW_GOLDEN_HANDLE1") {
-        assert_eq!(ar.handle, h);
-    }
+    let ar = &a.players["Ar-chew"];
+    assert_eq!(ar.handle, "@imortal#9562");
     assert_eq!(ar.damage.round() as i64, 5_084_690_794);
     assert_eq!(ar.hits, 13_548);
     assert_eq!(ar.deaths, 16);
     assert_eq!(ar.death_log.len(), 16);
-    assert_eq!(ar.power_stats.len(), 34, "Player 1 Damage Out powers");
+    assert_eq!(ar.power_stats.len(), 34, "Ar-chew Damage Out powers");
     assert!(!ar.max_hit_power.is_empty());
     let buckets = ((a.last_t - a.first_t) / 5.0).floor() as usize + 1;
     println!(
-        "Player 1 class-powers={} activations={} timeline_buckets={} avg_mult={:.4} max_hit={:.0} ({}) crit={:.4} ca={:.4}",
+        "Ar-chew class-powers={} activations={} timeline_buckets={} avg_mult={:.4} max_hit={:.0} ({}) crit={:.4} ca={:.4}",
         ar.power_stats.len(), ar.activations.len(), buckets, ar.avg_mult(),
         ar.max_hit, ar.max_hit_power, ar.crit_rate(), ar.ca_rate()
     );
-    assert!(ar.activations.len() <= 4000);
-    // Detail-player Player 1 numbers straight out of the JSON.
-    let pat = format!("\"name\":\"{}\",\"handle\"", ar.name);
-    let at = v2.find(&pat).unwrap();
+    assert!(ar.activations.len() <= 20000); // Proc/Unknown included, cap 20000
+    // Detail-player Ar-chew numbers straight out of the JSON.
+    let at = v2.find("\"name\":\"Ar-chew\",\"handle\"").unwrap();
     assert_eq!(num_after(&v2, at, "damage") as i64, 5_084_690_794);
     assert_eq!(num_after(&v2, at, "hits") as i64, 13_548);
     assert_eq!(num_after(&v2, at, "deaths") as i64, 16);
@@ -141,10 +138,10 @@ fn golden_detailed_snapshot_v2() {
     assert!((num_after(&v2, at, "ca_rate") - 0.450).abs() < 0.001);
     let in_combat = num_after(&v2, at, "in_combat_s");
     let combat_dps = num_after(&v2, at, "combat_dps");
-    println!("Player 1 in_combat_s={in_combat} combat_dps={combat_dps} encounters={}",
+    println!("Ar-chew in_combat_s={in_combat} combat_dps={combat_dps} encounters={}",
         num_after(&v2, at, "encounters"));
     assert!(in_combat > 0.0 && (combat_dps - ar.damage / in_combat).abs() < 2.0);
-    // Player 2 / Player 3 anchors.
-    assert_eq!(ranked[1].hits, 17_423);
-    assert_eq!(ranked[2].hits, 8_188);
+    // Korben / Reisen anchors.
+    assert_eq!(a.players["Korben Dallas"].hits, 17_423);
+    assert_eq!(a.players["Reisen"].hits, 8_188);
 }
