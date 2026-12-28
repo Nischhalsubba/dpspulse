@@ -1,0 +1,2 @@
+use std::io::{BufRead,BufReader};
+fn main(){let p=std::env::args().nth(1).unwrap();let f=std::fs::File::open(p).unwrap();let mut a=nw_core::Aggregator::new();for l in BufReader::with_capacity(262144,f).lines(){a.feed_line(&l.unwrap());}for ev in [true,false]{for i in 0..3{let t=std::time::Instant::now();let j=nw_core::snapshot_detailed_json_opts(&a,i,0.0,ev);println!("events={ev} bytes={} ms={:.1}",j.len(),t.elapsed().as_secs_f64()*1000.0);}}}

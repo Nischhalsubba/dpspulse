@@ -124,8 +124,8 @@ const HOST_CSS = `
 .dps-pill:active:not(:disabled){transform:translateY(0)}
 .dps-root :focus-visible{outline:2px solid #4f46e5;outline-offset:2px;border-radius:8px}
 .dps-dark :focus-visible{outline-color:#a5b4fc}
-.dps-skip{position:absolute;left:-9999px;top:8px;z-index:100;background:#4f46e5;color:#fff;padding:8px 16px;border-radius:8px;font:600 14px Inter,sans-serif}
-.dps-skip:focus{left:8px}
+.dps-skip{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);clip-path:inset(50%);white-space:nowrap;left:8px;top:8px;z-index:100;background:#4f46e5;color:#fff;padding:8px 16px;border-radius:8px;font:600 14px Inter,sans-serif}
+.dps-skip:focus{width:auto;height:auto;overflow:visible;clip:auto;clip-path:none}
 @keyframes dpsFadeUp{from{opacity:0;transform:translateY(12px)}to{opacity:1;transform:none}}
 @keyframes dpsPulse{0%,100%{opacity:1}50%{opacity:.35}}
 @keyframes dpsShimmer{from{background-position:200% 0}to{background-position:-200% 0}}
@@ -134,10 +134,10 @@ const HOST_CSS = `
 .dps-stream>*:nth-child(4){animation-delay:.15s}.dps-stream>*:nth-child(5){animation-delay:.20s}
 .dps-stream>*:nth-child(6){animation-delay:.25s}.dps-stream>*:nth-child(n+7){animation-delay:.30s}
 .dps-card{box-shadow:0 3px 8px -3px rgba(13,13,13,.06),0 1px 2px -2px rgba(13,13,13,.04);transition:box-shadow .28s ease,transform .28s ease}
-.dps-card:hover{box-shadow:0 6px 12px -6px rgba(79,70,229,.18),0 10px 40px -8px rgba(13,13,13,.10)}
+
 .dps-row{transition:background .24s ease}
 .dps-row:hover{background:rgba(79,70,229,.07)!important}
-.dps-row:hover img{transform:scale(1.08)}
+
 .dps-row img{transition:transform .28s ease}
 .dps-th{cursor:pointer;user-select:none;transition:color .24s ease}.dps-th:hover{color:#4f46e5!important}
 .dps-crumb{background:none;border:none;cursor:pointer;font-family:Inter,sans-serif;font-size:13px;padding:2px 4px;border-radius:6px;transition:color .24s ease}
@@ -201,7 +201,7 @@ const classIconSrc = cls => ICONS.classes[s(cls)] || null;
 const CAT_COLOR = {"At-Wills":"#0284c7","Encounters":"#4f46e5","Dailies":"#b45309","Artifacts":"#ea580c","Mount":"#9333ea","Belt":"#db2777","Pet":"#15803d","Proc":"#64748b","DoT":"#0f766e","Unknown":"#64748b"};
 function PowerIcon({name, category, pet, size}) {
   const src = powerIconSrc(name); const sz = size || 28;
-  if (src) return <img src={src} alt="" title={name} width={sz} height={sz}
+  if (src) return <img src={src} alt="" loading="lazy" decoding="async" title={name} width={sz} height={sz}
     style={{width:sz,height:sz,borderRadius:6,objectFit:"cover",flex:"0 0 auto",border:"1px solid rgba(0,0,0,.12)"}} />;
   const initials = s(name).split(/\s+/).filter(Boolean).slice(0,2).map(w=>w[0]).join("").toUpperCase() || "?";
   return <span title={name} style={{width:sz,height:sz,borderRadius:6,flex:"0 0 auto",display:"inline-flex",
@@ -210,7 +210,7 @@ function PowerIcon({name, category, pet, size}) {
 }
 function ClassIcon({cls, size}) {
   const src = classIconSrc(cls); const sz = size || 24;
-  if (src) return <img src={src} alt="" title={cls} width={sz} height={sz}
+  if (src) return <img src={src} alt="" loading="lazy" decoding="async" title={cls} width={sz} height={sz}
     style={{width:sz,height:sz,borderRadius:"50%",objectFit:"cover",flex:"0 0 auto",border:"1px solid rgba(0,0,0,.12)"}} />;
   return <span title={cls} style={{width:sz,height:sz,borderRadius:"50%",flex:"0 0 auto",display:"inline-flex",
     alignItems:"center",justifyContent:"center",fontSize:11,fontWeight:700,color:"#fff",background:"#111"}}>{s(cls)[0]||"?"}</span>;
@@ -564,17 +564,30 @@ function App() {
   // and uploaded-file parse are kept separately; switching loses neither.
   const [liveSnap, setLiveSnap] = React.useState(null);
   const [historySnap, setHistorySnap] = React.useState(null);
+  // Full-detail snapshot (per-event arrays) is lazy: light 1Hz stream
+  // for Home/Players/Encounters, detail only in detail views (5s).
+  const [detailSnap, setDetailSnap] = React.useState(null); // {session, snap}
+  const wsRef = React.useRef(null);
+  const [showRows, setShowRows] = React.useState(50);
   // liveUrl is state: web seeds it from ?live=/window.__DPSPULSE_LIVE__,
   // the Tauri shell supplies it async via invoke("bootstrap").
   const [liveUrl, setLiveUrl] = React.useState(initialLiveUrl);
   const [sessionMode, setSessionMode] = React.useState(initialLiveUrl ? "live" : "history");
-  const snap = sessionMode === "live" ? (liveSnap || historySnap) : (historySnap || liveSnap);
+  const lightSnap = sessionMode === "live" ? (liveSnap || historySnap) : (historySnap || liveSnap);
+  const [wantDetail, setWantDetail] = React.useState(false);
+  const snap = (wantDetail && detailSnap && detailSnap.session === sessionMode)
+    ? detailSnap.snap : lightSnap;
   const [fileName, setFileName] = React.useState("");
+  const cachedTauri = isTauri ? lsGet("tauriInfo", null) : null;
   const [status, setStatus] = React.useState(initialLiveUrl ? "Connecting live…"
-    : isTauri ? "Starting DPSPULSE…" : "Drop a combat log to parse it locally.");
+    : isTauri ? (cachedTauri && cachedTauri.logFolder
+        ? "Recording from your remembered source: " + cachedTauri.logFolder + " — connecting…"
+        : "Starting DPSPULSE — loading remembered settings…")
+      : "Drop a combat log to parse it locally.");
   // Tauri-only native settings (never rendered / read on web).
-  const [tauriInfo, setTauriInfo] = React.useState(
-    { logFolder: "", pastPaused: false, overlay: false, startupMode: "existing", webSyncUrl: "" });
+  const [tauriInfo, setTauriInfo] = React.useState(() =>
+    ({ logFolder: "", pastPaused: false, overlay: false, startupMode: "existing", webSyncUrl: "",
+       ...(cachedTauri || {}) }));
   const [pct, setPct] = React.useState(null);
   const [drag, setDrag] = React.useState(false);
   const [mode, setMode] = React.useState(() => lsGet("mode", "light")); // native default light; choice persists
@@ -635,6 +648,7 @@ function App() {
   const [settingsOpen, setSettingsOpen] = React.useState(false); // corner Settings menu
   const [textSize, setTextSize] = React.useState(() => lsGet("textSize", "A")); // A | A+ | A++
   const tourAutoRef = React.useRef(false);
+  React.useEffect(() => { if (isTauri) lsSet("tauriInfo", tauriInfo); }, [tauriInfo]);
   React.useEffect(() => { lsSet("mode", mode); }, [mode]);
   React.useEffect(() => { lsSet("fewer", fewer); }, [fewer]);
   React.useEffect(() => { lsSet("leftNav", leftNav); }, [leftNav]);
@@ -767,19 +781,30 @@ function App() {
 
   React.useEffect(() => { // Tauri: bootstrap supplies liveUrl + native settings
     if (!isTauri) return;
-    let dead = false;
-    tauriInvoke("bootstrap").then(res => {
-      if (dead) return;
-      const info = tauriInfoOf(res);
-      applyTauriInfo(info);
-      if (!info.liveUrl && !initialLiveUrl)
-        setStatus(info.status ? s(info.status)
-          : "Native app ready — choose a log folder or Open Past Log to start.");
-    }).catch(e => {
-      if (!dead) setStatus("Native app: bootstrap failed — " + s(e && e.message || e) +
-        " · Open Past Log still uses the native picker.");
-    });
-    return () => { dead = true; };
+    let dead = false, timer = null, tries = 0;
+    const attempt = () => {
+      tries++;
+      const timeout = new Promise((_, rej) =>
+        setTimeout(() => rej(new Error("timed out after 3s")), 3000));
+      Promise.race([tauriInvoke("bootstrap"), timeout]).then(res => {
+        if (dead) return;
+        const info = tauriInfoOf(res);
+        applyTauriInfo(info);
+        if (!info.liveUrl && !initialLiveUrl)
+          setStatus(info.status ? s(info.status)
+            : "Native app ready — choose a log folder or Open Past Log to start.");
+      }).catch(e => {
+        if (dead) return;
+        if (tries < 4) {
+          setStatus("Starting DPSPULSE — native bridge slow (" + s(e && e.message || e) +
+            "), retrying " + tries + "/3… Remembered source is shown above; Open Past Log still works.");
+          timer = setTimeout(attempt, 800 * tries);
+        } else setStatus("Native app: bootstrap failed — " + s(e && e.message || e) +
+          " · Open Past Log / Choose log folder in Settings still work. If this persists, restart DPSPULSE (End Task the old one first).");
+      });
+    };
+    attempt();
+    return () => { dead = true; clearTimeout(timer); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -788,12 +813,15 @@ function App() {
       let ws, timer, closed = false, tries = 0;
       const connect = () => {
         setStatus(tries ? "Reconnecting to DPSPULSE companion…" : "Connecting to DPSPULSE companion…");
-        ws = new WebSocket(liveUrl);
+        ws = new WebSocket(liveUrl); wsRef.current = ws;
         ws.onopen = () => { tries = 0; setStatus(isTauri
           ? "● Connected · Syncing live from the native app"
           : "● Connected · Syncing live — keep companion window open"); };
         ws.onmessage = e => { const m = JSON.parse(e.data); if (m.type === "snapshot") {
           setLiveSnap(m);
+          if (O(m.detail).events) setDetailSnap({ session: "live", snap: m });
+          if (m.past && O(O(m.past).detail).events)
+            setDetailSnap({ session: "history", snap: m.past });
           // Companion Past Log watches its file and sends a fresh Past
           // snapshot whenever appended lines update it — mirror it here
           // (unless the user uploaded their own Past Log in this tab).
@@ -829,6 +857,14 @@ function App() {
       tourAutoRef.current = true; setTourStep(0);
     }
   }, [snap]);
+  React.useEffect(() => { // lazy full detail only where events are used
+    const need = view === "player" || view === "compare" || view === "rotation"
+      || view === "pet" || encFilter.length > 0;
+    setWantDetail(need);
+    const ws = wsRef.current;
+    if (ws && ws.readyState === 1)
+      ws.send(need ? "detail:" + (sessionMode === "live" ? "live" : "past") : "detail:none");
+  }, [view, tab, sessionMode, encFilter, liveUrl]);
   const data = React.useMemo(() => (snap ? normalize(snap) : null), [snap]);
   const players = data ? data.players : [];
   const encounters = data ? data.encounters : [];
@@ -1037,7 +1073,8 @@ function App() {
   }
 
   function partyLang() {
-    const rows = partyRows();
+    const allRows = partyRows();
+    const rows = allRows.slice(0, showRows);
     const total = sum(rows.filter(r => !r.pet), r => r.damage);
     const sections = [section("Party Overview", [row([card(
       encFilter.length ? "Players — filtered to " + encFilter.length + " encounter(s)" : "Players",
@@ -1051,7 +1088,9 @@ function App() {
         { label: "Hits", values: rows.map(r => r.hits), kind: "number", fmt: FN, total: "sum" },
         { label: "Duration", values: rows.map(r => fmtDur(r.duration_s)) },
       ], Math.max(rows.length, 1), true)],
-      "full", "DPS = damage / wall-clock (idle included) · Combat DPS = damage / sum of encounter durations active · party total " + fmtC(total))])],
+      "full", (allRows.length > rows.length
+        ? "Showing top " + rows.length + " of " + allRows.length + " players (Show more below) · " : "")
+        + "DPS = damage / wall-clock (idle included) · Combat DPS = damage / sum of encounter durations active · party total " + fmtC(total))])],
       splitPets ? "Split Pets on — 🐾 companion rows shown separately, owners reduced" : "Pets folded into owner")];
     return dash(sections);
   }
@@ -1891,9 +1930,10 @@ function App() {
     const dragRef = React.useRef(null);
     const maxDmg = Math.max(1, ...players.flatMap(pl => pl.activations
       .filter(a => a.t_rel >= start && a.t_rel < end).map(a => a.damage)), 1);
-    const lanes = players.map(pl => {
+    const lanesAll = [...players].sort((a, b) => b.damage - a.damage);
+    const lanes = lanesAll.slice(0, 25).map(pl => {
       const acts = pl.activations.filter(a => rotCatMatch(a) && a.t_rel >= start && a.t_rel < end);
-      const CAP = 350;
+      const CAP = 180;
       const shown = acts.length > CAP ? [...acts].sort((a, b) => b.damage - a.damage).slice(0, CAP) : acts;
       return { pl, acts, shown, capped: acts.length > CAP };
     }).filter(l => l.acts.length || zoom === 100);
@@ -1999,7 +2039,7 @@ function App() {
             </div>
           )}
           {lanes.some(l => l.capped) && <div style={{ fontSize: 12, color: muted, marginTop: 8 }}>
-            Dense lanes show the 350 biggest casts in view — zoom in for every cast.</div>}
+            Dense lanes show the 180 biggest casts in view; top 25 players by damage — zoom in for every cast.</div>}
         </div>
       </div>
     );
@@ -2882,6 +2922,21 @@ function App() {
       <div style={{ maxWidth: "1240px", margin: "0 auto", padding: "24px 32px" }}>
         <div role="status" aria-live="polite" style={{ fontSize: 13, color: muted, padding: "0 0 4px" }}>{status}</div>
 
+        {!snap && liveUrl && (
+          <div role="status" style={{ border: "1px solid " + line, borderRadius: 16,
+            padding: 24, marginTop: 16, background: surface }}>
+            <div style={{ fontSize: 17, fontWeight: 700 }}>Connecting to your remembered log…</div>
+            <div style={{ fontSize: 13, color: muted, margin: "8px 0 16px", lineHeight: 1.65 }}>
+              {tauriInfo.logFolder
+                ? <>Source: <code>{tauriInfo.logFolder}</code> (remembered on this PC). </>
+                : null}
+              Parsing runs in the background — Home appears as soon as the first
+              snapshot arrives. If this stays over ~10 seconds, use Open Past Log
+              above or Choose log folder in Settings.
+            </div>
+            <div className="dps-skel" style={{ height: 72, marginBottom: 12 }} />
+            <div className="dps-skel" style={{ height: 180 }} />
+          </div>)}
         {!snap && !liveUrl && (
           <div>
             {flowSteps(pct !== null ? 2 : 1)}
@@ -3038,6 +3093,12 @@ function App() {
       {snap && activeTab === "dashboard" && dashRenderer(dashboardLang(), "dashboard")}
       {snap && activeTab === "players" && view === "party" && partyIconTable()}
       {snap && activeTab === "players" && view === "party" && dashRenderer(partyLang(), "party")}
+      {snap && activeTab === "players" && view === "party" && players.length > showRows && (
+        <div style={{ textAlign: "center", margin: "12px 0" }}>
+          <button className="dps-pill" style={actionBtn} title="Show more players"
+            aria-label="Show more players" onClick={() => setShowRows(showRows + 100)}>
+            Show more players ({showRows} of {players.length})</button>
+        </div>)}
       {snap && activeTab === "players" && view === "party" && data.hasDetail && (
         <div>
           <div style={{ maxWidth: "1240px", margin: "0 auto", padding: "0 32px" }}>{rotationControls()}</div>

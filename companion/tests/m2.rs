@@ -274,3 +274,20 @@ fn folder_newest_past_updates_and_survives_switch() {
     h.join().unwrap();
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn ws_detail_subscription_frame_parse() {
+    // Masked client text frame "detail:past" (RFC6455).
+    let payload = b"detail:past";
+    let mask = [1u8, 2, 3, 4];
+    let mut frame = vec![0x81u8, 0x80 | payload.len() as u8];
+    frame.extend_from_slice(&mask);
+    frame.extend(payload.iter().enumerate().map(|(i, b)| b ^ mask[i % 4]));
+    let (texts, close, used) = parse_ws_client_frames(&frame);
+    assert_eq!(texts, vec!["detail:past".to_string()]);
+    assert!(!close);
+    assert_eq!(used, frame.len());
+    // Partial frame: nothing consumed yet.
+    let (t2, _, u2) = parse_ws_client_frames(&frame[..5]);
+    assert!(t2.is_empty() && u2 == 0);
+}

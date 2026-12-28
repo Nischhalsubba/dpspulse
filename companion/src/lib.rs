@@ -200,9 +200,15 @@ pub fn snapshot_detailed_live_json(sh: &Shared) -> String {
 /// when History changed, so web Past Log updates live without doubling
 /// every 1Hz payload.
 pub fn snapshot_detailed_live_json_past(sh: &Shared, include_past: bool) -> String {
+    snapshot_detailed_live_json_past_opts(sh, include_past, true, true)
+}
+/// events=false => light snapshot (no per-event arrays, ~30x smaller).
+/// WS sends light at 1Hz and full detail only for the subscribed
+/// session every 5s (detail/compare/rotation views).
+pub fn snapshot_detailed_live_json_past_opts(sh: &Shared, include_past: bool, live_events: bool, past_events: bool) -> String {
     let seq = sh.seq.fetch_add(1, Ordering::SeqCst) + 1;
     let agg = sh.agg.lock().unwrap();
-    let mut j = nw_core::snapshot_detailed_json(&agg, seq, sh.lines_per_sec());
+    let mut j = nw_core::snapshot_detailed_json_opts(&agg, seq, sh.lines_per_sec(), live_events);
     drop(agg);
     j.pop(); // closing brace
     j.push_str(&format!(
@@ -218,7 +224,7 @@ pub fn snapshot_detailed_live_json_past(sh: &Shared, include_past: bool) -> Stri
         esc(&sh.history_label())));
     if include_past && sh.past_watching.load(Ordering::Relaxed) {
         let hist = sh.history.lock().unwrap();
-        let past = nw_core::snapshot_detailed_json(&hist, seq, 0.0);
+        let past = nw_core::snapshot_detailed_json_opts(&hist, seq, 0.0, past_events);
         drop(hist);
         j.push_str(&format!(",\"past\":{past}"));
     }
@@ -706,6 +712,34 @@ connect();
 </script>"#)
 }
 
+/// Decode client->server masked text frames (small control messages
+/// like "detail:live" / "detail:past" / "detail:none"). Returns
+/// (texts, close_seen, bytes_consumed).
+pub fn parse_ws_client_frames(b: &[u8]) -> (Vec<String>, bool, usize) {
+    let (mut out, mut close, mut i) = (Vec::new(), false, 0usize);
+    while i + 2 <= b.len() {
+        let opcode = b[i] & 0x0f;
+        let masked = b[i + 1] & 0x80 != 0;
+        let mut len = (b[i + 1] & 0x7f) as usize;
+        let mut hdr = 2usize;
+        if len == 126 { if i + 4 > b.len() { break; } len = u16::from_be_bytes([b[i+2], b[i+3]]) as usize; hdr = 4; }
+        else if len == 127 { if i + 10 > b.len() { break; } len = u64::from_be_bytes(b[i+2..i+10].try_into().unwrap()) as usize; hdr = 10; }
+        if len > 65536 { break; }
+        let mask_at = i + hdr;
+        let data_at = mask_at + if masked { 4 } else { 0 };
+        if data_at + len > b.len() { break; }
+        let mut payload = b[data_at..data_at + len].to_vec();
+        if masked { for (k, v) in payload.iter_mut().enumerate() { *v ^= b[mask_at + k % 4]; } }
+        match opcode {
+            1 => out.push(String::from_utf8_lossy(&payload).to_string()),
+            8 => close = true,
+            _ => {}
+        }
+        i = data_at + len;
+    }
+    (out, close, i)
+}
+
 fn handle_client(mut s: TcpStream, cfg: &WsConfig, sh: &Shared, stop: &AtomicBool) -> std::io::Result<()> {
     s.set_read_timeout(Some(Duration::from_secs(5)))?;
     let mut buf = [0u8; 8192];
@@ -749,19 +783,52 @@ fn handle_client(mut s: TcpStream, cfg: &WsConfig, sh: &Shared, stop: &AtomicBoo
     let _r = (|| -> std::io::Result<()> { send_text(&mut s, "{\"v\":1,\"type\":\"hello\",\"parser\":\"nw-core 0.1.0\",\"paired\":true}")?;
     s.set_read_timeout(Some(Duration::from_millis(10)))?;
     let mut last_hist_sent = u64::MAX; // send Past Log snapshot on change
+    // Perf: light snapshot (no per-event arrays, ~30x smaller) at 1Hz.
+    // Full detail only for the session the client subscribed to
+    // ("detail:live"|"detail:past"), immediately then every 5s.
+    let mut detail_sub: Option<&'static str> = None;
+    let mut pending_detail = false;
+    let mut last_send = Instant::now() - Duration::from_secs(2);
+    let mut last_detail = Instant::now() - Duration::from_secs(10);
+    let mut rx: Vec<u8> = Vec::new();
     while !stop.load(Ordering::SeqCst) {
-        // drain client frames (ping/close); read-only stream
-        let mut b = [0u8; 512];
+        let mut b = [0u8; 4096];
         match s.read(&mut b) {
             Ok(0) => break,
-            Ok(m) if m > 0 && (b[0] & 0x0f) == 8 => break, // close
+            Ok(m) if m > 0 => {
+                rx.extend_from_slice(&b[..m]);
+                let (texts, close, used) = parse_ws_client_frames(&rx);
+                rx.drain(..used);
+                if rx.len() > 65536 { rx.clear(); }
+                if close { break; }
+                for t in texts {
+                    let sub = match t.trim() {
+                        "detail:live" => Some("live"),
+                        "detail:past" => Some("past"),
+                        "detail:none" => None,
+                        _ => continue,
+                    };
+                    if sub != detail_sub { detail_sub = sub; pending_detail = sub.is_some(); }
+                }
+            }
             _ => {}
         }
-        let hist_lines = sh.history_lines.load(Ordering::Relaxed);
-        let include_past = hist_lines != last_hist_sent;
-        if include_past { last_hist_sent = hist_lines; }
-        if send_text(&mut s, &snapshot_detailed_live_json_past(sh, include_past)).is_err() { break; }
-        std::thread::sleep(Duration::from_millis(1000)); // detailed v2 at 1Hz
+        let detail_due = detail_sub.is_some()
+            && (pending_detail || last_detail.elapsed() >= Duration::from_secs(5));
+        if last_send.elapsed() >= Duration::from_millis(1000) || detail_due {
+            let hist_lines = sh.history_lines.load(Ordering::Relaxed);
+            let past_changed = hist_lines != last_hist_sent;
+            let include_past = past_changed || (detail_due && detail_sub == Some("past"));
+            if include_past { last_hist_sent = hist_lines; }
+            let msg = snapshot_detailed_live_json_past_opts(
+                sh, include_past,
+                detail_due && detail_sub == Some("live"),
+                detail_due && detail_sub == Some("past"));
+            if send_text(&mut s, &msg).is_err() { break; }
+            last_send = Instant::now();
+            if detail_due { last_detail = Instant::now(); pending_detail = false; }
+        }
+        std::thread::sleep(Duration::from_millis(50));
     }
     Ok(()) })();
     sh.clients.fetch_sub(1, Ordering::SeqCst);

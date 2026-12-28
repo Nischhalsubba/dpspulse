@@ -277,8 +277,10 @@ fn focus_main(app: &AppHandle) {
 
 // ---------- commands (frontend: window.__TAURI__.core.invoke) ----------
 #[tauri::command]
-fn bootstrap(state: State<'_, AppState>) -> Bootstrap {
-    bootstrap_of(&state)
+async fn bootstrap(state: State<'_, AppState>) -> Result<Bootstrap, String> {
+    // Async: never block the webview main thread on state locks while a
+    // history parse / snapshot generation is in flight.
+    Ok(bootstrap_of(&state))
 }
 
 /// Native folder picker (GameClient). Choosing = remembered + recording

@@ -79,7 +79,7 @@ fn num_after(json: &str, from: usize, key: &str) -> f64 {
 
 #[test]
 fn golden_detailed_snapshot_v2() {
-    use nw_core::{snapshot_detailed_json, snapshot_json};
+    use nw_core::{snapshot_detailed_json, snapshot_detailed_json_opts, snapshot_json};
     let a = load();
     let v1 = snapshot_json(&a, 1, 0.0);
     let v2 = snapshot_detailed_json(&a, 1, 0.0);
@@ -104,6 +104,13 @@ fn golden_detailed_snapshot_v2() {
     }
     assert_eq!(a.parsed, 155_198);
     assert_eq!(a.dropped, 22);
+    // Perf: light snapshot (1Hz stream) must be far smaller, same totals.
+    let light = snapshot_detailed_json_opts(&a, 1, 0.0, false);
+    println!("light bytes={} full bytes={}", light.len(), v2.len());
+    assert!(light.contains("\"events\":false"));
+    assert!(v2.contains("\"events\":true"));
+    assert!(light.len() * 10 < v2.len(), "light {} vs full {}", light.len(), v2.len());
+    assert!(light.contains("\"parsed\":155198"));
     assert_eq!(a.dropped_samples.len(), 20);
     assert!(a.dropped_samples.iter().all(|s| s.chars().count() <= 160));
     let players: Vec<_> = a.sorted_players().into_iter().filter(|p| p.damage > 0.0).collect();

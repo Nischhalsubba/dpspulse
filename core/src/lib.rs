@@ -1984,6 +1984,15 @@ fn combat_dps_for(p: &PlayerStats, in_combat_s: f64) -> f64 {
 /// (damage / first-to-last-hit duration). Detail players are damage > 0
 /// (17 on the golden log; v1 also lists heal-only players).
 pub fn snapshot_detailed_json(agg: &Aggregator, seq: u64, lines_per_sec: f64) -> String {
+    snapshot_detailed_json_opts(agg, seq, lines_per_sec, true)
+}
+/// Light snapshot (events=false): identical aggregates/powers/encounters/
+/// timeline/diagnostics, but per-event arrays (raw_hits/activations/
+/// heal/shield/taken events — ~95% of bytes on a long log: 17MB golden)
+/// are empty and `detail.events=false`. Sent at 1Hz; full detail is
+/// lazy/on-demand for detail/compare/rotation views. No feature loss:
+/// aggregates stay exact, events arrive with the detail snapshot.
+pub fn snapshot_detailed_json_opts(agg: &Aggregator, seq: u64, lines_per_sec: f64, events: bool) -> String {
     let encs = agg.encounters();
     let combat_time: f64 = encs.iter().map(|e| e.duration()).sum();
     let (first_t, last_t) = if agg.has_span { (agg.first_t, agg.last_t) } else { (0.0, 0.0) };
@@ -2081,7 +2090,7 @@ pub fn snapshot_detailed_json(agg: &Aggregator, seq: u64, lines_per_sec: f64) ->
         let incoming_timeline_json: Vec<String> = (0..n_buckets)
             .map(|b| format!("{:.0}", p.incoming_timeline.get(b).copied().unwrap_or(0.0) / 5.0))
             .collect();
-        let raw_hits_json: Vec<String> = p
+        let raw_hits_json: Vec<String> = if !events { Vec::new() } else { p
             .raw_hits
             .iter()
             .map(|h| {
@@ -2091,8 +2100,8 @@ pub fn snapshot_detailed_json(agg: &Aggregator, seq: u64, lines_per_sec: f64) ->
                     h.crit, h.flank, h.deflected
                 )
             })
-            .collect();
-        let activations_json: Vec<String> = p
+            .collect() };
+        let activations_json: Vec<String> = if !events { Vec::new() } else { p
             .activations
             .iter()
             .map(|a| {
@@ -2102,19 +2111,19 @@ pub fn snapshot_detailed_json(agg: &Aggregator, seq: u64, lines_per_sec: f64) ->
                     a.crit, a.flank, a.deflected, a.hits, a.dot
                 )
             })
-            .collect();
+            .collect() };
 
         let amount_json = |evs: &[AmountEvent]| -> Vec<String> {
             evs.iter().map(|e| format!(
                 "{{\"t_rel\":{:.1},\"power\":\"{}\",\"amount\":{:.0}}}",
                 e.t - first_t, json_esc(&e.power), e.amount)).collect()
         };
-        let heal_events_json = amount_json(&p.heal_events);
-        let shield_events_json = amount_json(&p.shield_events);
-        let taken_events_json: Vec<String> = p.taken_events.iter().map(|e| format!(
+        let heal_events_json = if events { amount_json(&p.heal_events) } else { Vec::new() };
+        let shield_events_json = if events { amount_json(&p.shield_events) } else { Vec::new() };
+        let taken_events_json: Vec<String> = if !events { Vec::new() } else { p.taken_events.iter().map(|e| format!(
             "{{\"t_rel\":{:.1},\"source\":\"{}\",\"power\":\"{}\",\"type\":\"{}\",\"amount\":{:.0}}}",
             e.t - first_t, json_esc(&e.source), json_esc(&e.power),
-            json_esc(&e.kind), e.amount)).collect();
+            json_esc(&e.kind), e.amount)).collect() };
         detail_players.push_str(&format!(
             "{{\"name\":\"{}\",\"handle\":\"{}\",\"class\":\"{}\",\"damage\":{:.0},\"dps\":{:.0},\"combat_dps\":{:.0},\"duration_s\":{:.1},\"in_combat_s\":{:.1},\"hits\":{},\"crit_rate\":{:.4},\"ca_rate\":{:.4},\"avg_mult\":{:.4},\"max_hit\":{:.0},\"max_hit_power\":\"{}\",\"healing\":{:.0},\"incoming\":{:.0},\"shielded\":{:.0},\"deaths\":{},\"kills\":{},\"encounters\":{},\"powers\":{},\"healing_powers\":{},\"taken_by_source\":[{}],\"taken_by_type\":[{}],\"shielding_powers\":{},\"death_log\":[{}],\"timeline\":[{}],\"incoming_timeline\":[{}],\"raw_hits\":[{}],\"activations\":[{}],\"heal_events\":[{}],\"shield_events\":[{}],\"taken_events\":[{}],\"rescope_exact\":{},\"dropped_events\":{{\"raw_hits\":{},\"activations\":{},\"amount\":{}}}}}",
             json_esc(&p.name),
@@ -2259,10 +2268,10 @@ pub fn snapshot_detailed_json(agg: &Aggregator, seq: u64, lines_per_sec: f64) ->
         agg.dropped_samples.iter().map(|s| format!("\"{}\"", json_esc(s))).collect();
 
     format!(
-        "{{\"v\":2,\"seq\":{},\"type\":\"snapshot\",\"encounter\":{{\"id\":{},\"name\":\"{}\",\"elapsed_s\":{:.1},\"state\":\"{}\",\"count\":{}}},\"encounters\":[{}],\"combat_time_s\":{:.1},\"players\":[{}],\"parse_health\":{{\"lines_per_sec\":{:.1},\"parsed\":{},\"dropped\":{}}},\"detail\":{{\"span_s\":{:.1},\"combat_time_s\":{:.1},\"idle_s\":{:.1},\"first_t\":{:.1},\"last_t\":{:.1},\"types\":{},\"flags\":{},\"dropped_samples\":[{}],\"unknown_powers\":[{}],\"entities\":{},\"pet_attribution\":[{}],\"players\":[{}],\"pets\":[{}],\"encounters\":[{}],\"bucket_s\":5}}}}",
+        "{{\"v\":2,\"seq\":{},\"type\":\"snapshot\",\"encounter\":{{\"id\":{},\"name\":\"{}\",\"elapsed_s\":{:.1},\"state\":\"{}\",\"count\":{}}},\"encounters\":[{}],\"combat_time_s\":{:.1},\"players\":[{}],\"parse_health\":{{\"lines_per_sec\":{:.1},\"parsed\":{},\"dropped\":{}}},\"detail\":{{\"events\":{},\"span_s\":{:.1},\"combat_time_s\":{:.1},\"idle_s\":{:.1},\"first_t\":{:.1},\"last_t\":{:.1},\"types\":{},\"flags\":{},\"dropped_samples\":[{}],\"unknown_powers\":[{}],\"entities\":{},\"pet_attribution\":[{}],\"players\":[{}],\"pets\":[{}],\"encounters\":[{}],\"bucket_s\":5}}}}",
         seq, eid, json_esc(&ename), elapsed, estate, encs.len(), top_encs, combat_time,
         top_players, lines_per_sec, agg.parsed, agg.dropped,
-        span, combat_time, (span - combat_time).max(0.0), first_t, last_t,
+        events, span, combat_time, (span - combat_time).max(0.0), first_t, last_t,
         counts_json(&agg.types), counts_json(&agg.flags), dropped_json.join(","),
         unknown_json.join(","), counts_json(&agg.entity_counts),
         pet_attr_json.join(","), detail_players,
