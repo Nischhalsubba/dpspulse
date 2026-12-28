@@ -72,7 +72,7 @@ fn tail_partial_lines_and_rotation() {
     let sh = Shared::new();
     let stop = Arc::new(AtomicBool::new(false));
     let (d, s2, st) = (dir.clone(), sh.clone(), stop.clone());
-    let h = std::thread::spawn(move || tail_folder(d, s2, st));
+    let h = std::thread::spawn(move || tail_folder(d, s2, st, true));
     std::thread::sleep(Duration::from_millis(600));
     assert_eq!(sh.agg.lock().unwrap().parsed, 1, "partial line held");
     // complete partial line via append
@@ -98,7 +98,7 @@ fn tail_folder_auto_switches_to_new_live_log() {
     let sh = Shared::new();
     let stop = Arc::new(AtomicBool::new(false));
     let (d, s2, st) = (dir.clone(), sh.clone(), stop.clone());
-    let h = std::thread::spawn(move || tail_folder(d, s2, st));
+    let h = std::thread::spawn(move || tail_folder(d, s2, st, true));
     std::thread::sleep(Duration::from_millis(500));
     assert_eq!(sh.agg.lock().unwrap().players["Gal"].damage, 1000.0, "existing latest caught up");
     assert!(sh.status().contains("Recording live"), "status: {}", sh.status());
@@ -113,6 +113,30 @@ fn tail_folder_auto_switches_to_new_live_log() {
     f.write_all(line(300).as_bytes()).unwrap(); drop(f);
     std::thread::sleep(Duration::from_millis(600));
     assert_eq!(sh.agg.lock().unwrap().players["Gal"].damage, 1000.0, "appended line tailed live");
+    stop.store(true, std::sync::atomic::Ordering::SeqCst);
+    h.join().unwrap();
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn live_from_now_dummy_starts_zero() {
+    // Regression: dummy fight showed 2.1M from OLD log catch-up.
+    let dir = std::env::temp_dir().join(format!("nw-live-now-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let line = |dmg: u32| format!("26:11:22:10:37:11.6::Gal,P[1 Gal@x],,*,Target Dummy,C[3 Targetdummy],Lashing Blade,Pn.a,Physical,,{dmg},2000\n");
+    let f1 = dir.join("combatlog_2026-01-01_00-00-00.log");
+    std::fs::write(&f1, line(2_100_000)).unwrap(); // old damage in existing log
+    let sh = Shared::new();
+    let stop = Arc::new(AtomicBool::new(false));
+    let (d, s2, st) = (dir.clone(), sh.clone(), stop.clone());
+    let h = std::thread::spawn(move || tail_folder(d, s2, st, false)); // default live-from-now
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(sh.agg.lock().unwrap().parsed, 0, "old log must not count");
+    assert!(sh.agg.lock().unwrap().players.is_empty(), "starts at zero");
+    let mut f = std::fs::OpenOptions::new().append(true).open(&f1).unwrap();
+    f.write_all(line(5000).as_bytes()).unwrap(); drop(f);
+    std::thread::sleep(Duration::from_millis(600));
+    assert_eq!(sh.agg.lock().unwrap().players["Gal"].damage, 5000.0, "only new dummy hit counts");
     stop.store(true, std::sync::atomic::Ordering::SeqCst);
     h.join().unwrap();
     std::fs::remove_dir_all(&dir).ok();

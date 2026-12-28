@@ -328,6 +328,7 @@ function App() {
   const [encChecked, setEncChecked] = React.useState([]);
   const [encClass, setEncClass] = React.useState("All");
   const [encSort, setEncSort] = React.useState("id");
+  const [segMode, setSegMode] = React.useState("encounter"); // encounter|boss|1m|5m|15m|session — 24h breakdown
   const [compareSub, setCompareSub] = React.useState("DPS Timeline");
   const [compareActCat, setCompareActCat] = React.useState("All");
   const [compareActPower, setCompareActPower] = React.useState("All");
@@ -911,7 +912,36 @@ function App() {
         (100 * w.crit_rate).toFixed(1), (100 * w.ca_rate).toFixed(1)])]);
   };
 
-  // ---------- encounters ----------
+  // ---------- encounters / 24h segmentation ----------
+  // Segment modes over encounter aggregates (bounded memory, no raw events):
+  // Encounter = each fight (5s idle gap) · Boss pull = boss fights only ·
+  // 1m/5m/15m = time windows · Session = whole log. Idle gap shown per segment.
+  function segments() {
+    const sorted = [...encounters].sort((a, b) => a.start_rel - b.start_rel);
+    const mk = (label, list) => {
+      if (!list.length) return null;
+      const start = Math.min(...list.map(e => e.start_rel));
+      const end = Math.max(...list.map(e => e.start_rel + e.duration_s));
+      const prev = sorted.filter(e => e.start_rel + e.duration_s <= start).pop();
+      return { label, ids: list.map(e => e.id), list, start_rel: start,
+        duration_s: list.reduce((a, e) => a + e.duration_s, 0),
+        span_s: end - start, damage: list.reduce((a, e) => a + e.damage, 0),
+        deaths: list.reduce((a, e) => a + sum(e.players, x => x.deaths), 0),
+        idle_before_s: prev ? Math.max(0, start - (prev.start_rel + prev.duration_s)) : 0,
+        boss: list.some(isBoss) };
+    };
+    if (segMode === "boss") return sorted.filter(isBoss).map(e => mk(encLabel(e), [e])).filter(Boolean);
+    if (segMode === "session") { const g = mk("Whole session", sorted); return g ? [g] : []; }
+    const win = { "1m": 60, "5m": 300, "15m": 900 }[segMode];
+    if (win) {
+      const buckets = new Map();
+      sorted.forEach(e => { const k = Math.floor(e.start_rel / win);
+        if (!buckets.has(k)) buckets.set(k, []); buckets.get(k).push(e); });
+      return [...buckets.entries()].sort((a, b) => a[0] - b[0])
+        .map(([k, list]) => mk(fmtClock(k * win) + "–" + fmtClock((k + 1) * win) + " · " + list.length + " fight(s)", list)).filter(Boolean);
+    }
+    return sorted.map(e => mk(encLabel(e), [e])).filter(Boolean);
+  }
   function encountersLang() {
     let list = encounters.filter(e => encClass === "All" || s(e.class).toLowerCase() === encClass.toLowerCase());
     list = [...list].sort((a, b) => encSort === "damage" ? b.damage - a.damage
@@ -932,10 +962,11 @@ function App() {
     const rows = [];
     for (let i = 0; i < cards.length; i += 3) rows.push(row(cards.slice(i, i + 3)));
     const boss = encounters.filter(isBoss).length;
-    return dash([section("Encounters — " + encounters.length, [
+    const segs = segments();
+    return dash([section("Encounters — " + encounters.length + " · Segments (" + segMode + ") — " + segs.length, [
       kpis([kpi("Encounters", encounters.length, FN, boss + " boss 🔥"),
         kpi("Combat time", data.combat_time_s, FD, "sum of encounter durations"),
-        kpi("Log span", span, FD), kpi("Idle", data.idle_s, FD)]),
+        kpi("Log span", span, FD), kpi("Idle", data.idle_s, FD), kpi("Segments", segs.length, FN, segMode), kpi("Idle gaps", segs.filter(x => x.idle_before_s > 5).length, FN, "gaps >5s between fights")]),
       ...(rows.length ? rows : [row([card("Encounters", [keyVals([["Encounters", 0, FN]])], "full",
         "no encounters in snapshot yet")])]),
     ], "Click an encounter below to filter the whole parser · checkboxes multi-select")]);
@@ -1189,6 +1220,17 @@ function App() {
           { key: "apply", disabled: !encChecked.length }),
         encFilter.length > 0 && pill("Clear filter", false, () => setEncFilter([]), { key: "cf" }),
       ])}
+      {bar([label13("Segment by"),
+        ...[["encounter", "Encounter (5s gap)"], ["boss", "Boss pull"], ["1m", "Time 1m"], ["5m", "Time 5m"], ["15m", "Time 15m"], ["session", "Session"]]
+          .map(([k, l]) => pill(l, segMode === k, () => setSegMode(k), { key: "seg-" + k })),
+        <span key="segn" style={{ fontSize: 12, color: muted }}>24h /combatlog 1: every fight segmented, idle gaps shown, click segment to filter</span>,
+      ])}
+      {bar(segments().map((g, i) => pill(
+        (g.boss ? "🔥 " : "") + g.label + " · " + fmtDur(g.duration_s) + " combat · " + fmtC(g.damage) +
+          (g.idle_before_s > 5 ? " · idle " + fmtDur(g.idle_before_s) + " before" : ""),
+        encFilter.length === g.ids.length && g.ids.every(id => encFilter.includes(id)),
+        () => { setEncFilter(g.ids); setTab("players"); setView("party"); },
+        { key: "segm-" + i, title: "Filter party to this segment" })))}
       {note("Click an encounter to filter the whole parser to it (banner + Clear on Players). Tick several, then “Filter party to checked” for multi-select. 🔥 = boss.")}
       {bar(encounters.map(e => (
         <span key={e.id} style={{ display: "inline-flex", gap: 4, alignItems: "center" }}>

@@ -1,7 +1,7 @@
 //! Neverwinter combat-log parser core (M1).
 //! Pure Rust, no OS calls, no dependencies — WASM-safe by construction.
 //!
-//! Line format (verified against real golden log):
+//! Line format (verified against real 2026-11-22 log):
 //! `YY:MM:DD:HH:MM:SS.t::Owner,OwnerID,SourceEntity,SourceEntityID,Target,TargetID,Power,PowerID,Type,Flags,Applied,Base`
 //! Owner first, pet/summon entity second — credit goes to the owner field.
 //! Names may contain commas; fields may be empty or quoted. IDs are
@@ -194,7 +194,7 @@ pub fn is_counted_damage(e: &Event) -> bool {
         return false;
     }
     // Power-DB exclude: Retaliate (reflected) — excluding it reconciles
-    // Player 7 174.9M -> 157.7M exactly vs NW Hub.
+    // Thibbledorf Pwent 174.9M -> 157.7M exactly vs NW Hub.
     if e.power == "Retaliate" {
         return false;
     }
@@ -400,6 +400,14 @@ impl Encounter {
     }
 }
 
+/// Per-encounter per-player aggregate (bounded: players x powers, not raw events).
+#[derive(Debug, Default, Clone)]
+pub struct EncPlayer {
+    pub damage: f64, pub hits: u64, pub crits: u64, pub flanks: u64,
+    pub healing: f64, pub deaths: u64,
+    pub powers: HashMap<String, PowerStats>,
+}
+
 #[derive(Debug, Default)]
 pub struct Aggregator {
     pub parsed: u64,
@@ -422,6 +430,11 @@ pub struct Aggregator {
     pub pets: HashMap<(String, String), PetStats>,
     /// (t, owner, amount) player healing, for per-encounter assignment.
     heal_events: Vec<(f64, String, f64)>,
+    /// Closed encounters folded from raw events (24h bounded memory):
+    /// aggregates only, raw damage/heal events dropped after compaction.
+    pub archived_encounters: Vec<Encounter>,
+    pub archived_enc_players: Vec<HashMap<String, EncPlayer>>,
+    archived_until: f64,
 }
 
 impl Aggregator {
@@ -527,6 +540,7 @@ impl Aggregator {
                     crit,
                     flank,
                 });
+                if self.damage_events.len() > 120_000 { self.compact_closed_encounters(); }
                 if e.owner_is_player() && !e.owner.is_empty() {
                     if pet {
                         let pet_stats = self
@@ -623,10 +637,58 @@ impl Aggregator {
         }
     }
 
+    /// Fold all but the last (possibly still-active) encounter segment into
+    /// per-encounter aggregates and drop raw events. Keeps 24h live RAM
+    /// bounded by encounters x players x powers instead of every hit.
+    fn compact_closed_encounters(&mut self) {
+        let encs = self.current_encounters();
+        if encs.len() < 2 { return; }
+        let keep_from = encs.last().unwrap().start;
+        let closed: Vec<Encounter> = encs[..encs.len()-1].to_vec();
+        let mut enc_players: Vec<HashMap<String, EncPlayer>> = (0..closed.len()).map(|_| HashMap::new()).collect();
+        for ev in &self.damage_events {
+            if ev.t >= keep_from || !ev.owner_is_player || ev.owner.is_empty() { continue; }
+            if let Some(i) = encounter_at(&closed, ev.t) {
+                let ep = enc_players[i].entry(ev.owner.clone()).or_default();
+                ep.damage += ev.applied; ep.hits += 1;
+                if ev.crit { ep.crits += 1; }
+                if ev.flank { ep.flanks += 1; }
+                ep.powers.entry(ev.power.clone()).or_default().add(ev.applied, ev.base, ev.crit, ev.flank, ev.pet);
+            }
+        }
+        for (t, owner, amount) in &self.heal_events {
+            if *t < keep_from {
+                if let Some(i) = encounter_at(&closed, *t) {
+                    enc_players[i].entry(owner.clone()).or_default().healing += amount;
+                }
+            }
+        }
+        // deaths in closed encounters
+        let death_rows: Vec<(String, f64)> = self.players.values()
+            .flat_map(|p| p.death_log.iter().map(move |(t, _)| (p.name.clone(), *t))).collect();
+        for (name, t) in death_rows {
+            if t < keep_from {
+                if let Some(i) = encounter_at(&closed, t) {
+                    enc_players[i].entry(name).or_default().deaths += 1;
+                }
+            }
+        }
+        self.archived_encounters.extend(closed);
+        self.archived_enc_players.extend(enc_players);
+        self.archived_until = keep_from;
+        self.damage_events.retain(|ev| ev.t >= keep_from);
+        self.heal_events.retain(|(t, _, _)| *t >= keep_from);
+    }
+
     /// Encounters: counted-damage activity split on idle gap (default 5s,
     /// NW Hub rule). Target-dummy-only segments excluded. Boss = any
     /// target ID containing "Boss"; else Medium >= 5M damage, else Trash.
     pub fn encounters(&self) -> Vec<Encounter> {
+        let mut out = self.archived_encounters.clone();
+        out.extend(self.current_encounters());
+        out
+    }
+    fn current_encounters(&self) -> Vec<Encounter> {
         // (start, end, damage, target damage, has boss, dummy-only, enemy types)
         let mut segs: Vec<(f64, f64, f64, HashMap<String, f64>, bool, bool, HashSet<String>)> =
             Vec::new();
@@ -694,8 +756,8 @@ mod unit {
 
     #[test]
     fn owner_first_pet_second() {
-        let e = parse_line("26:11:22:10:37:11.6::Player 5,P[1 Player 5@x],Flapjack,C[2 Pet_Flapjack],Herleifr,C[3 Boss],Lashing Blade,Pn.abc,Physical,Critical|Flank,1234.5,2000").unwrap();
-        assert_eq!(e.owner, "Player 5");
+        let e = parse_line("26:11:22:10:37:11.6::Gal,P[1 Gal@x],Flapjack,C[2 Pet_Flapjack],Herleifr,C[3 Boss],Lashing Blade,Pn.abc,Physical,Critical|Flank,1234.5,2000").unwrap();
+        assert_eq!(e.owner, "Gal");
         assert_eq!(e.source, "Flapjack");
         assert_eq!(e.target, "Herleifr");
         assert!(e.has_flag("Critical"));
@@ -703,7 +765,7 @@ mod unit {
 
     #[test]
     fn commas_in_names_and_quoted_power() {
-        let e = parse_line("26:11:22:10:37:11.6::Player 1,P[1 Player 1@x],,*,Valkariel, the Corrupted,C[3 Boss],\"Mark of the Giant Slayer, Rank 2\",Pn.abc,Physical,,1.33681e+06,2e6").unwrap();
+        let e = parse_line("26:11:22:10:37:11.6::Gal,P[1 Gal@x],,*,Valkariel, the Corrupted,C[3 Boss],\"Mark of the Giant Slayer, Rank 2\",Pn.abc,Physical,,1.33681e+06,2e6").unwrap();
         assert_eq!(e.target, "Valkariel, the Corrupted");
         assert_eq!(e.power, "Mark of the Giant Slayer, Rank 2");
         assert!((e.applied - 1_336_810.0).abs() < 1.0);
@@ -711,7 +773,7 @@ mod unit {
 
     #[test]
     fn multiline_half_dropped() {
-        assert!(parse_line("26:11:22:10:37:11.6::Player 5,P[1 Player 5@x],,*,Player 5,P[1 Player 5@x],\"Heartfelt Barrier").is_none());
+        assert!(parse_line("26:11:22:10:37:11.6::Gal,P[1 Gal@x],,*,Gal,P[1 Gal@x],\"Heartfelt Barrier").is_none());
         assert!(parse_line("\",Pn.abc,Shield,ShowPowerDisplayName,0,0").is_none());
     }
 
@@ -719,9 +781,9 @@ mod unit {
     fn falling_and_procs_excluded_paac_included() {
         let fall = parse_line("26:11:22:10:39:12.6::,,,,Etrien,C[1736 Pet_Etrien],falling,Autodesc.Combatevent.Falling,Physical,,83881.1,0").unwrap();
         assert!(!is_counted_damage(&fall));
-        let inf = parse_line("26:11:22:10:37:42.9::Player 5,P[1 Player 5@x],,*,,*,Infection,Pn.E2zmhr,Physical,,2082.55,0").unwrap();
+        let inf = parse_line("26:11:22:10:37:42.9::Gal,P[1 Gal@x],,*,,*,Infection,Pn.E2zmhr,Physical,,2082.55,0").unwrap();
         assert!(!is_counted_damage(&inf));
-        let paac = parse_line("26:11:22:10:37:42.9::Player 7,P[1 T@x],,*,,*,Power at Any Cost,Pn.xyz,Physical,,2082.55,0").unwrap();
+        let paac = parse_line("26:11:22:10:37:42.9::Thibbledorf Pwent,P[1 T@x],,*,,*,Power at Any Cost,Pn.xyz,Physical,,2082.55,0").unwrap();
         assert!(is_counted_damage(&paac));
     }
 }
@@ -849,17 +911,6 @@ fn encounter_at(encs: &[Encounter], t: f64) -> Option<usize> {
     if t <= e.end { Some(i - 1) } else { None }
 }
 
-#[derive(Default)]
-struct EncPlayer {
-    damage: f64,
-    hits: u64,
-    crits: u64,
-    flanks: u64,
-    healing: f64,
-    deaths: u64,
-    powers: HashMap<String, PowerStats>,
-}
-
 /// Detailed snapshot JSON v2 (CLONE-SCHEMA): every v1 field plus `detail`.
 /// Upload/WASM only — the companion live snapshot stays compact v1
 /// (`snapshot_json`). Combat DPS uses ONE denominator everywhere here:
@@ -875,8 +926,8 @@ pub fn snapshot_detailed_json(agg: &Aggregator, seq: u64, lines_per_sec: f64) ->
     let n_buckets = if agg.has_span { (span / 5.0).floor() as usize + 1 } else { 0 };
 
     // Per-encounter per-player breakdown, assigned by event time.
-    let mut enc_players: Vec<HashMap<String, EncPlayer>> =
-        (0..encs.len()).map(|_| HashMap::new()).collect();
+    let mut enc_players: Vec<HashMap<String, EncPlayer>> = agg.archived_enc_players.clone();
+    while enc_players.len() < encs.len() { enc_players.push(HashMap::new()); }
     for ev in &agg.damage_events {
         if !ev.owner_is_player || ev.owner.is_empty() {
             continue;
@@ -900,6 +951,7 @@ pub fn snapshot_detailed_json(agg: &Aggregator, seq: u64, lines_per_sec: f64) ->
     }
     for p in agg.players.values() {
         for (t, _) in &p.death_log {
+            if *t < agg.archived_until { continue; } // already in archived aggregates
             if let Some(i) = encounter_at(&encs, *t) {
                 enc_players[i].entry(p.name.clone()).or_default().deaths += 1;
             }

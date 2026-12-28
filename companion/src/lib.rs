@@ -133,6 +133,7 @@ fn log_files(folder: &Path) -> Vec<PathBuf> {
 
 /// Read appended bytes from `path` at `offset`, feeding complete lines.
 /// Returns new offset. Label is "Catching up" for existing content, then live.
+pub const SKIP_PARTIAL: &str = "\u{1}DPSPULSE_SKIP_TO_NEWLINE";
 fn drain(path: &Path, offset: &mut u64, partial: &mut String, sh: &Shared) {
     if let Ok(mut f) = File::open(path) {
         let len = f.metadata().map(|m| m.len()).unwrap_or(0);
@@ -142,6 +143,15 @@ fn drain(path: &Path, offset: &mut u64, partial: &mut String, sh: &Shared) {
             if f.read_to_end(&mut buf).is_ok() {
                 *offset = len;
                 partial.push_str(&String::from_utf8_lossy(&buf));
+                if partial.starts_with(SKIP_PARTIAL) {
+                    // Live-from-now seeked to EOF mid-line: discard the
+                    // remainder of that pre-existing line, count only lines
+                    // that start after Start.
+                    match partial.find('\n') {
+                        Some(i) => { partial.drain(..=i); }
+                        None => { partial.clear(); partial.push_str(SKIP_PARTIAL); return; }
+                    }
+                }
                 while let Some(i) = partial.find('\n') {
                     let line: String = partial.drain(..=i).collect();
                     sh.feed(line.trim_end_matches(['\r', '\n']));
@@ -151,13 +161,34 @@ fn drain(path: &Path, offset: &mut u64, partial: &mut String, sh: &Shared) {
     }
 }
 
-/// Tail a specific chosen log file: parse existing content (Catching up),
-/// then tail appended lines live (Recording live). Truncation resets session.
-pub fn tail_file(path: PathBuf, sh: Arc<Shared>, stop: Arc<AtomicBool>) {
+fn eof_offset(path: &Path) -> u64 { std::fs::metadata(path).map(|m| m.len()).unwrap_or(0) }
+/// Partial state at EOF: skip remainder only if EOF is mid-line.
+fn eof_partial(path: &Path) -> String {
+    let len = eof_offset(path);
+    if len == 0 { return String::new(); }
+    if let Ok(mut f) = File::open(path) {
+        if f.seek(SeekFrom::Start(len - 1)).is_ok() {
+            let mut b = [0u8; 1];
+            if f.read_exact(&mut b).is_ok() && b[0] == b'\n' { return String::new(); }
+        }
+    }
+    SKIP_PARTIAL.to_string()
+}
+
+/// Tail a specific chosen log file. Default LIVE FROM NOW
+/// (`include_existing=false`): seek EOF, only lines appended after Start
+/// count (fixes dummy showing old-log damage). `include_existing=true`
+/// parses existing content first (Catching up). Truncation resets session.
+pub fn tail_file(path: PathBuf, sh: Arc<Shared>, stop: Arc<AtomicBool>, include_existing: bool) {
     *sh.log_file.lock().unwrap() = path.display().to_string();
-    sh.set_status(format!("Catching up: {}", file_name(&path)));
-    let (mut offset, mut partial) = (0u64, String::new());
-    drain(&path, &mut offset, &mut partial, &sh);
+    let (mut offset, mut partial) = if include_existing {
+        sh.set_status(format!("Catching up: {}", file_name(&path)));
+        (0u64, String::new())
+    } else {
+        sh.set_status(format!("Live from now: {} — only new combat counts", file_name(&path)));
+        (eof_offset(&path), eof_partial(&path))
+    };
+    if include_existing { drain(&path, &mut offset, &mut partial, &sh); }
     sh.set_status(format!("Recording live: {}", file_name(&path)));
     while !stop.load(Ordering::SeqCst) {
         drain(&path, &mut offset, &mut partial, &sh);
@@ -166,11 +197,12 @@ pub fn tail_file(path: PathBuf, sh: Arc<Shared>, stop: Arc<AtomicBool>) {
 }
 
 /// Watch folder for live recording (100ms poll = auto-switch within 1s):
-/// - No log yet: "Waiting for new log — type /combatlog 1 in game".
-/// - Existing latest log: parse it (Catching up), then tail appends (Recording live).
-/// - NEW combatlog_*.log created by /combatlog 1: reset session and switch to
-///   it from byte 0 — the new recording is captured from its first line.
-pub fn tail_folder(folder: PathBuf, sh: Arc<Shared>, stop: Arc<AtomicBool>) {
+/// - Default LIVE FROM NOW: existing latest log seeked to EOF, zero damage
+///   until new lines arrive. `include_existing=true` catches up old content.
+/// - NEW combatlog_*.log created by /combatlog 1: reset session, byte 0.
+/// - 24h /combatlog 1: same file keeps appending; core segments encounters
+///   (5s gap) with bounded per-encounter aggregates.
+pub fn tail_folder(folder: PathBuf, sh: Arc<Shared>, stop: Arc<AtomicBool>, include_existing: bool) {
     use std::collections::HashSet;
     let mut known: HashSet<PathBuf> = log_files(&folder).into_iter().collect();
     let mut current: Option<PathBuf> = newest_log(&folder);
@@ -178,14 +210,17 @@ pub fn tail_folder(folder: PathBuf, sh: Arc<Shared>, stop: Arc<AtomicBool>) {
     match &current {
         Some(p) => {
             *sh.log_file.lock().unwrap() = p.display().to_string();
-            sh.set_status(format!("Catching up: {}", file_name(p)));
-            drain(p, &mut offset, &mut partial, &sh);
-            sh.set_status(format!("Recording live: {} · Watching folder for new log (/combatlog 1 starts a fresh recording)", file_name(p)));
+            if include_existing {
+                sh.set_status(format!("Catching up: {}", file_name(p)));
+                drain(p, &mut offset, &mut partial, &sh);
+            } else {
+                offset = eof_offset(p); partial = eof_partial(p);
+            }
+            sh.set_status(format!("Recording live: {} · Live from now — only new combat counts · Watching for new /combatlog 1 file", file_name(p)));
         }
         None => sh.set_status("Waiting for new log — type /combatlog 1 in game"),
     }
     while !stop.load(Ordering::SeqCst) {
-        // New file created since start / last check = fresh /combatlog 1 recording.
         let files = log_files(&folder);
         let fresh: Vec<&PathBuf> = files.iter().filter(|p| !known.contains(*p)).collect();
         if let Some(newest_fresh) = fresh.iter().max_by_key(|p| {
@@ -195,20 +230,14 @@ pub fn tail_folder(folder: PathBuf, sh: Arc<Shared>, stop: Arc<AtomicBool>) {
             sh.reset_session();
             offset = 0; partial.clear();
             *sh.log_file.lock().unwrap() = p.display().to_string();
-            sh.set_status(format!("Catching up: {}", file_name(&p)));
             drain(&p, &mut offset, &mut partial, &sh);
             sh.set_status(format!("Recording live: {}", file_name(&p)));
             current = Some(p);
         }
         known = files.into_iter().collect();
         if let Some(p) = current.clone() {
-            let before = offset;
             drain(&p, &mut offset, &mut partial, &sh);
-            if offset != before && !sh.status().starts_with("Recording live") {
-                sh.set_status(format!("Recording live: {}", file_name(&p)));
-            }
         } else if let Some(p) = newest_log(&folder) {
-            // Log appeared while waiting (also caught as fresh above; belt & braces).
             offset = 0; partial.clear();
             *sh.log_file.lock().unwrap() = p.display().to_string();
             drain(&p, &mut offset, &mut partial, &sh);

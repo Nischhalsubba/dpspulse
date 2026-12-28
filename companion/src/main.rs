@@ -169,7 +169,7 @@ fn run() {
         std::thread::spawn(move || { let _ = replay(std::path::Path::new(&file), speed, &sh2); });
     } else if let Some(f) = folder.clone() {
         let sh2 = sh.clone(); let stop2 = stop.clone();
-        std::thread::spawn(move || tail_folder(f, sh2, stop2));
+        std::thread::spawn(move || tail_folder(f, sh2, stop2, std::env::args().any(|a| a=="--include-existing")));
     }
 
     // 4) Overlay (default ON for DPSPULSE launcher; --no-overlay to skip)

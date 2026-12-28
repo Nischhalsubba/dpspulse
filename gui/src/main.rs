@@ -113,6 +113,7 @@ struct App {
     error: Option<String>,
     status_log: Vec<String>,
     show_overlay: bool,
+    include_existing: bool, // default false = LIVE FROM NOW
     self_name: String,
     auto_started: bool,
 }
@@ -122,7 +123,7 @@ impl App {
         let choice = load_config();
         let mut app = Self {
             choice, code: gen_pairing_code(), running: false, shared: None, stop: None,
-            error: None, status_log: Vec::new(), show_overlay: false,
+            error: None, status_log: Vec::new(), show_overlay: false, include_existing: false,
             self_name: String::new(), auto_started: false,
         };
         app.log("DPSPULSE GUI starting (no console build)");
@@ -156,7 +157,7 @@ impl App {
                     return;
                 }
                 match newest_log(folder) {
-                    Some(l) => self.log(&format!("Watching folder {} — catching up on {}, then recording appended lines live. A new /combatlog 1 file auto-switches within 1s as a fresh recording.", folder.display(), l.display())),
+                    Some(l) => self.log(&format!("Watching folder {} — {} {}. A new /combatlog 1 file auto-switches within 1s as a fresh recording.", folder.display(), if self.include_existing {"catching up on existing"} else {"LIVE FROM NOW, ignoring old content of"}, l.display())),
                     None => self.log("Watching folder — waiting for new log. In game type /combatlog 1 and DPSPULSE records it live from the first line."),
                 }
             }
@@ -165,7 +166,7 @@ impl App {
                     self.fail(format!("Log file not found: {}\nClick Choose Log File again, or Choose Log Folder for auto live recording.", file.display()));
                     return;
                 }
-                self.log(&format!("Recording file {} — catching up on existing lines, then tailing appended lines live.", file.display()));
+                self.log(&format!("Recording file {} — {}.", file.display(), if self.include_existing {"catching up on existing lines, then live"} else {"LIVE FROM NOW, only new lines count"}));
             }
         }
         let sh = Shared::new();
@@ -177,9 +178,10 @@ impl App {
         match serve_ws(cfg, sh.clone(), stop.clone()) {
             Ok(port) => {
                 let (sh2, stop2) = (sh.clone(), stop.clone());
+                let include_existing = self.include_existing;
                 std::thread::spawn(move || match choice {
-                    LogChoice::Folder(f) => tail_folder(f, sh2, stop2),
-                    LogChoice::File(f) => tail_file(f, sh2, stop2),
+                    LogChoice::Folder(f) => tail_folder(f, sh2, stop2, include_existing),
+                    LogChoice::File(f) => tail_file(f, sh2, stop2, include_existing),
                 });
                 self.shared = Some(sh);
                 self.stop = Some(stop);
@@ -296,6 +298,7 @@ impl eframe::App for App {
                             self.log("Session reset — fresh recording from now (new /combatlog 1 also auto-resets)");
                         }
                         ui.checkbox(&mut self.show_overlay, "Show Overlay");
+                        ui.checkbox(&mut self.include_existing, "Include existing log (off = live from now, starts at 0)");
                         ui.label(egui::RichText::new(format!("Pairing code: {}", self.code)).size(12.0).color(MUTED));
                     });
                     ui.add_space(6.0);
