@@ -558,7 +558,7 @@ impl eframe::App for App {
             egui::CentralPanel::default()
                 .frame(egui::Frame::new().fill(egui::Color32::from_rgb(237, 241, 247)).inner_margin(egui::Margin::same(24)))
                 .show(ctx, |ui| {
-                    ui.label(egui::RichText::new("∿ DPSPULSE").size(22.0).strong().color(egui::Color32::from_rgb(15, 27, 45)));
+                    ui.label(egui::RichText::new("DPSPULSE").size(22.0).strong().color(egui::Color32::from_rgb(15, 27, 45)));
                     ui.add_space(16.0);
                     ui.horizontal(|ui| {
                         ui.add(egui::Spinner::new().size(20.0)
@@ -670,17 +670,18 @@ impl eframe::App for App {
         // ===== Approved OpenUI shell =====
         // Header (surface strip): logo · LIVE|PAST LOG rectangular
         // segmented · recording status · Open Past Log (amber outline,
-        // always visible) · ? Help · ⚙ Settings ▾ (ONE corner menu:
+        // always visible) · ? Help · Settings  (ONE corner menu:
         // dark/fewer/left-nav/text-size/overlay/source/startup/etc).
         // No scattered controls anywhere else in the shell.
-        egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(dashboard::th_bg())
-                .inner_margin(egui::Margin::same(0)))
+        // ===== Shell panels (fix 2026-12-28 screenshot: tree was a
+        // horizontal strip, main squeezed right) =====
+        // TopBottomPanel header, SidePanel left tree fixed 240,
+        // CentralPanel fills the rest. No allocate_ui layout inheritance.
+        egui::TopBottomPanel::top("dps-header")
+            .frame(egui::Frame::new().fill(dashboard::th_surface())
+                .stroke(egui::Stroke::new(1.0_f32, dashboard::th_border()))
+                .inner_margin(egui::Margin::symmetric(24, 16)))
             .show(ctx, |ui| {
-                egui::Frame::new().fill(dashboard::th_surface())
-                    .stroke(egui::Stroke::new(1.0_f32, dashboard::th_border()))
-                    .inner_margin(egui::Margin::symmetric(24, 16))
-                    .show(ui, |ui| {
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing.x = 20.0;
                         // logo mark + wordmark
@@ -691,7 +692,7 @@ impl eframe::App for App {
                             let painter = ui.painter_at(rect);
                             painter.rect_filled(rect, 8.0, dashboard::th_accent());
                             painter.text(rect.center(), egui::Align2::CENTER_CENTER,
-                                "∿", egui::FontId::proportional(20.0),
+                                "~", egui::FontId::proportional(20.0),
                                 dashboard::th_accent_ink());
                             ui.vertical(|ui| {
                                 ui.spacing_mut().item_spacing.y = 0.0;
@@ -715,7 +716,7 @@ impl eframe::App for App {
                                 for (past, label, tip) in [
                                     (false, "● LIVE",
                                      format!("New combat recorded from now ({live_n} fights)")),
-                                    (true, "🕘 PAST LOG",
+                                    (true, "PAST LOG",
                                      format!("Old fights already in the log, parsed instantly ({hist_n} fights)")),
                                 ] {
                                     let sel = self.session_history == past;
@@ -745,11 +746,11 @@ impl eframe::App for App {
                             .map(|sh| sh.lines_total.load(Ordering::SeqCst))
                             .unwrap_or(0);
                         let (head, head_color, sub, full) = if self.paused {
-                            ("⏸ Paused by you".to_string(), dashboard::th_amber(),
+                            ("Paused by you".to_string(), dashboard::th_amber(),
                              "Parsed data stays · Resume in Settings".to_string(),
                              "Paused by you — not recording new lines. Parsed data below stays. Press Resume in Settings to record again.".to_string())
                         } else if self.session_history {
-                            ("🕘 Past Log — old fights from a log file".to_string(),
+                            ("Past Log — old fights from a log file".to_string(),
                              dashboard::th_ink(),
                              if self.running { "Live keeps recording in the background".to_string() }
                              else if !self.history_label.is_empty() {
@@ -791,7 +792,7 @@ impl eframe::App for App {
                             egui::Align::Center), |ui| {
                             ui.spacing_mut().item_spacing.x = 12.0;
                             if ui.add(egui::Button::new(
-                                egui::RichText::new("⚙ Settings ▾").size(14.0)
+                                egui::RichText::new("Settings ").size(14.0)
                                     .strong().color(dashboard::th_ink()))
                                 .fill(dashboard::th_surface()).corner_radius(8)
                                 .stroke(egui::Stroke::new(1.0_f32, dashboard::th_border()))
@@ -808,7 +809,7 @@ impl eframe::App for App {
                                 .clicked() { self.show_help = true; }
                             // Open Past Log — always visible, amber outline
                             if ui.add(egui::Button::new(
-                                egui::RichText::new("📂 Open Past Log…").size(14.0)
+                                egui::RichText::new("Open Past Log…").size(14.0)
                                     .strong().color(dashboard::th_ink()))
                                 .fill(dashboard::th_surface()).corner_radius(8)
                                 .stroke(egui::Stroke::new(1.5_f32, dashboard::th_amber()))
@@ -817,12 +818,41 @@ impl eframe::App for App {
                                 .clicked() { self.open_past_log(); }
                         });
                     });
+            });
+        // Snapshot for nav + main (taken once, restored after panels).
+        let snap = self.snap.take();
+        let snap_hist = self.snap_history.take();
+        let shown = if self.session_history { &snap_hist } else { &snap };
+        let empty = dashboard::Snap::empty();
+        let shown_ref = shown.as_ref().unwrap_or(&empty);
+        let status = if self.session_history {
+            if self.history_label.is_empty() {
+                "Past Log empty — Open Past Log (top right, amber) and pick an old combatlog_*.log; it parses immediately.".to_string()
+            } else { self.history_label.clone() }
+        } else {
+            self.shared.as_ref().map(|sh| sh.status())
+                .unwrap_or_else(|| "Not started".into())
+        };
+        let source = if self.session_history { "Past Log" } else { "Live" };
+        dashboard::begin_frame(&mut egui::Ui::new(ctx.clone(), egui::Id::new("dps-begin"),
+            egui::UiBuilder::new()), &mut self.dash, shown_ref);
+        if self.dash.left_rail {
+            egui::SidePanel::left("dps-nav")
+                .exact_width(240.0).resizable(false)
+                .frame(egui::Frame::new().fill(dashboard::th_bg())
+                    .inner_margin(egui::Margin { left: 24, right: 0, top: 16, bottom: 24 }))
+                .show(ctx, |ui| {
+                    ui.set_width(216.0);
+                    egui::ScrollArea::vertical().id_salt("nav-scroll")
+                        .auto_shrink([false, false]).show(ui, |ui| {
+                        dashboard::left_nav(ui, &mut self.dash, shown_ref, source);
+                    });
                 });
-                // ===== content =====
-                egui::Frame::new().fill(dashboard::th_bg())
-                    .inner_margin(egui::Margin { left: 24, right: 24,
-                                                 top: 16, bottom: 24 })
-                    .show(ui, |ui| {
+        }
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().fill(dashboard::th_bg())
+                .inner_margin(egui::Margin { left: 24, right: 24, top: 16, bottom: 24 }))
+            .show(ctx, |ui| {
                 if self.config_loaded && self.choice.is_none() {
                     egui::Frame::new().fill(dashboard::th_surface()).corner_radius(16)
                         .stroke(egui::Stroke::new(2.0_f32, dashboard::th_accent()))
@@ -833,17 +863,17 @@ impl eframe::App for App {
                         ui.label(egui::RichText::new("In Neverwinter type  /combatlog 1  once. The game writes logs into  Neverwinter\\Live\\logs\\GameClient . Pick that folder and DPSPULSE remembers it on this PC — that is the only reason it can start by itself next time. Nothing is uploaded.").size(14.0).color(dashboard::th_muted()));
                         ui.add_space(8.0);
                         ui.horizontal_wrapped(|ui| {
-                            if ui.add(egui::Button::new(egui::RichText::new("📁 Choose GameClient Folder…").strong().color(dashboard::th_accent_ink())).fill(dashboard::th_accent()).corner_radius(8))
+                            if ui.add(egui::Button::new(egui::RichText::new("Choose GameClient Folder…").strong().color(dashboard::th_accent_ink())).fill(dashboard::th_accent()).corner_radius(8))
                                 .on_hover_text("Recommended for live tracking. DPSPULSE watches this folder for each new log.").clicked() { self.pick_folder(); }
-                            if ui.add(egui::Button::new(egui::RichText::new("📂 Just open one past log…").strong().color(dashboard::th_ink()))
+                            if ui.add(egui::Button::new(egui::RichText::new("Just open one past log…").strong().color(dashboard::th_ink()))
                                 .fill(dashboard::th_surface()).corner_radius(8)
                                 .stroke(egui::Stroke::new(1.5_f32, dashboard::th_amber())))
                                 .on_hover_text("Parse one old combatlog_*.log now, no folder needed.").clicked() { self.open_past_log(); }
                         });
                         ui.add_space(12.0);
-                        ui.label(egui::RichText::new("Step 2 · Live or Past?  You get both:  🕘 Past Log = fights already in the log ·  ● Live = new combat from now.").size(14.0).color(dashboard::th_ink()));
+                        ui.label(egui::RichText::new("Step 2 · Live or Past?  You get both:  Past Log = fights already in the log ·  ● Live = new combat from now.").size(14.0).color(dashboard::th_ink()));
                         ui.add_space(8.0);
-                        ui.label(egui::RichText::new("Step 3 · Dashboard.  Home first (left menu), then Players → click a player → Encounters / Compare / Party Rotation. Diagnostics + Exports are under Advanced. Everything else lives in ⚙ Settings (top right). Press ? Help any time.").size(14.0).color(dashboard::th_ink()));
+                        ui.label(egui::RichText::new("Step 3 · Dashboard.  Home first (left menu), then Players → click a player → Encounters / Compare / Party Rotation. Diagnostics + Exports are under Advanced. Everything else lives in Settings (top right). Press ? Help any time.").size(14.0).color(dashboard::th_ink()));
                     });
                     ui.add_space(12.0);
                 }
@@ -852,50 +882,32 @@ impl eframe::App for App {
                     egui::Frame::new().fill(if self.dash.dark { egui::Color32::from_rgb(45, 18, 18) } else { egui::Color32::from_rgb(254, 242, 242) }).corner_radius(12)
                         .stroke(egui::Stroke::new(1.0_f32, BAD)).inner_margin(egui::Margin::same(16))
                         .show(ui, |ui| {
-                            ui.label(egui::RichText::new("⚠ Something needs attention").size(14.0).strong().color(dashboard::th_ink()));
+                            ui.label(egui::RichText::new("Something needs attention").size(14.0).strong().color(dashboard::th_ink()));
                             wrap_label(ui, egui::RichText::new(err).size(13.0).color(dashboard::th_ink()));
-                            ui.label(egui::RichText::new("Details: dpspulse.log next to DPSPULSE.exe · fix the log source in ⚙ Settings").size(12.5).color(dashboard::th_muted()));
+                            ui.label(egui::RichText::new("Details: dpspulse.log next to DPSPULSE.exe · fix the log source in Settings").size(12.5).color(dashboard::th_muted()));
                         });
                     ui.add_space(12.0);
                 }
                 // Fallback segmented nav only when left navigation is off.
                 if !self.dash.left_rail {
-                    dashboard::tab_bar(ui, &mut self.dash,
-                        if self.session_history { self.snap_history.as_ref() }
-                        else { self.snap.as_ref() });
+                    dashboard::tab_bar(ui, &mut self.dash, Some(shown_ref));
                     ui.add_space(12.0);
                 }
-                // Native dashboard — entire breakdown in-exe, no browser.
-                // Empty snapshot still renders the tree + waiting Home.
-                let snap = self.snap.take();
-                let snap_hist = self.snap_history.take();
-                let shown = if self.session_history { &snap_hist } else { &snap };
-                let empty = dashboard::Snap::empty();
-                let shown_ref = shown.as_ref().unwrap_or(&empty);
-                let status = if self.session_history {
-                    if self.history_label.is_empty() {
-                        "Past Log empty — Open Past Log (top right, amber) and pick an old combatlog_*.log; it parses immediately.".to_string()
-                    } else { self.history_label.clone() }
-                } else {
-                    self.shared.as_ref().map(|sh| sh.status())
-                        .unwrap_or_else(|| "Not started".into())
-                };
-                let source = if self.session_history { "Past Log" } else { "Live" };
+                // Native dashboard in CentralPanel (fills remaining width).
                 egui::ScrollArea::vertical().id_salt("dash-scroll")
                     .auto_shrink([false, false]).show(ui, |ui| {
-                    dashboard::show(ui, &mut self.dash, shown_ref, &status, source);
+                    dashboard::show_main(ui, &mut self.dash, shown_ref, &status, source);
                     ui.add_space(12.0);
                     ui.label(egui::RichText::new("Keep this window open while playing. Local mode needs no internet. Nothing is uploaded.")
                         .size(12.5).color(dashboard::th_muted()));
                 });
-                self.snap = snap;
-                self.snap_history = snap_hist;
-                    });
             });
+        self.snap = snap;
+        self.snap_history = snap_hist;
 
         // ===== Settings: ONE corner menu (all shell controls) =====
         if self.show_setup {
-            egui::Window::new("⚙ Settings")
+            egui::Window::new("Settings")
                 .collapsible(false).resizable(false).default_width(360.0)
                 .anchor(egui::Align2::RIGHT_TOP, egui::vec2(-24.0, 84.0))
                 .show(ctx, |ui| {
@@ -949,10 +961,10 @@ impl eframe::App for App {
                         .color(dashboard::th_ink()));
                     ui.horizontal_wrapped(|ui| {
                         if self.running {
-                            if ui.button("⏸ Pause").on_hover_text(
+                            if ui.button("Pause").on_hover_text(
                                 "Pause recording. Data already parsed stays. Resume any time.")
                                 .clicked() { self.paused = true; self.stop_live(); }
-                            if ui.button("↺ Reset session").clicked() {
+                            if ui.button("Reset session").clicked() {
                                 if let Some(sh) = &self.shared {
                                     sh.reset_session();
                                     sh.set_status("Session reset — recording live from now");
@@ -960,8 +972,8 @@ impl eframe::App for App {
                                 self.log("Session reset — fresh recording from now (new /combatlog 1 also auto-resets)");
                             }
                         } else if ui.add(egui::Button::new(
-                            egui::RichText::new(if self.paused { "▶ Resume" }
-                                                else { "▶ Start Live" })
+                            egui::RichText::new(if self.paused { "Resume" }
+                                                else { "Start Live" })
                                 .strong().color(dashboard::th_accent_ink()))
                             .fill(dashboard::th_accent()).corner_radius(8)).clicked() {
                             self.paused = false; self.start();
@@ -981,13 +993,13 @@ impl eframe::App for App {
                     }
                     ui.horizontal_wrapped(|ui| {
                         if ui.add(egui::Button::new(
-                            egui::RichText::new("📁 Choose GameClient Folder…")
+                            egui::RichText::new("Choose GameClient Folder…")
                                 .strong().color(dashboard::th_accent_ink()))
                             .fill(dashboard::th_accent()).corner_radius(8)).clicked() {
                             self.pick_folder();
                         }
                         if ui.add(egui::Button::new(
-                            egui::RichText::new("📂 Open Past Log…").strong()
+                            egui::RichText::new("Open Past Log…").strong()
                                 .color(dashboard::th_ink()))
                             .fill(dashboard::th_surface()).corner_radius(8)
                             .stroke(egui::Stroke::new(1.5_f32,
@@ -1021,7 +1033,7 @@ impl eframe::App for App {
                             .desired_width(140.0));
                     });
                     ui.horizontal_wrapped(|ui| {
-                        if ui.button("Open Web Sync (dpspulse.vercel.app) ↗").clicked() {
+                        if ui.button("Open Web Sync (dpspulse.vercel.app) ").clicked() {
                             if !self.running { self.start(); }
                             if self.running {
                                 match open_browser(&web_url(self.port, &self.code)) {
@@ -1093,15 +1105,15 @@ impl eframe::App for App {
                 .collapsible(false).resizable(true).default_width(560.0)
                 .show(ctx, |ui| {
                     for (t, d) in [
-                        ("Why is it already running?", "Because you picked a log folder/file before and DPSPULSE remembered it on this PC (shown next to LIVE | PAST LOG at the top). Pause or change folder in ⚙ Settings (top right). First run never auto-starts."),
-                        ("● Live vs 🕘 Past Log", "Past Log = fights already written in the log, parsed instantly. Live = new combat recorded from now. Opening a past log never stops live recording."),
+                        ("Why is it already running?", "Because you picked a log folder/file before and DPSPULSE remembered it on this PC (shown next to LIVE | PAST LOG at the top). Pause or change folder in Settings (top right). First run never auto-starts."),
+                        ("● Live vs Past Log", "Past Log = fights already written in the log, parsed instantly. Live = new combat recorded from now. Opening a past log never stops live recording."),
                         ("Left menu", "Overview › Home; Combat › Players / Encounters / Compare / Party Rotation; Advanced › Diagnostics / Exports. Children drill down under the open section. Breadcrumb at the top of the page always shows where you are."),
                         ("Players", "Everyone ranked by damage/DPS. Click a player, then use the section subnav (Overview, Timeline & Powers, Damage Out, Deaths, Healing, Damage Taken, Shielding, Timing, Positioning, Other)."),
                         ("Encounters", "Each fight. Tick fights to filter every other page to those fights."),
                         ("Compare / Party Rotation", "Compare = players side by side (DPS Timeline, Category Totals, Activations, Powers, Per-Encounter subtabs). Rotation = when each power was cast; debuff windows are approx — debuffs are not in the log."),
                         ("Advanced", "Diagnostics = parse health, unknown powers, class detection (guessed). Exports = CSV/JSON/bundle. Safe to ignore day-to-day."),
                         ("Keyboard", "Ctrl+1 Home · Ctrl+2 Players · Ctrl+3 Encounters · Ctrl+4 Compare · Ctrl+5 Party Rotation · Ctrl+6 Diagnostics · Ctrl+7 Exports. Tab moves focus (indigo ring), Enter/Space activates."),
-                        ("⚙ Settings (top right)", "The one place for dark theme, fewer sections, left navigation, text size A/A+/A++, overlay, Pause/Resume, log folder, startup mode and web sync. Open Past Log (amber, top right) is always visible."),
+                        ("Settings (top right)", "The one place for dark theme, fewer sections, left navigation, text size A/A+/A++, overlay, Pause/Resume, log folder, startup mode and web sync. Open Past Log (amber, top right) is always visible."),
                         ("Numbers & accuracy", "DPS = damage ÷ whole fight time. Combat DPS = damage ÷ time that player was in combat. Log damage/healing are exact and every dropped line is counted (parse health, top of page); debuff windows, kill/wipe and class are detected/guessed and labelled approx/detected."),
                     ] {
                         ui.label(egui::RichText::new(t).size(15.0).strong().color(dashboard::th_ink()));
@@ -1109,14 +1121,14 @@ impl eframe::App for App {
                         ui.add_space(8.0);
                     }
                     ui.horizontal(|ui| {
-                        if ui.button("▶ Start guided tour").clicked() { self.tour_step = Some(0); self.show_help = false; }
+                        if ui.button("Start guided tour").clicked() { self.tour_step = Some(0); self.show_help = false; }
                         if ui.button("Close").clicked() { self.show_help = false; }
                     });
                 });
         }
         if let Some(step) = self.tour_step {
             const TOUR: [(&str, &str); 5] = [
-                ("1/5 · Top bar", "LIVE | PAST LOG segmented switch, recording status, Open Past Log (amber), ? Help and ⚙ Settings — every control lives in Settings. No mystery auto-run."),
+                ("1/5 · Top bar", "LIVE | PAST LOG segmented switch, recording status, Open Past Log (amber), ? Help and Settings — every control lives in Settings. No mystery auto-run."),
                 ("2/5 · Live vs Past Log", "Past Log = old fights parsed now. Live = new combat. Switch freely; both keep working."),
                 ("3/5 · Left menu: Home → Players", "Overview › Home first; Combat › Players ranks everyone — click a name, then its section subnav."),
                 ("4/5 · Encounters", "Pick fights here to filter Players/Compare to just those fights (e.g. one boss pull)."),
@@ -1129,10 +1141,10 @@ impl eframe::App for App {
                     ui.label(egui::RichText::new(TOUR[step].1).size(14.0).color(dashboard::th_muted()));
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
-                        if step > 0 && ui.button("← Back").clicked() { self.tour_step = Some(step - 1); }
+                        if step > 0 && ui.button("Back").clicked() { self.tour_step = Some(step - 1); }
                         if step + 1 < TOUR.len() {
                             if ui.button("Next →").clicked() { self.tour_step = Some(step + 1); }
-                        } else if ui.button("Finish ✓").clicked() { self.tour_step = None; }
+                        } else if ui.button("Finish").clicked() { self.tour_step = None; }
                         if ui.button("Skip tour").clicked() { self.tour_step = None; }
                     });
                 });
@@ -1169,7 +1181,7 @@ impl eframe::App for App {
                                     nw_overlay::OverlayState::Idle => "Idle — no encounter".to_string(),
                                     _ => m.encounter_name.clone(),
                                 };
-                                ui.label(egui::RichText::new(format!("∿ {title}")).size(13.0).strong().color(egui::Color32::from_rgb(241,245,249)));
+                                ui.label(egui::RichText::new(format!("{title}")).size(13.0).strong().color(egui::Color32::from_rgb(241,245,249)));
                                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                     match m.state {
                                         nw_overlay::OverlayState::Live => tag(ui, "LIVE", GOOD),
@@ -1183,7 +1195,7 @@ impl eframe::App for App {
                                 egui::Frame::new().fill(EMBER).corner_radius(8)
                                     .inner_margin(egui::Margin::symmetric(12, 8))
                                     .show(ui, |ui| {
-                                        ui.label(egui::RichText::new("⚡ Artifact call detected (approx — not in log)").size(12.0).strong().color(egui::Color32::from_rgb(15,27,45)));
+                                        ui.label(egui::RichText::new("Artifact call detected (approx — not in log)").size(12.0).strong().color(egui::Color32::from_rgb(15,27,45)));
                                     });
                             }
                             ui.add_space(8.0);

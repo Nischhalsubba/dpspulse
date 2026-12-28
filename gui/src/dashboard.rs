@@ -1193,7 +1193,7 @@ struct ChartItem { label: String, value: f64, color: egui::Color32 }
 /// Indigo area chart over 5s buckets, gridlines, hover crosshair + tooltip.
 fn area_chart(ui: &mut egui::Ui, series: &[(String, Vec<f64>, egui::Color32)], height: f32, progress: f32) {
     let n = series.iter().map(|(_, v, _)| v.len()).max().unwrap_or(0);
-    if n == 0 { empty_state(ui, "◉", "No timeline yet", "Fight with /combatlog 1 on, or Open Past Log — DPS buckets appear here."); return; }
+    if n == 0 { empty_state(ui, "*", "No timeline yet", "Fight with /combatlog 1 on, or Open Past Log — DPS buckets appear here."); return; }
     let max = series.iter().flat_map(|(_, v, _)| v.iter()).cloned().fold(1.0, f64::max);
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), height), egui::Sense::hover());
     let painter = ui.painter_at(rect);
@@ -1251,7 +1251,7 @@ fn area_chart(ui: &mut egui::Ui, series: &[(String, Vec<f64>, egui::Color32)], h
 
 /// Vertical bar chart, animated grow, hover tooltip per bar.
 fn bar_chart(ui: &mut egui::Ui, items: &[ChartItem], height: f32, progress: f32) {
-    if items.is_empty() { empty_state(ui, "◎", "No data yet", "No counted damage in this view yet — fight, or clear the encounter filter."); return; }
+    if items.is_empty() { empty_state(ui, "*", "No data yet", "No counted damage in this view yet — fight, or clear the encounter filter."); return; }
     let max = items.iter().map(|i| i.value).fold(1.0, f64::max);
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), height), egui::Sense::hover());
     let painter = ui.painter_at(rect);
@@ -1288,7 +1288,7 @@ fn bar_chart(ui: &mut egui::Ui, items: &[ChartItem], height: f32, progress: f32)
 
 /// Donut chart with center total, hover slice tooltip + legend.
 fn donut_chart(ui: &mut egui::Ui, items: &[ChartItem], size: f32, progress: f32) {
-    if items.is_empty() { empty_state(ui, "◎", "No data yet", "No counted damage in this view yet — fight, or clear the encounter filter."); return; }
+    if items.is_empty() { empty_state(ui, "*", "No data yet", "No counted damage in this view yet — fight, or clear the encounter filter."); return; }
     let total: f64 = items.iter().map(|i| i.value.max(0.0)).sum();
     ui.horizontal(|ui| {
         let (rect, resp) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
@@ -1347,7 +1347,7 @@ fn donut_chart(ui: &mut egui::Ui, items: &[ChartItem], size: f32, progress: f32)
 
 /// Segmented share bar (OpenUI SegmentedBar): one bar, proportional segments.
 fn segmented_bar(ui: &mut egui::Ui, items: &[ChartItem], progress: f32) {
-    if items.is_empty() { empty_state(ui, "◎", "No data yet", "No counted damage in this view yet — fight, or clear the encounter filter."); return; }
+    if items.is_empty() { empty_state(ui, "*", "No data yet", "No counted damage in this view yet — fight, or clear the encounter filter."); return; }
     let total: f64 = items.iter().map(|i| i.value.max(0.0)).sum();
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 22.0), egui::Sense::hover());
     let painter = ui.painter_at(rect);
@@ -1562,7 +1562,7 @@ pub fn nav_model(snap: &Snap, st: &DashState) -> Vec<NavGroup> {
         NavItem { label, action, selected, depth };
     let fewer = st.fewer_tabs && !st.show_more_tabs;
     let mut combat = vec![
-        item(format!("◉  Players ({})", snap.players.len()),
+        item(format!("Players ({})", snap.players.len()),
              NavAction::Tab(Tab::Players),
              st.tab == Tab::Players && st.selected_player.is_none()
                  && st.selected_pet.is_none())];
@@ -1585,17 +1585,17 @@ pub fn nav_model(snap: &Snap, st: &DashState) -> Vec<NavGroup> {
             }
         }
         combat.push(child(format!("{} Split Pets",
-            if st.split_pets { "☑" } else { "☐" }),
+            if st.split_pets { "[x]" } else { "[ ]" }),
             NavAction::ToggleSplitPets, st.split_pets, 1));
     }
-    combat.push(item(format!("⚔  Encounters ({})", snap.encounters.len()),
+    combat.push(item(format!("Encounters ({})", snap.encounters.len()),
         NavAction::Tab(Tab::Encounters), st.tab == Tab::Encounters));
     if st.tab == Tab::Encounters || !st.enc_filter.is_empty() {
         for (i, e) in snap.encounters.iter().enumerate() {
             if e.class != EncounterClass::Boss { continue; }
             combat.push(child(
-                format!("{} 🔥 #{} {}{}",
-                    if st.enc_filter.contains(&i) { "☑" } else { "☐" },
+                format!("{} Boss · #{} {}{}",
+                    if st.enc_filter.contains(&i) { "[x]" } else { "[ ]" },
                     i + 1, e.top_target,
                     if e.extra > 0 { format!(" +{}", e.extra) } else { String::new() }),
                 NavAction::EncounterFilter(i), st.enc_filter.contains(&i), 1));
@@ -1606,7 +1606,7 @@ pub fn nav_model(snap: &Snap, st: &DashState) -> Vec<NavGroup> {
         }
     }
     if !fewer {
-        combat.push(item("⇄  Compare".into(), NavAction::Tab(Tab::Compare),
+        combat.push(item("Compare".into(), NavAction::Tab(Tab::Compare),
                          st.tab == Tab::Compare));
         if st.tab == Tab::Compare {
             for sub in CompareSubtab::ALL {
@@ -1615,7 +1615,7 @@ pub fn nav_model(snap: &Snap, st: &DashState) -> Vec<NavGroup> {
                     st.compare_subtab == sub, 1));
             }
         }
-        combat.push(item("↻  Party Rotation".into(),
+        combat.push(item("Party Rotation".into(),
             NavAction::Tab(Tab::Rotation), st.tab == Tab::Rotation));
     } else {
         combat.push(item(format!("+{} more sections…",
@@ -1627,15 +1627,15 @@ pub fn nav_model(snap: &Snap, st: &DashState) -> Vec<NavGroup> {
     }
     let mut groups = vec![
         NavGroup { title: "Overview", items: vec![
-            item("⌂  Home".into(), NavAction::Tab(Tab::Dashboard),
+            item("Home".into(), NavAction::Tab(Tab::Dashboard),
                  st.tab == Tab::Dashboard)] },
         NavGroup { title: "Combat", items: combat },
     ];
     if !fewer {
         groups.push(NavGroup { title: "Advanced", items: vec![
-            item("◎  Diagnostics".into(), NavAction::Tab(Tab::Diagnostics),
+            item("Diagnostics".into(), NavAction::Tab(Tab::Diagnostics),
                  st.tab == Tab::Diagnostics),
-            item("⇩  Exports".into(), NavAction::Tab(Tab::Exports),
+            item("Exports".into(), NavAction::Tab(Tab::Exports),
                  st.tab == Tab::Exports),
         ]});
     }
@@ -1679,7 +1679,7 @@ pub fn breadcrumb(st: &DashState) -> Vec<String> {
         Tab::Players => {
             crumbs.push("Players".into());
             if let Some((_, pet)) = &st.selected_pet {
-                crumbs.push(format!("🐾 {pet}"));
+                crumbs.push(format!("Pet: {pet}"));
             } else if let Some(n) = &st.selected_player {
                 crumbs.push(n.split(['|', '\u{1}']).next().unwrap_or(n).to_string());
                 if let Some(sec) = st.detail_section { crumbs.push(sec.into()); }
@@ -1696,14 +1696,19 @@ pub fn breadcrumb(st: &DashState) -> Vec<String> {
     }
     crumbs
 }
-fn left_nav(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap, source: &str) {
+pub fn left_nav(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap, source: &str) {
+    // Vertical tree only: pin width + top-down layout. (Bug 2026-12-28:
+    // allocate_ui inherited the parent's left-to-right layout, so the
+    // tree rendered as a horizontal strip and squeezed main to ~30%.)
+    ui.set_width(ui.available_width().min(240.0));
+    ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
     egui::Frame::new().fill(th_surface()).corner_radius(12)
         .stroke(egui::Stroke::new(1.0_f32, th_border()))
         .inner_margin(egui::Margin::same(16)).show(ui, |ui| {
         for group in nav_model(snap, st) {
             let open = st.nav_open.contains(group.title);
             let header = egui::Button::new(egui::RichText::new(
-                format!("{}  {}", if open { "▾" } else { "▸" },
+                format!("{}  {}", if open { "v" } else { ">" },
                         group.title.to_uppercase()))
                 .size(11.5).strong().color(th_muted())).frame(false);
             if ui.add(header).clicked() { nav_toggle(&mut st.nav_open, group.title); }
@@ -1753,6 +1758,7 @@ fn left_nav(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap, source: &str) {
                 .size(13.0).color(th_muted()));
         });
     });
+    });
 }
 
 /// `source` = "Live" or "Past Log" (top segmented control in main.rs);
@@ -1760,6 +1766,12 @@ fn left_nav(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap, source: &str) {
 /// accuracy label top-right (preview header).
 pub fn show(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap,
             live_status: &str, source: &str) {
+    begin_frame(ui, st, snap);
+    show_layout(ui, st, snap, live_status, source);
+}
+/// Per-frame state (animation clock, keyboard sections). Called once
+/// by the shell (main.rs panels) before SidePanel/CentralPanel render.
+pub fn begin_frame(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap) {
     set_dark(st.dark);
     let now = Instant::now();
     st.dt = now.duration_since(st.last_frame).as_secs_f32().clamp(0.001, 0.1);
@@ -1770,7 +1782,6 @@ pub fn show(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap,
         st.last_tab = st.tab;
     }
     st.had_data = has_data;
-    // Keyboard: Ctrl+1..7 switches sections in tree order.
     let tab_key = ui.ctx().input(|i| {
         if !i.modifiers.ctrl { return None; }
         [egui::Key::Num1, egui::Key::Num2, egui::Key::Num3, egui::Key::Num4,
@@ -1785,20 +1796,31 @@ pub fn show(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap,
     }
     st.card_idx = 0;
     st.icon_decodes_this_frame = 0;
+}
+fn show_layout(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap,
+               live_status: &str, source: &str) {
     ui.spacing_mut().item_spacing = egui::vec2(12.0, 8.0);
     if st.left_rail {
+        // Explicit layouts: allocate_ui alone inherits left-to-right,
+        // which turned the tree horizontal (screenshot bug).
+        let total = ui.available_width();
+        let nav_w = 240.0f32.min(total * 0.35);
         ui.horizontal_top(|ui| {
-            ui.allocate_ui(egui::vec2(264.0, 0.0),
+            ui.allocate_ui_with_layout(egui::vec2(nav_w, ui.available_height()),
+                egui::Layout::top_down(egui::Align::Min),
                 |ui| left_nav(ui, st, snap, source));
-            ui.add_space(8.0);
-            ui.vertical(|ui| show_main(ui, st, snap, live_status, source));
+            ui.add_space(16.0);
+            let main_w = (total - nav_w - 16.0).max(320.0);
+            ui.allocate_ui_with_layout(egui::vec2(main_w, ui.available_height()),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| show_main(ui, st, snap, live_status, source));
         });
     } else {
         show_main(ui, st, snap, live_status, source);
     }
 }
 
-fn show_main(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap,
+pub fn show_main(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap,
              live_status: &str, source: &str) {
     let past = source == "Past Log";
     let (title, desc): (String, &str) = match st.tab {
@@ -1824,7 +1846,7 @@ fn show_main(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap,
     };
     ui.horizontal_wrapped(|ui| {
         ui.label(egui::RichText::new(format!("{} {}  ›  {}",
-            if past { "🕘" } else { "●" }, source,
+            if past { "Past:" } else { "●" }, source,
             breadcrumb(st).join("  ›  ")))
             .size(13.5).color(th_muted()));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1843,7 +1865,7 @@ fn show_main(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap,
     if let Some(msg) = st.export_msg.clone() {
         ui.horizontal(|ui| {
             ui.label(egui::RichText::new(msg).size(12.0).color(th_teal()).strong());
-            if ui.small_button("✕").clicked() { st.export_msg = None; }
+            if ui.small_button("x").clicked() { st.export_msg = None; }
         });
         ui.add_space(8.0);
     }
@@ -1907,6 +1929,10 @@ fn party_series(snap: &Snap) -> Vec<f64> {
     buckets
 }
 
+/// KPI columns by available width (pure + tested).
+pub fn kpi_columns(width: f32) -> usize {
+    if width >= 900.0 { 4 } else if width >= 560.0 { 2 } else { 1 }
+}
 fn dashboard(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap, live_status: &str) {
     let combat = snap.combat_time();
     let top_dps = snap.players.iter().map(|p| snap.combat_dps_player(p)).fold(0.0, f64::max);
@@ -1939,25 +1965,37 @@ fn dashboard(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap, live_status: &s
     let shown: Vec<f64> = kpis.iter()
         .map(|(key, _, target, _, _)| st.tween(ui, key, *target)).collect();
     card_frame(ui, st.card_progress(), |ui| {
-        ui.columns(4, |cols| {
-            for (i, (_, label, target, fmt, hint)) in kpis.iter().enumerate() {
-                caption(&mut cols[i], label);
-                cols[i].add_space(8.0);
-                cols[i].label(egui::RichText::new(fmt(shown[i])).size(28.0)
-                    .strong().color(th_ink()))
-                    .on_hover_text(format!("{label}: {} (exact from log) · {hint}",
-                        fmt_full(*target)));
-                cols[i].add_space(8.0);
-                muted(&mut cols[i], hint.clone());
-            }
-        });
+        // Responsive KPI grid: 4 across wide, 2 medium, 1 narrow.
+        let ncols = kpi_columns(ui.available_width());
+        for row in (0..4).step_by(ncols) {
+            ui.columns(ncols, |cols| {
+                for (j, col) in cols.iter_mut().enumerate() {
+                    let i = row + j;
+                    if i >= 4 { continue; }
+                    let (_, label, target, fmt, hint) = &kpis[i];
+                    col.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+                        caption(ui, label);
+                        ui.add_space(8.0);
+                        ui.add(egui::Label::new(egui::RichText::new(fmt(shown[i]))
+                            .size(28.0).strong().color(th_ink()))
+                            .wrap_mode(egui::TextWrapMode::Extend))
+                            .on_hover_text(format!("{label}: {} (exact from log) · {hint}",
+                                fmt_full(*target)));
+                        ui.add_space(8.0);
+                        ui.add(egui::Label::new(egui::RichText::new(hint.clone())
+                            .size(12.0).color(th_muted())).wrap());
+                    });
+                }
+            });
+            ui.add_space(12.0);
+        }
     });
     ui.add_space(8.0);
     muted(ui, live_status.to_string());
     ui.add_space(16.0);
     if snap.players.is_empty() {
         card_frame(ui, st.card_progress(), |ui| {
-            empty_state(ui, "◉", "Waiting for combat",
+            empty_state(ui, "*", "Waiting for combat",
                 "Live: type /combatlog 1 in game, then fight. Past Log: Open Past Log (amber, top right). Everything stays inside the app — no browser needed.");
         });
         return;
@@ -1980,7 +2018,7 @@ fn dashboard(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap, live_status: &s
                         .on_hover_text(format!("Open {} detail", p.name)).clicked() {
                         st.selected_player = Some(p.key()); st.tab = Tab::Players;
                     }
-                    muted(ui, class.to_string());
+                    if ui.available_width() > 180.0 { muted(ui, class.to_string()); }
                     ui.with_layout(egui::Layout::right_to_left(
                         egui::Align::Center), |ui| {
                         muted(ui, format!("{:.1}%", p.damage / party * 100.0));
@@ -2037,7 +2075,7 @@ fn dashboard(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap, live_status: &s
             for (name, s0, e, d, boss, _gap) in
                 segments(snap, st.segment).iter().rev().take(6) {
                 ui.horizontal(|ui| {
-                    if *boss { ui.label(egui::RichText::new("🔥").size(12.0))
+                    if *boss { ui.label(egui::RichText::new("Boss").size(12.0))
                         .on_hover_text("Boss fight (detected)"); }
                     ui.label(egui::RichText::new(name).size(12.0).color(th_ink()));
                     ui.with_layout(egui::Layout::right_to_left(
@@ -2143,7 +2181,7 @@ fn players(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap) {
         });
         ui.add_space(12.0);
         if scoped.is_empty() {
-            empty_state(ui, "◉", "No players yet", "Live: type /combatlog 1 in game, then fight — players appear automatically. Past fight: Open Past Log (amber, top right) or drag & drop a .log.");
+            empty_state(ui, "*", "No players yet", "Live: type /combatlog 1 in game, then fight — players appear automatically. Past fight: Open Past Log (amber, top right) or drag & drop a .log.");
         }
         let mut clicked: Option<String> = None;
         let mut clicked_pet: Option<(String, String)> = None;
@@ -2382,14 +2420,14 @@ fn compare(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap) {
             }
             ui.add_space(8.0);
         }
-        if snap.players.is_empty() { empty_state(ui, "⇄", "Waiting for combat", "Players appear here live once damage is recorded, or open a Past Log."); }
+        if snap.players.is_empty() { empty_state(ui, "<>", "Waiting for combat", "Players appear here live once damage is recorded, or open a Past Log."); }
     });
     let chosen: Vec<PlayerStats> = snap.players.iter()
         .filter(|pl| st.compare.contains(&pl.key())).map(|pl| scoped_of(pl)).collect();
     if chosen.len() < 2 {
         ui.add_space(16.0);
         card_frame(ui, st.card_progress(), |ui| {
-            empty_state(ui, "⇄", "Select 2 or more players",
+            empty_state(ui, "<>", "Select 2 or more players",
                 "Tick players above — KPI cards, DPS timeline, category totals, activations, powers and per-encounter tables appear here.");
         });
         return;
@@ -2667,7 +2705,7 @@ fn compare(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap) {
                     ui.end_row();
                     for (i, e) in snap.encounters.iter().enumerate() {
                         let boss = e.class == EncounterClass::Boss;
-                        nowrap(ui, format!("{}#{} {}{}", if boss { "🔥 " } else { "" },
+                        nowrap(ui, format!("{}#{} {}{}", if boss { "Boss · " } else { "" },
                             i + 1, e.top_target,
                             if e.extra > 0 { format!(" +{}", e.extra) } else { String::new() }),
                             13.0, th_ink(), true);
@@ -2690,7 +2728,7 @@ fn compare(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap) {
                         ui.end_row();
                     }
                 }); });
-                if snap.encounters.is_empty() { empty_state(ui, "⚔", "No encounters yet", "Encounters close after a 5s combat gap; boss pulls are detected and labelled."); }
+                if snap.encounters.is_empty() { empty_state(ui, "*", "No encounters yet", "Encounters close after a 5s combat gap; boss pulls are detected and labelled."); }
             }
         }
     });
@@ -2759,7 +2797,7 @@ fn rotation(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap) {
     });
     ui.add_space(16.0);
     if snap.players.is_empty() {
-        card_frame(ui, st.card_progress(), |ui| { empty_state(ui, "↻", "Waiting for combat", "Rotation lanes appear once activations are recorded — /combatlog 1, then fight, or Open Past Log."); });
+        card_frame(ui, st.card_progress(), |ui| { empty_state(ui, "*", "Waiting for combat", "Rotation lanes appear once activations are recorded — /combatlog 1, then fight, or Open Past Log."); });
         return;
     }
     let t0 = snap.first_t;
@@ -3012,7 +3050,7 @@ fn incoming_chart(ui: &mut egui::Ui, snap: &Snap, p: &PlayerStats) {
         egui::Color32::from_rgb(220, 38, 38))];
     area_chart(ui, &series, 150.0, 1.0);
     if !p.death_log.is_empty() {
-        muted(ui, format!("☠ {} death(s) at: {}", p.death_log.len(),
+        muted(ui, format!("Deaths · {} death(s) at: {}", p.death_log.len(),
             p.death_log.iter().map(|(t, _)| fmt_dur(t - snap.first_t))
                 .collect::<Vec<_>>().join(", ")));
     }
@@ -3146,7 +3184,7 @@ fn player_detail_content(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap, ori
             egui::Frame::new().fill(egui::Color32::from_rgb(220, 38, 38))
                 .corner_radius(8).inner_margin(egui::Margin::symmetric(12, 8))
                 .show(ui, |ui| {
-                    ui.label(egui::RichText::new(format!("☠ {}", p.deaths))
+                    ui.label(egui::RichText::new(format!("Deaths · {}", p.deaths))
                         .size(12.5).color(egui::Color32::WHITE).strong());
                 });
         }
@@ -3228,7 +3266,7 @@ fn player_detail_content(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap, ori
         for (name, s) in top.iter().take(8) {
             ui.horizontal(|ui| {
                 st.power_icon(ui, name);
-                trunc_label(ui, if s.pet() { format!("{name} 🐾") } else { name.to_string() }, 13.0, th_ink(), false);
+                trunc_label(ui, if s.pet() { format!("{name} Pet") } else { name.to_string() }, 13.0, th_ink(), false);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     nowrap(ui, format!("{:.1}%", if p.damage > 0.0 { s.damage / p.damage * 100.0 } else { 0.0 }), 12.0, th_muted(), false);
                     nowrap(ui, fmt_short(s.damage), 13.0, th_ink(), true);
@@ -3280,7 +3318,7 @@ fn player_detail_content(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap, ori
                 ui.horizontal(|ui| {
                     st.power_icon(ui, name);
                     let resp = ui.add(egui::Button::new(
-                        egui::RichText::new(if pet { format!("{name} 🐾") } else { name.to_string() })
+                        egui::RichText::new(if pet { format!("{name} Pet") } else { name.to_string() })
                             .size(12.0).color(th_ink())).frame(false));
                     let resp = resp.on_hover_ui(|ui| {
                         ui.label(egui::RichText::new((*name).clone()).size(12.0).strong());
@@ -3288,7 +3326,7 @@ fn player_detail_content(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap, ori
                         ui.label("Cooldown: unknown (not in log)");
                         ui.label(format!("Magnitude avg (avg hit): {}", fmt_full(avg)));
                         ui.label(format!("Avg multiplier: {mult:.2}× · {hits} hits"));
-                        ui.label(if pet { "Pet/companion power 🐾" } else { "Player power" });
+                        ui.label(if pet { "Pet/companion power Pet" } else { "Player power" });
                         ui.label("Click for raw hits");
                     });
                     if resp.clicked() { st.drill_power = Some((*name).clone()); }
@@ -3491,9 +3529,9 @@ fn player_detail_content(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap, ori
         incoming_chart(ui, snap, p);
         ui.add_space(12.0);
         heading(ui, "Death log");
-        if p.death_log.is_empty() { muted(ui, "No deaths 🎉".into()); }
+        if p.death_log.is_empty() { muted(ui, "No deaths *".into()); }
         for (t, killer) in p.death_log.iter().rev() {
-            muted(ui, format!("☠ {} — killed by {}", fmt_dur(t - snap.first_t), killer));
+            muted(ui, format!("Deaths · {} — killed by {}", fmt_dur(t - snap.first_t), killer));
         }
     });
     }
@@ -3829,7 +3867,7 @@ fn encounters(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap) {
                     st.mob_query.clear();
                 }
             });
-            muted(ui, "Click a fight for its mob breakdown · checkbox filters everything · Ctrl+click combines fights into one · Shift+click splits a fight (or un-combines) · 🔥 = boss fight".into());
+            muted(ui, "Click a fight for its mob breakdown · checkbox filters everything · Ctrl+click combines fights into one · Shift+click splits a fight (or un-combines) · Boss · = boss fight".into());
             ui.add_space(8.0);
             if st.enc_combined.len() >= 2 {
                 let parts: Vec<Encounter> = st.enc_combined.iter()
@@ -3871,9 +3909,9 @@ fn encounters(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap) {
                     Some((i, e.clone(), gap))
                 }).collect();
             if rows.is_empty() {
-                empty_state(ui, "⚔", "No fights match", "Clear the fight-type / mob filter above, or fight something with /combatlog 1 on.");
+                empty_state(ui, "*", "No fights match", "Clear the fight-type / mob filter above, or fight something with /combatlog 1 on.");
             }
-            for (group_label, group_class) in [("🔥 Boss fights", EncounterClass::Boss),
+            for (group_label, group_class) in [("Boss · Boss fights", EncounterClass::Boss),
                     ("Medium fights", EncounterClass::Medium),
                     ("Trash / mob packs", EncounterClass::Trash)] {
                 let group: Vec<&(usize, Encounter, f64)> = rows.iter()
@@ -3905,7 +3943,7 @@ fn encounters(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap) {
                         let mut checked = selected;
                         ui.checkbox(&mut checked, "");
                         ui.label(if expanded { "▾" } else { "▸" });
-                        if boss { ui.label("🔥"); }
+                        if boss { ui.label("Boss"); }
                         trunc_label(ui, format!("#{} {}{}", i + 1, e.top_target,
                             if e.extra > 0 { format!(" +{} mob types", e.extra) } else { String::new() }),
                             13.0, th_ink(), true);
@@ -3925,7 +3963,7 @@ fn encounters(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap) {
                                 .size(12.5).color(outcome_color));
                         }
                         if e.player_deaths > 0 {
-                            ui.label(egui::RichText::new(format!("☠ {}", e.player_deaths))
+                            ui.label(egui::RichText::new(format!("Deaths · {}", e.player_deaths))
                                 .size(12.5).strong()
                                 .color(egui::Color32::from_rgb(220, 38, 38)));
                         }
@@ -3984,7 +4022,7 @@ fn encounters(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap) {
                         }
                     }
                     if st.enc_combined.contains(&i) {
-                        muted(ui, "⛓ in combined group (Shift+click to split the group)".into());
+                        muted(ui, "* in combined group (Shift+click to split the group)".into());
                     }
                     if let Some((at, dmg_before)) = st.enc_split.get(&i).cloned() {
                         if let Some((a, b)) = nw_core::split_encounter(e, at, dmg_before) {
@@ -4021,7 +4059,7 @@ fn encounters(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap) {
                                 for t in &e.targets {
                                     let share = if e.damage > 0.0 { t.damage / e.damage } else { 0.0 };
                                     ui.horizontal(|ui| {
-                                        if t.boss { ui.label("🔥"); }
+                                        if t.boss { ui.label("Boss"); }
                                         trunc_label(ui, t.type_label(), 12.0, th_ink(), t.boss);
                                         if t.boss {
                                             ui.label(egui::RichText::new("BOSS").size(12.0)
@@ -4056,7 +4094,7 @@ fn encounters(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap) {
                     if resp.hovered() { th_hover() } else if i % 2 == 1 { th_zebra() } else { th_surface() });
                 let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(egui::vec2(12.0, 6.0))));
                 child.horizontal(|ui| {
-                    if *boss { ui.label("🔥"); }
+                    if *boss { ui.label("Boss"); }
                     trunc_label(ui, name.clone(), 13.0, th_ink(), true);
                     if *gap > 5.0 { muted(ui, format!("idle {} before", fmt_dur(*gap))); }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -4186,13 +4224,13 @@ fn diagnostics(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap) {
             if snap.encounters.is_empty() { muted(ui, "No encounters yet".into()); }
             for (i, e) in snap.encounters.iter().enumerate() {
                 ui.horizontal(|ui| {
-                    if e.class == EncounterClass::Boss { ui.label("🔥"); }
+                    if e.class == EncounterClass::Boss { ui.label("Boss"); }
                     trunc_label(ui, format!("#{} {}{}", i + 1, e.top_target,
                         if e.extra > 0 { format!(" +{}", e.extra) } else { String::new() }),
                         12.0, th_ink(), false);
                     muted(ui, outcome_label(e).to_string());
                     if e.player_deaths > 0 {
-                        muted(ui, format!("☠ {}", e.player_deaths));
+                        muted(ui, format!("Deaths · {}", e.player_deaths));
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         muted(ui, format!("{} DPS", fmt_short(
@@ -4229,7 +4267,7 @@ fn diagnostics(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap) {
         });
         // 5 · Dropped Lines
         egui::CollapsingHeader::new("Dropped Lines").show(ui, |ui| {
-            if snap.dropped_samples.is_empty() { muted(ui, "None dropped 🎉".into()); }
+            if snap.dropped_samples.is_empty() { muted(ui, "None dropped *".into()); }
             for s in &snap.dropped_samples {
                 ui.label(egui::RichText::new(s).size(12.0).color(th_muted()).monospace());
             }
@@ -4305,7 +4343,7 @@ fn diagnostics(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap) {
                 let owner_dmg = snap.players.iter().find(|pl| &pl.key() == owner)
                     .map(|pl| pl.damage).unwrap_or(0.0);
                 ui.horizontal(|ui| {
-                    trunc_label(ui, format!("🐾 {pet} → {} {}", s.owner_name, s.owner_handle), 13.0, th_ink(), false);
+                    trunc_label(ui, format!("Pet: {pet} → {} {}", s.owner_name, s.owner_handle), 13.0, th_ink(), false);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         muted(ui, format!("{:.1}% of owner · {} hits",
                             if owner_dmg > 0.0 { s.damage / owner_dmg * 100.0 } else { 0.0 },
@@ -4599,7 +4637,7 @@ mod tests {
         // boss encounter filter child, trash excluded
         apply_nav(&mut st, NavAction::Tab(Tab::Encounters));
         let groups = nav_model(&snap, &st);
-        assert!(groups[1].items.iter().any(|i| i.label.contains("🔥 #1")));
+        assert!(groups[1].items.iter().any(|i| i.label.contains("Boss · #1")));
         assert!(!groups[1].items.iter().any(|i| i.label.contains("#2")));
         // compare subtabs are tree children too
         apply_nav(&mut st, NavAction::Tab(Tab::Compare));
@@ -4775,4 +4813,53 @@ mod tests {
         assert_eq!(w, Some(vec![(5.0, 9.0)]));
     }
 
+
+    #[test]
+    fn layout_panels_nav_left_main_fills() {
+        // Regression 2026-12-28 screenshot: tree horizontal strip,
+        // main squeezed right ~30%. Headless egui frame with the same
+        // Top/Side(240)/Central panels as main.rs; assert geometry.
+        assert_eq!(kpi_columns(1200.0), 4);
+        assert_eq!(kpi_columns(700.0), 2);
+        assert_eq!(kpi_columns(400.0), 1);
+        let snap = snap_with(vec![player("Hero", 1000.0)]);
+        // nav labels carry no emoji/icon glyphs (Inter tofu boxes)
+        for g in nav_model(&snap, &DashState::default()) {
+            for it in g.items {
+                assert!(it.label.chars().all(|c| (c as u32) < 0x2500),
+                    "tofu-risk glyph in nav label: {}", it.label);
+            }
+        }
+        let ctx = egui::Context::default();
+        let mut st = DashState::default();
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO, egui::vec2(1600.0, 1000.0))),
+            ..Default::default() };
+        let out = ctx.run(input, |ctx| {
+            egui::TopBottomPanel::top("h").exact_height(72.0)
+                .show(ctx, |ui| { ui.label("DPSPULSE"); });
+            egui::SidePanel::left("n").exact_width(240.0).resizable(false)
+                .show(ctx, |ui| left_nav(ui, &mut st, &snap, "Live"));
+            egui::CentralPanel::default().show(ctx, |ui| {
+                show_main(ui, &mut st, &snap, "status", "Live");
+            });
+        });
+        let mut nav_max_x = 0.0f32; let mut main_min_x = f32::MAX;
+        for clipped in &out.shapes {
+            if let egui::Shape::Text(t) = &clipped.shape {
+                let txt = t.galley.text();
+                if txt.contains("OVERVIEW") || txt.trim() == "Home" {
+                    nav_max_x = nav_max_x.max(t.pos.x + t.galley.size().x);
+                }
+                if txt.contains("Live combat") {
+                    main_min_x = main_min_x.min(t.pos.x);
+                }
+            }
+        }
+        assert!(nav_max_x > 0.0 && nav_max_x <= 245.0,
+            "nav must stay in left 240 panel, got max_x={nav_max_x}");
+        assert!(main_min_x >= 240.0 && main_min_x < 400.0,
+            "main must start right of nav and fill, got min_x={main_min_x}");
+    }
 }
