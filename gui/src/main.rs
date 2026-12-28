@@ -16,7 +16,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 // OpenUI tokens (light mirror like openui.com, Inter)
-const BG: egui::Color32 = egui::Color32::from_rgb(250, 250, 250);
+const BG: egui::Color32 = dashboard::BG; // OpenUI #FAFAFA
 const SURFACE: egui::Color32 = egui::Color32::from_rgb(255, 255, 255);
 const BORDER: egui::Color32 = egui::Color32::from_rgb(229, 229, 229);
 const INK: egui::Color32 = egui::Color32::from_rgb(23, 23, 23);
@@ -306,16 +306,47 @@ impl eframe::App for App {
             self.auto_started = true;
             if self.choice.is_some() { self.start(); } // seamless: remembered folder = auto live
         }
+        // OpenUI design system: Inter type scale, 8pt spacing, pill buttons,
+        // radius-16 cards, soft shadows, clear hover/active states.
+        ctx.style_mut(|style| {
+            use egui::{FontFamily::Proportional, FontId, TextStyle};
+            style.text_styles = [
+                (TextStyle::Heading, FontId::new(20.0, Proportional)),
+                (TextStyle::Body, FontId::new(14.0, Proportional)),
+                (TextStyle::Button, FontId::new(14.0, Proportional)),
+                (TextStyle::Small, FontId::new(12.0, Proportional)),
+                (TextStyle::Monospace, FontId::new(12.0, Proportional)),
+            ].into();
+            style.spacing.item_spacing = egui::vec2(12.0, 8.0);
+            style.spacing.button_padding = egui::vec2(16.0, 8.0);
+            style.spacing.window_margin = egui::Margin::same(20);
+            style.animation_time = 0.18;
+        });
         let mut visuals = egui::Visuals::light();
         visuals.panel_fill = BG;
-        visuals.window_fill = BG;
+        visuals.window_fill = SURFACE;
+        visuals.extreme_bg_color = BG;
+        visuals.faint_bg_color = egui::Color32::from_rgb(248, 248, 252);
         visuals.override_text_color = Some(INK);
+        visuals.hyperlink_color = ACCENT;
+        visuals.window_corner_radius = egui::CornerRadius::same(16);
+        visuals.window_stroke = egui::Stroke::new(1.0_f32, BORDER);
+        visuals.window_shadow = egui::Shadow { offset: [0, 8], blur: 24, spread: 0,
+            color: egui::Color32::from_rgba_unmultiplied(16, 24, 40, 28) };
+        visuals.popup_shadow = visuals.window_shadow;
         visuals.widgets.inactive.bg_fill = SURFACE;
         visuals.widgets.inactive.weak_bg_fill = SURFACE;
         visuals.widgets.inactive.bg_stroke = egui::Stroke::new(1.0_f32, BORDER);
         visuals.widgets.inactive.fg_stroke = egui::Stroke::new(1.0_f32, INK);
-        visuals.widgets.hovered.bg_fill = egui::Color32::from_rgb(245,245,245);
+        visuals.widgets.hovered.bg_fill = egui::Color32::from_rgb(245, 245, 250);
+        visuals.widgets.hovered.weak_bg_fill = egui::Color32::from_rgb(245, 245, 250);
+        visuals.widgets.hovered.bg_stroke = egui::Stroke::new(1.0_f32, ACCENT);
+        visuals.widgets.hovered.fg_stroke = egui::Stroke::new(1.0_f32, INK);
+        visuals.widgets.hovered.expansion = 1.0;
         visuals.widgets.active.bg_fill = BLACK;
+        visuals.widgets.active.weak_bg_fill = BLACK;
+        visuals.widgets.active.bg_stroke = egui::Stroke::new(1.0_f32, BLACK);
+        visuals.widgets.active.fg_stroke = egui::Stroke::new(1.0_f32, egui::Color32::WHITE);
         for w in [&mut visuals.widgets.inactive, &mut visuals.widgets.hovered, &mut visuals.widgets.active, &mut visuals.widgets.noninteractive] {
             w.corner_radius = egui::CornerRadius::same(999.min(255) as u8);
         }
@@ -323,10 +354,10 @@ impl eframe::App for App {
         ctx.set_visuals(visuals);
 
         egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(BG).inner_margin(egui::Margin::same(24)))
+            .frame(egui::Frame::new().fill(BG).inner_margin(egui::Margin::same(28)))
             .show(ctx, |ui| {
                 // Slim top bar: setup is one-time, collapses after live start.
-                egui::Frame::new().fill(SURFACE).corner_radius(16).stroke(egui::Stroke::new(1.0_f32, BORDER))
+                egui::Frame::new().fill(SURFACE).corner_radius(16).stroke(egui::Stroke::new(1.0_f32, BORDER)).shadow(egui::Shadow { offset: [0, 2], blur: 12, spread: 0, color: egui::Color32::from_rgba_unmultiplied(16, 24, 40, 14) })
                     .inner_margin(egui::Margin::symmetric(16, 10)).show(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.label(egui::RichText::new("DPSPULSE").size(18.0).strong().color(INK));
@@ -354,7 +385,7 @@ impl eframe::App for App {
                 ui.add_space(14.0);
                 if self.show_setup {
                 // Folder
-                egui::Frame::new().fill(SURFACE).corner_radius(16).stroke(egui::Stroke::new(1.0_f32, BORDER))
+                egui::Frame::new().fill(SURFACE).corner_radius(16).stroke(egui::Stroke::new(1.0_f32, BORDER)).shadow(egui::Shadow { offset: [0, 2], blur: 12, spread: 0, color: egui::Color32::from_rgba_unmultiplied(16, 24, 40, 14) })
                     .inner_margin(egui::Margin::same(12)).show(ui, |ui| {
                     ui.label(egui::RichText::new("1 · Record live combat").size(13.0).strong());
                     ui.label(egui::RichText::new("Recommended: choose the folder Neverwinter\\Live\\logs\\GameClient. DPSPULSE watches it — type /combatlog 1 in game and the NEW log is recorded live from its first line. Or choose one log file to tail it live.")
@@ -373,7 +404,7 @@ impl eframe::App for App {
                 ui.add_space(10.0);
 
                 // Live controls
-                egui::Frame::new().fill(SURFACE).corner_radius(16).stroke(egui::Stroke::new(1.0_f32, BORDER))
+                egui::Frame::new().fill(SURFACE).corner_radius(16).stroke(egui::Stroke::new(1.0_f32, BORDER)).shadow(egui::Shadow { offset: [0, 2], blur: 12, spread: 0, color: egui::Color32::from_rgba_unmultiplied(16, 24, 40, 14) })
                     .inner_margin(egui::Margin::same(12)).show(ui, |ui| {
                     ui.label(egui::RichText::new("2 · Live sync (local only, no backend, no internet needed)").size(13.0).strong());
                     ui.add_space(6.0);
@@ -431,7 +462,7 @@ impl eframe::App for App {
                 }
 
                 // Status
-                egui::Frame::new().fill(SURFACE).corner_radius(16).stroke(egui::Stroke::new(1.0_f32, BORDER))
+                egui::Frame::new().fill(SURFACE).corner_radius(16).stroke(egui::Stroke::new(1.0_f32, BORDER)).shadow(egui::Shadow { offset: [0, 2], blur: 12, spread: 0, color: egui::Color32::from_rgba_unmultiplied(16, 24, 40, 14) })
                     .inner_margin(egui::Margin::same(12)).show(ui, |ui| {
                     ui.label(egui::RichText::new("Status").size(13.0).strong());
                     if let Some(sh) = &self.shared {
