@@ -11,6 +11,7 @@ path = "src/main.rs"
 [dependencies]
 eframe = { version = "0.32", default-features = false, features = ["glow", "default_fonts", "x11", "wayland"] }
 rfd = "0.15"
+png = "0.18"
 nw-core = { path = "../core" }
 nw-companion = { path = "../companion" }
 nw-overlay = { path = "../overlay" }

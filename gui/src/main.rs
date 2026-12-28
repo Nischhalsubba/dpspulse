@@ -6,6 +6,8 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
 use eframe::egui;
+mod dashboard;
+mod icons;
 use nw_companion::{gen_pairing_code, newest_log, serve_ws, tail_file, tail_folder, Shared, WsConfig};
 use std::io::Write;
 use std::path::PathBuf;
@@ -157,6 +159,10 @@ struct App {
     self_name: String,
     auto_started: bool,
     port: u16,
+    dash: dashboard::DashState,
+    snap: Option<dashboard::Snap>,
+    snap_at: std::time::Instant,
+    show_setup: bool,
 }
 
 impl App {
@@ -165,7 +171,7 @@ impl App {
         let mut app = Self {
             choice, code: gen_pairing_code(), running: false, shared: None, stop: None,
             error: None, status_log: Vec::new(), show_overlay: false, include_existing: false,
-            self_name: String::new(), auto_started: false, port: PORT,
+            self_name: String::new(), auto_started: false, port: PORT, dash: Default::default(), snap: None, snap_at: std::time::Instant::now(), show_setup: true,
         };
         app.log("DPSPULSE GUI starting (no console build)");
         if let Some(c) = &app.choice {
@@ -285,6 +291,13 @@ fn pill(ui: &mut egui::Ui, text: &str, fill: egui::Color32) {
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _f: &mut eframe::Frame) {
         ctx.request_repaint_after(Duration::from_millis(500));
+        if self.snap_at.elapsed() > Duration::from_millis(500) || self.snap.is_none() {
+            self.snap_at = std::time::Instant::now();
+            self.snap = Some(match &self.shared {
+                Some(sh) => dashboard::Snap::from_agg(&sh.agg.lock().unwrap()),
+                None => dashboard::Snap::from_agg(&nw_core::Aggregator::new()),
+            });
+        }
         if !self.auto_started {
             self.auto_started = true;
             if self.choice.is_some() { self.start(); } // seamless: remembered folder = auto live
@@ -315,8 +328,17 @@ impl eframe::App for App {
                         if self.running { pill(ui, "● LIVE", GOOD); } else { pill(ui, "STOPPED", MUTED); }
                     });
                 });
-                ui.add_space(12.0);
-
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    dashboard::tab_bar(ui, &mut self.dash);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.button(if self.show_setup { "Hide setup" } else { "⚙ Setup / Record" }).clicked() {
+                            self.show_setup = !self.show_setup;
+                        }
+                    });
+                });
+                ui.add_space(10.0);
+                if self.show_setup {
                 // Folder
                 egui::Frame::new().fill(SURFACE).corner_radius(16).stroke(egui::Stroke::new(1.0_f32, BORDER))
                     .inner_margin(egui::Margin::same(12)).show(ui, |ui| {
@@ -360,7 +382,7 @@ impl eframe::App for App {
                     });
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
-                        if ui.button("Open Local Dashboard").clicked() {
+                        if ui.button("Browser dashboard (optional)").clicked() {
                             if !self.running { self.start(); }
                             if self.running {
                                 match open_browser(&local_url(self.port)) {
@@ -423,6 +445,18 @@ impl eframe::App for App {
                         }
                     });
                 });
+                ui.add_space(8.0);
+                } // show_setup
+                // Native dashboard — entire breakdown in-exe, no browser.
+                let snap = self.snap.take();
+                if let Some(snap) = &snap {
+                    let status = self.shared.as_ref().map(|sh| sh.status())
+                        .unwrap_or_else(|| "Not started".into());
+                    egui::ScrollArea::vertical().id_salt("dash-scroll").show(ui, |ui| {
+                        dashboard::show(ui, &mut self.dash, snap, &status);
+                    });
+                }
+                self.snap = snap;
                 ui.add_space(8.0);
                 ui.label(egui::RichText::new("Keep this window open while playing. Local mode needs no internet. Nothing is uploaded.")
                     .size(11.0).color(MUTED));
@@ -526,8 +560,8 @@ fn main() {
     std::panic::set_hook(Box::new(|info| { write_log(&format!("PANIC: {info}")); let _ = rfd::MessageDialog::new().set_title("DPSPULSE crashed").set_description(format!("{info}\n\nLog: dpspulse.log")).set_level(rfd::MessageLevel::Error).show(); }));
     let viewport = egui::ViewportBuilder::default()
         .with_title("DPSPULSE — Live combat, exact numbers")
-        .with_inner_size([560.0, 680.0])
-        .with_min_inner_size([480.0, 520.0])
+        .with_inner_size([1240.0, 860.0])
+        .with_min_inner_size([900.0, 620.0])
         .with_taskbar(true)
         .with_position([120.0, 80.0])
         .with_visible(true);
