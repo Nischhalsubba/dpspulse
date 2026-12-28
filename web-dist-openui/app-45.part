@@ -1,0 +1,760 @@
+"up"?1:2})`},`${Q}-${N.label}`)),(0,_a.jsx)(fd,{dataKey:"text",position:"top",fontSize:11,fill:"var(--openui-dashboard-ink-secondary)"})]})]})})})]})}var RVe=M.object({labels:M.array(M.string()),values:M.array(M.number()),format:xr.optional(),endLabel:M.string().optional(),goodWhen:Jo.optional(),subtotals:M.array(M.string()).optional()});var TVe=W(Me(),1);var FVe=ye({name:"Waterfall",props:RVe,description:'How a total moved: the first value is the starting total, the rest are signed changes, the end total is computed. Increases and decreases wear the good/bad status colours; pass goodWhen "down" when a decrease is the good outcome (costs). E.g. Waterfall(["Start MRR", "New", "Expansion", "Churn"], [398200, 18400, 9100, -9300], {type: "currency-compact", currency: "USD"}, "End MRR"). subtotals names labels drawn as the running total at that point (their values are ignored; pass 0), for a P&L: Waterfall(["Revenue", "Cost of sales", "Gross profit", "Operating costs"], [820000, -310000, 0, -280000], {type: "currency-compact", currency: "USD"}, "Operating profit", "up", ["Gross profit"]).',component:({props:e})=>(0,TVe.jsx)(LVe,{...e})});var OVe={components:[xVe,BVe,MVe,FVe],styles:{composition:yVe}};var Eg=[String.raw`
+
+  .openui-dashboard-card-controls .openui-dashboard-chips {
+    gap: 0;
+    padding: 2px;
+    border-radius: var(--openui-dashboard-radius-sm);
+    background: var(--openui-dashboard-neutral-soft);
+  }`,String.raw`
+  .openui-dashboard-card-controls .openui-dashboard-chip {
+    height: 24px;
+    padding: 0 9px;
+    border: 0;
+    border-radius: calc(
+      var(--openui-dashboard-radius-sm) - 2px
+    ); /* concentric: 8 outside = 6 inside + 2 padding */
+    background: transparent;
+    font-size: 12px;
+    color: var(--openui-dashboard-ink-secondary);
+  }`,String.raw`
+  .openui-dashboard-card-controls .openui-dashboard-chip:hover {
+    color: var(--openui-dashboard-ink);
+  }`,String.raw`
+  .openui-dashboard-card-controls .openui-dashboard-chip[aria-checked="true"] {
+    background: var(--openui-dashboard-surface);
+    color: var(--openui-dashboard-ink);
+    box-shadow: 0 0 0 1px var(--openui-dashboard-border-strong);
+  }`,String.raw`
+  .openui-dashboard-chips {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+  }`,String.raw`
+  .openui-dashboard-chips > .openui-dashboard-select-prefix {
+    margin-right: 2px;
+    font-size: 13px;
+  }`,String.raw`
+  /* Chips are fully round pills (by choice) with the dropdowns' text; the
+   selected chip is outlined in ink, never a solid fill. */
+  .openui-dashboard-chip {
+    height: 30px;
+    padding: 0 12px;
+    border: 1px solid var(--openui-dashboard-border-strong);
+    border-radius: 999px;
+    background: var(--openui-dashboard-surface);
+    font: inherit;
+    font-size: 13px;
+    color: var(--openui-dashboard-ink-secondary);
+    cursor: pointer;
+    transition:
+      border-color 150ms,
+      color 150ms,
+      background 150ms;
+  }`,String.raw`
+  .openui-dashboard-chip:hover {
+    border-color: color-mix(in srgb, var(--openui-dashboard-ink) 18%, transparent);
+    color: var(--openui-dashboard-ink);
+  }`,String.raw`
+  /* Selected: an ink stroke marks the choice; the fill is the segmented
+   track's own grey, so the two controls share one neutral. */
+  .openui-dashboard-chip[aria-checked="true"] {
+    border-color: var(--openui-dashboard-ink);
+    background: var(--openui-dashboard-neutral-soft);
+    font-weight: 500;
+    color: var(--openui-dashboard-ink);
+  }`];var _Ve=[String.raw`
+  .openui-dashboard-calendar {
+    flex: none;
+    width: 14px;
+    height: 14px;
+    color: var(--openui-dashboard-ink-muted);
+  }`];var gs=[String.raw`
+  .openui-dashboard-filterbar {
+    position: sticky;
+    top: 0;
+    z-index: 5;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px var(--openui-dashboard-space-md);
+    margin: -8px -12px 0;
+    padding: 8px 12px;
+    border-radius: var(--openui-dashboard-radius);
+    background: color-mix(in srgb, var(--openui-dashboard-page) 86%, transparent);
+    backdrop-filter: saturate(1.4) blur(8px);
+  }`,String.raw`
+  .openui-dashboard-filterbar-spacer {
+    flex: 1;
+  }`,String.raw`
+  /* A small dot between sections of the bar: when · each chip set · dropdowns. */
+  .openui-dashboard-filterbar-dot {
+    flex: none;
+    width: 3px;
+    height: 3px;
+    margin: 0 -6px;
+    border-radius: 50%;
+    background: var(--openui-dashboard-ink-muted);
+    opacity: 0.5;
+  }`,String.raw`
+  /* Wide: the Filters button hides and the items row dissolves into the bar. */
+  .openui-dashboard-filterbar-menu {
+    display: none;
+  }`,String.raw`
+  .openui-dashboard-filterbar-items {
+    display: contents;
+  }`,String.raw`
+
+  /* The bottom tray the Filters button opens. It portals to the body, so it
+   layers over everything and pins to the real viewport. */
+  .openui-dashboard-sheet-scrim {
+    position: fixed;
+    inset: 0;
+    z-index: 60;
+    background: rgba(0, 0, 0, 0.4);
+  }`,String.raw`
+  .openui-dashboard-sheet {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 61;
+    max-width: 420px;
+    margin: 0 auto;
+    max-height: 72vh;
+    overflow-y: auto;
+    padding: 6px var(--openui-dashboard-space-lg) var(--openui-dashboard-space-xl);
+    border: 1px solid var(--openui-dashboard-border);
+    border-bottom: 0;
+    border-radius: var(--openui-dashboard-radius) var(--openui-dashboard-radius) 0 0;
+    background: var(--openui-dashboard-surface);
+    color: var(--openui-dashboard-ink);
+    box-shadow: var(--openui-dashboard-shadow-pop);
+    animation: openui-dashboard-sheet-in 360ms cubic-bezier(0.32, 0.72, 0, 1);
+  }`,String.raw`
+  @keyframes openui-dashboard-sheet-in {
+    from {
+      transform: translateY(24px);
+      opacity: 0;
+    }
+    to {
+      transform: none;
+      opacity: 1;
+    }
+  }`,String.raw`
+  .openui-dashboard-sheet-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 12px 0 6px;
+    font-size: 14px;
+    font-weight: 600;
+  }`,String.raw`
+  .openui-dashboard-sheet-head button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 28px;
+    height: 28px;
+    padding: 0;
+    border: 1px solid var(--openui-dashboard-border);
+    border-radius: var(--openui-dashboard-radius-sm);
+    background: var(--openui-dashboard-surface);
+    color: var(--openui-dashboard-ink-secondary);
+    cursor: pointer;
+  }`,String.raw`
+  .openui-dashboard-sheet-head button svg {
+    width: 11px;
+    height: 11px;
+  }`,String.raw`
+  .openui-dashboard-sheet-body {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+  }`,String.raw`
+  .openui-dashboard-sheet-body > * {
+    padding: 14px 0;
+  }`,String.raw`
+  .openui-dashboard-sheet-body > * + * {
+    border-top: 1px solid var(--openui-dashboard-border);
+  }`,String.raw`
+  .openui-dashboard-sheet .openui-dashboard-search input {
+    width: 100%;
+    padding-right: 30px;
+    cursor: text;
+  }`,String.raw`
+  .openui-dashboard-sheet .openui-dashboard-search input::placeholder {
+    color: var(--openui-dashboard-ink-muted);
+  }`,String.raw`
+  .openui-dashboard-sheet .openui-dashboard-search {
+    display: flex;
+  }`,String.raw`
+  @container openui-dashboard (max-width: 560px) {
+    .openui-dashboard-filterbar-menu {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      height: 30px;
+      padding: 0 12px;
+      border: 1px solid var(--openui-dashboard-border-strong);
+      border-radius: var(--openui-dashboard-radius-md);
+      background: var(--openui-dashboard-surface);
+      font: inherit;
+      font-size: 13px;
+      color: var(--openui-dashboard-ink);
+      cursor: pointer;
+    }
+    .openui-dashboard-filterbar-menu svg {
+      width: 14px;
+      height: 14px;
+      color: var(--openui-dashboard-ink-muted);
+    }
+    .openui-dashboard-filterbar-items {
+      display: none;
+    }
+  }`];var Vl=[String.raw`
+  /* Popovers and the filter sheet are portalled to body, outside the dashboard root, so their
+     wrapper (which carries this class) gets the root's base styles here. On the root itself
+     these repeat what the layout styles already set. */
+  color: var(--openui-dashboard-ink);
+  font-feature-settings: "liga", "calt";
+  -webkit-font-smoothing: antialiased;
+  & *,
+  & *::before,
+  & *::after {
+    box-sizing: border-box;
+  }`,String.raw`
+  .openui-dashboard-card-controls .openui-dashboard-filter-button {
+    height: 28px;
+    padding: 0 10px;
+    border-radius: var(--openui-dashboard-radius-sm);
+    font-size: 12px;
+  }`,String.raw`
+  /* Consecutive dropdowns cluster tightly; groups keep the wider bar gap. */
+  .openui-dashboard-filter-group {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--openui-dashboard-space-xs);
+  }`,String.raw`
+
+  /* Keyboard focus: every interactive control announces itself. */
+  .openui-dashboard-chip:focus-visible,
+  .openui-dashboard-segmented button:focus-visible,
+  .openui-dashboard-table th button:focus-visible,
+  .openui-dashboard-multi-foot button:focus-visible,
+  .openui-dashboard-button-primary:focus-visible {
+    outline: 2px solid var(--openui-dashboard-accent);
+    outline-offset: 1px;
+  }`,String.raw`
+  /* Inside open menus the active row wears the hover tint, never a ring:
+   it reads the same whether the pointer or the arrow keys put it there. */
+  .openui-dashboard-menu-item:focus,
+  .openui-dashboard-multi-option:focus-within {
+    outline: none;
+    background: var(--openui-dashboard-surface-subtle);
+  }`,String.raw`
+
+  .openui-dashboard-select-prefix {
+    margin-right: 4px;
+    color: var(--openui-dashboard-ink-muted);
+  }`,String.raw`
+  .openui-dashboard-filter-button {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 30px;
+    padding: 0 10px;
+    border: 1px solid var(--openui-dashboard-border-strong);
+    border-radius: var(--openui-dashboard-radius-md);
+    background: var(--openui-dashboard-surface);
+    font: inherit;
+    font-size: 13px;
+    color: var(--openui-dashboard-ink);
+    cursor: pointer;
+    white-space: nowrap;
+  }`,String.raw`
+  .openui-dashboard-filter-button:hover {
+    border-color: color-mix(in srgb, var(--openui-dashboard-ink) 18%, transparent);
+  }`,String.raw`
+  /* Active (a filter or comparison applied): one quiet step up from rest — the
+   hover border plus a whisper of fill — never the full accent. */
+  .openui-dashboard-filter-button[data-active="true"] {
+    border-color: color-mix(in srgb, var(--openui-dashboard-ink) 18%, transparent);
+    background: color-mix(in srgb, var(--openui-dashboard-ink) 3%, var(--openui-dashboard-surface));
+  }`,String.raw`
+  .openui-dashboard-filter-button:focus-visible {
+    outline: 2px solid var(--openui-dashboard-accent);
+    outline-offset: 1px;
+  }`,String.raw`
+  /* Locked while the dashboard is still streaming in. */
+  .openui-dashboard-filter-button:disabled,
+  .openui-dashboard-search input:disabled,
+  .openui-dashboard-chip:disabled,
+  .openui-dashboard-segmented button:disabled {
+    opacity: 0.5;
+    cursor: default;
+  }`,String.raw`
+  /* The standard scrollbar properties only where WebKit's pseudos are missing: setting them
+     makes Chrome ignore the pseudos. */
+  @supports not selector(::-webkit-scrollbar) {
+    .openui-dashboard-menu {
+      scrollbar-width: thin;
+      scrollbar-color: color-mix(in srgb, var(--openui-dashboard-ink) 10%, transparent) transparent;
+    }
+    .openui-dashboard-sheet {
+      scrollbar-width: thin;
+      scrollbar-color: color-mix(in srgb, var(--openui-dashboard-ink) 10%, transparent) transparent;
+    }
+  }`,String.raw`
+  .openui-dashboard-menu-item,
+  .openui-dashboard-multi-foot button {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 7px 8px;
+    border: 0;
+    border-radius: var(--openui-dashboard-radius-sm);
+    background: transparent;
+    font: inherit;
+    font-size: 13px;
+    text-align: start;
+    color: var(--openui-dashboard-ink);
+    cursor: pointer;
+    transition: border-color 150ms;
+  }`,String.raw`
+  .openui-dashboard-menu-item:hover,
+  .openui-dashboard-multi-foot button:hover {
+    background: var(--openui-dashboard-surface-subtle);
+  }`,String.raw`
+  .openui-dashboard-filter-button .openui-dashboard-select-prefix {
+    margin-right: 0;
+  }`];var FA=[String.raw`
+  /* The footer's action (Select all) reads a step quieter than the options. */
+  .openui-dashboard-multi-foot button {
+    color: var(--openui-dashboard-ink-secondary);
+  }`,String.raw`
+  .openui-dashboard-multi-list {
+    display: flex;
+    flex-direction: column;
+    max-height: 260px;
+    overflow-y: auto;
+  }`,String.raw`
+  .openui-dashboard-multi-option {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 7px 8px;
+    border-radius: var(--openui-dashboard-radius-sm);
+    font-size: 13px;
+    color: var(--openui-dashboard-ink);
+    cursor: pointer;
+    transition: border-color 150ms;
+  }`,String.raw`
+  .openui-dashboard-multi-option:hover {
+    background: var(--openui-dashboard-surface-subtle);
+  }`,String.raw`
+  /* Neutral checkbox: ticking every option must not turn the menu a colour. */
+  .openui-dashboard-multi-option {
+    position: relative;
+  }`,String.raw`
+  .openui-dashboard-multi-option input {
+    position: absolute;
+    opacity: 0;
+    width: 1px;
+    height: 1px;
+    margin: 0;
+    pointer-events: none;
+  }`,String.raw`
+  .openui-dashboard-multi-option input:checked + .openui-dashboard-checkbox {
+    border-color: transparent;
+    background: var(--openui-dashboard-ink);
+    color: var(--openui-dashboard-surface);
+  }`,String.raw`
+  .openui-dashboard-multi-foot button:disabled {
+    opacity: 0.4;
+    cursor: default;
+    background: transparent;
+  }`,String.raw`
+  .openui-dashboard-multi-option[data-locked] {
+    cursor: default;
+  }`,String.raw`
+  .openui-dashboard-multi-foot {
+    display: flex;
+    justify-content: flex-start;
+    margin-top: 4px;
+    padding-top: 6px;
+    border-top: 1px solid var(--openui-dashboard-border);
+  }`,String.raw`
+  /* A multi-select narrowed to several values: a soft-square count. */
+  .openui-dashboard-filter-count {
+    display: inline-grid;
+    place-items: center;
+    min-width: 18px;
+    height: 18px;
+    padding: 0 5px;
+    border-radius: calc(var(--openui-dashboard-radius-sm) - 2px);
+    background: var(--openui-dashboard-surface);
+    box-shadow: inset 0 0 0 1px var(--openui-dashboard-border-strong);
+    font-size: 12px;
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
+    color: var(--openui-dashboard-ink);
+  }`];var HK=[String.raw`
+
+  .openui-dashboard-menu {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    max-height: 280px;
+    overflow-y: auto;
+  }`,String.raw`
+  .openui-dashboard-menu-item[aria-selected="true"] {
+    font-weight: 500;
+  }`,String.raw`
+  .openui-dashboard-menu-check {
+    flex: none;
+    width: 12px;
+    height: 12px;
+    color: var(--openui-dashboard-ink-secondary);
+  }`];var VAe=[String.raw`
+
+  .openui-dashboard-popover-anchor {
+    position: relative;
+    display: inline-flex;
+  }`,String.raw`
+  .openui-dashboard-popover {
+    position: absolute;
+    top: calc(100% + 6px);
+    left: 0;
+    z-index: 30;
+    padding: 8px;
+    border: 1px solid var(--openui-dashboard-border);
+    border-radius: var(--openui-dashboard-radius);
+    background: var(--openui-dashboard-surface);
+    box-shadow: var(--openui-dashboard-shadow-pop);
+  }`];var Ki=[String.raw`
+  .openui-dashboard-cal-head {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    padding: 0 0 6px 4px;
+  }`,String.raw`
+  .openui-dashboard-cal-title {
+    flex: 1;
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--openui-dashboard-ink);
+  }`,String.raw`
+  .openui-dashboard-cal-nav {
+    display: inline-grid;
+    place-items: center;
+    width: 24px;
+    height: 24px;
+    border: 0;
+    border-radius: var(--openui-dashboard-radius-sm);
+    background: transparent;
+    color: var(--openui-dashboard-ink-secondary);
+    cursor: pointer;
+    transition:
+      background 150ms,
+      color 150ms;
+  }`,String.raw`
+  .openui-dashboard-cal-nav:hover:not(:disabled) {
+    background: var(--openui-dashboard-surface-subtle);
+    color: var(--openui-dashboard-ink);
+  }`,String.raw`
+  .openui-dashboard-cal-nav:disabled {
+    opacity: 0.3;
+    cursor: default;
+  }`,String.raw`
+  .openui-dashboard-cal-grid {
+    display: grid;
+    grid-template-columns: repeat(7, minmax(0, 1fr));
+    row-gap: 2px;
+  }`,String.raw`
+  .openui-dashboard-cal-weekday {
+    padding-bottom: 4px;
+    font-size: 12px;
+    text-align: center;
+    color: var(--openui-dashboard-ink-muted);
+  }`,String.raw`
+  /* The band between the two ends is painted on the cells so it runs
+   unbroken; the ends paint half a cell so it starts and stops at their middle. */
+  .openui-dashboard-cal-cell {
+    --openui-dashboard-cal-band: color-mix(in srgb, var(--openui-dashboard-ink) 5%, transparent);
+    display: grid;
+  }`,String.raw`
+  .openui-dashboard-cal-cell[data-inside] {
+    background: var(--openui-dashboard-cal-band);
+  }`,String.raw`
+  /* The band rounds off where a week (or the month) starts and ends. */
+  .openui-dashboard-cal-cell[data-inside][data-edge="left"] {
+    border-radius: var(--openui-dashboard-radius-sm) 0 0 var(--openui-dashboard-radius-sm);
+  }`,String.raw`
+  .openui-dashboard-cal-cell[data-inside][data-edge="right"] {
+    border-radius: 0 var(--openui-dashboard-radius-sm) var(--openui-dashboard-radius-sm) 0;
+  }`,String.raw`
+  .openui-dashboard-cal-cell[data-start] {
+    background: linear-gradient(to right, transparent 50%, var(--openui-dashboard-cal-band) 50%);
+  }`,String.raw`
+  .openui-dashboard-cal-cell[data-end] {
+    background: linear-gradient(to right, var(--openui-dashboard-cal-band) 50%, transparent 50%);
+  }`,String.raw`
+  .openui-dashboard-cal-day {
+    position: relative;
+    height: 30px;
+    border: 0;
+    border-radius: var(--openui-dashboard-radius-sm);
+    background: transparent;
+    font: inherit;
+    font-size: 13px;
+    font-variant-numeric: tabular-nums;
+    color: var(--openui-dashboard-ink);
+    cursor: pointer;
+    transition:
+      background 150ms,
+      color 150ms;
+  }`,String.raw`
+  /* :enabled for his :not(:disabled): goober breaks a selector with anything after a ")". */
+  .openui-dashboard-cal-day:enabled:hover:not([aria-pressed="true"]) {
+    background: var(--openui-dashboard-surface-subtle);
+  }`,String.raw`
+  .openui-dashboard-cal-day[aria-pressed="true"] {
+    background: var(--openui-dashboard-ink);
+    color: var(--openui-dashboard-surface);
+  }`,String.raw`
+  .openui-dashboard-cal-day:disabled {
+    color: var(--openui-dashboard-ink-muted);
+    opacity: 0.45;
+    cursor: default;
+  }`,String.raw`
+  .openui-dashboard-cal-day[data-today]::after {
+    content: "";
+    position: absolute;
+    left: 50%;
+    bottom: 4px;
+    width: 3px;
+    height: 3px;
+    margin-left: -1.5px;
+    border-radius: 50%;
+    background: currentColor;
+    opacity: 0.6;
+  }`,String.raw`
+  .openui-dashboard-cal-day:focus-visible {
+    outline: 2px solid var(--openui-dashboard-accent);
+    outline-offset: -1px;
+  }`];var Dh=[String.raw`
+  /* Date range: presets | a one-month calendar with a readout and Apply. */
+  .openui-dashboard-range {
+    display: grid;
+    grid-template-columns: 148px minmax(0, 1fr);
+  }`,String.raw`
+  .openui-dashboard-range-presets {
+    padding-right: 8px;
+    border-right: 1px solid var(--openui-dashboard-border);
+  }`,String.raw`
+  .openui-dashboard-range-custom {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 2px 4px 2px 12px;
+  }`,String.raw`
+  .openui-dashboard-range-foot {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding-top: 10px;
+    border-top: 1px solid var(--openui-dashboard-border);
+  }`,String.raw`
+  .openui-dashboard-range-readout {
+    font-size: 12px;
+    color: var(--openui-dashboard-ink-secondary);
+    font-variant-numeric: tabular-nums;
+  }`,String.raw`
+  /* The one filled button: ink, like every other selected state — never the accent. */
+  .openui-dashboard-button-primary {
+    flex: none;
+    height: 28px;
+    padding: 0 12px;
+    border: 0;
+    border-radius: var(--openui-dashboard-radius-sm);
+    background: var(--openui-dashboard-ink);
+    font: inherit;
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--openui-dashboard-surface);
+    cursor: pointer;
+    transition: opacity 150ms;
+  }`,String.raw`
+  .openui-dashboard-button-primary:disabled {
+    opacity: 0.4;
+    cursor: default;
+  }`,String.raw`
+  @media (max-width: 520px) {
+    .openui-dashboard-range {
+      grid-template-columns: 1fr;
+    }
+    .openui-dashboard-range-presets {
+      padding: 0 0 8px;
+      border-right: 0;
+      border-bottom: 1px solid var(--openui-dashboard-border);
+    }
+    .openui-dashboard-range .openui-dashboard-range-custom {
+      padding: 10px 0 0;
+    }
+  }
+`];var Du=[String.raw`
+  .openui-dashboard-search {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+  }`,String.raw`
+  /* Search rests as a 30px icon button (the field, shrunk around its icon) and
+   opens to full width while focused or holding a query. */
+  .openui-dashboard-search input {
+    height: 30px;
+    width: 30px;
+    padding: 0 0 0 28px;
+    border: 1px solid var(--openui-dashboard-border-strong);
+    border-radius: var(--openui-dashboard-radius-md);
+    background: var(--openui-dashboard-surface);
+    font: inherit;
+    font-size: 13px;
+    color: var(--openui-dashboard-ink);
+    color-scheme: inherit;
+    cursor: pointer;
+    transition:
+      width 240ms cubic-bezier(0.32, 0.72, 0, 1),
+      border-color 150ms,
+      background 150ms;
+  }`,String.raw`
+  .openui-dashboard-search input::placeholder {
+    color: transparent;
+  }`,String.raw`
+  .openui-dashboard-search:focus-within input,
+  .openui-dashboard-search[data-open] input {
+    width: 200px;
+    padding-right: 30px;
+    cursor: text;
+  }`,String.raw`
+  .openui-dashboard-search:focus-within input::placeholder {
+    color: var(--openui-dashboard-ink-muted);
+  }`,String.raw`
+  /* Typing in search, or a query applied, is the filters' quiet active state
+   (hover border plus a whisper of fill), not an accent focus ring. */
+  .openui-dashboard-search input:hover,
+  .openui-dashboard-search input:focus,
+  .openui-dashboard-search input:not(:placeholder-shown) {
+    outline: none;
+    border-color: color-mix(in srgb, var(--openui-dashboard-ink) 18%, transparent);
+  }`,String.raw`
+  .openui-dashboard-search input:focus,
+  .openui-dashboard-search input:not(:placeholder-shown) {
+    background: color-mix(in srgb, var(--openui-dashboard-ink) 3%, var(--openui-dashboard-surface));
+  }`,String.raw`
+  .openui-dashboard-search input::-webkit-search-cancel-button {
+    -webkit-appearance: none;
+    appearance: none;
+    display: none;
+  }`,String.raw`
+  .openui-dashboard-search-clear {
+    position: absolute;
+    right: 6px;
+    display: inline-grid;
+    place-items: center;
+    width: 22px;
+    height: 22px;
+    border: 0;
+    border-radius: var(--openui-dashboard-radius-sm);
+    background: transparent;
+    color: var(--openui-dashboard-ink-muted);
+    cursor: pointer;
+    transition:
+      background 150ms,
+      color 150ms;
+  }`,String.raw`
+  .openui-dashboard-search-clear:hover {
+    background: var(--openui-dashboard-surface-subtle);
+    color: var(--openui-dashboard-ink);
+  }`,String.raw`
+  .openui-dashboard-search-clear:focus-visible {
+    outline: 2px solid var(--openui-dashboard-accent);
+    outline-offset: 0;
+  }`,String.raw`
+  .openui-dashboard-search-icon {
+    position: absolute;
+    left: 9px;
+    pointer-events: none;
+    width: 10px;
+    height: 10px;
+    border: 1.5px solid var(--openui-dashboard-ink-muted);
+    border-radius: 50%;
+  }`,String.raw`
+  .openui-dashboard-search-icon::after {
+    content: "";
+    position: absolute;
+    right: -4px;
+    bottom: -3px;
+    width: 5px;
+    height: 1.5px;
+    background: var(--openui-dashboard-ink-muted);
+    transform: rotate(45deg);
+  }`];var PVe=[Vl[0],Eg[0],Eg[1],Eg[2],Eg[3],Vl[1],gs[0],gs[1],gs[2],Vl[2],gs[3],gs[4],gs[5],gs[6],gs[7],gs[8],gs[9],gs[10],gs[11],gs[12],gs[13],Eg[4],Eg[5],Eg[6],Eg[7],Eg[8],Vl[3],Vl[4],Vl[5],VAe[0],Vl[6],Vl[7],Vl[8],Vl[9],Vl[10],_Ve[0],VAe[1],Vl[11],Dh[0],Dh[1],HK[0],Vl[12],FA[0],Vl[13],HK[1],HK[2],Dh[2],Ki[0],Ki[1],Ki[2],Ki[3],Ki[4],Ki[5],Ki[6],Ki[7],Ki[8],Ki[9],Ki[10],Ki[11],Ki[12],Ki[13],Ki[14],Ki[15],Ki[16],Ki[17],Ki[18],Dh[3],Dh[4],Dh[5],Dh[6],FA[1],FA[2],FA[3],FA[4],FA[5],FA[6],FA[7],FA[8],FA[9],Du[0],Du[1],Du[2],Du[3],Du[4],gs[14],gs[15],gs[16],Du[5],Du[6],Du[7],Du[8],Du[9],Du[10],Du[11],Du[12],Vl[14],FA[10],gs[17],Dh[7]].join("");var UVe=W(se(),1),Rv=W(Me(),1),GVe=W(eu(),1);function JQ(e,t,r,n){let o={ArrowRight:1,ArrowDown:1,ArrowLeft:-1,ArrowUp:-1}[e.key];if(!o&&e.key!=="Home"&&e.key!=="End"||(e.preventDefault(),!t.length))return;let a=Math.max(0,t.findIndex(s=>s.value===r)),i=e.key==="Home"?0:e.key==="End"?t.length-1:(a+(o??0)+t.length)%t.length;n(t[i].value),e.currentTarget.querySelectorAll('[role="radio"]')[i]?.focus()}function W2({label:e,prefix:t,options:r,value:n,onChange:o}){let a=(0,UVe.useContext)(DK),i=(0,Rv.jsx)("div",{className:"openui-dashboard-segmented openui-dashboard-segmented-sm",role:"radiogroup","aria-label":e,onKeyDown:l=>JQ(l,r,n,o),children:r.map(l=>(0,Rv.jsx)("button",{type:"button",role:"radio","aria-checked":l.value===n,tabIndex:l.value===n?0:-1,onClick:()=>o(l.value),children:l.label},l.value))}),s=t?(0,Rv.jsxs)("div",{className:"openui-dashboard-view-switch",children:[(0,Rv.jsx)("span",{className:"openui-dashboard-view-label","aria-hidden":!0,children:t}),i]}):i;return a?(0,GVe.createPortal)(s,a):(0,Rv.jsx)("div",{className:"openui-dashboard-chart-top",children:s})}var YQ=W(Me(),1);function zVe(e){let t=e.options,r=e.value??t[0]?.value;return K2(e.name,r),(0,YQ.jsxs)("div",{className:"openui-dashboard-chips",role:"radiogroup","aria-label":e.label??t.map(n=>n.label??n.value).join(", "),onKeyDown:n=>!e.streaming&&JQ(n,t,r,e.onChange),children:[e.label?(0,YQ.jsxs)("span",{className:"openui-dashboard-select-prefix","aria-hidden":!0,children:[e.label,":"]}):null,t.map(n=>(0,YQ.jsx)("button",{type:"button",role:"radio",className:"openui-dashboard-chip","aria-checked":n.value===r,tabIndex:n.value===r?0:-1,disabled:e.streaming,onClick:()=>e.onChange(n.value),children:n.label??n.value},n.value))]})}function OA(e){return Array.isArray(e)?e.flat().filter(t=>!!t&&typeof t.value=="string"):[]}function Mu(e,t,r,n){let o=[t,r??"",...(Array.isArray(n)?n:[]).map(a=>a?.value)];return bc(Qp(e)?e.target:o.join(":"),e)}var HVe=M.object({value:na(M.string()),options:M.array($d),label:M.string().optional()});var qVe=W(Me(),1);var qK=ye({name:"ChipFilter",props:HVe,description:"Pills for 2\u20136 segments; one is always selected. value takes the $variable that holds the selected option's value. In a FilterBar for a dashboard-wide segment, or in a Card's controls to switch that card's breakdown (leave label out there: the card title names it).",component:qmn});function qmn({props:e}){let t=Pr(),r=Mu(e.value,"chip",e.label,e.options);return(0,qVe.jsx)(zVe,{...e,name:r.name,value:r.value,onChange:r.setValue,streaming:t,options:OA(e.options)})}var WAe=W(Me(),1),U3=()=>(0,WAe.jsx)("svg",{className:"openui-dashboard-menu-check",viewBox:"0 0 12 12","aria-hidden":!0,children:(0,WAe.jsx)("path",{d:"M2.5 6.4 5 8.8l4.5-5.4",fill:"none",stroke:"currentColor",strokeWidth:"1.6",strokeLinecap:"round",strokeLinejoin:"round"})});function G3(e){if(e.key!=="ArrowDown"&&e.key!=="ArrowUp")return;e.preventDefault();let t=[...e.currentTarget.querySelectorAll('[role="option"]')];t.length&&t[(t.indexOf(document.activeElement)+(e.key==="ArrowDown"?1:-1)+t.length)%t.length]?.focus()}var KK=W(se(),1),XAe=(0,KK.createContext)({});function jK(...e){let t=(0,KK.useContext)(XAe);return e.map(r=>t[r]??"").join(" ")}var Tc=W(se(),1),Tv=W(Me(),1),KVe=W(eu(),1),Kmn='button:not(:disabled), input:not(:disabled), select:not(:disabled), [tabindex]:not([tabindex="-1"])';function X2({label:e,active:t,disabled:r,children:n,width:o=280}){let[a,i]=(0,Tc.useState)(!1),s=(0,Tc.useContext)(Ky),l=jK("filters","shared"),[c,u]=(0,Tc.useState)({top:0,left:0}),d=(0,Tc.useRef)(null),A=(0,Tc.useRef)(null),f=(0,Tc.useRef)(null),g=(0,Tc.useId)(),m=(0,Tc.useCallback)(()=>{let k=d.current?.getBoundingClientRect();if(!k)return;let E=Math.min(d.current?.closest(".openui-dashboard-root")?.getBoundingClientRect().right??window.innerWidth,window.innerWidth),w=Math.max(8,k.left+o>E-8?k.right-o:k.left),B=window.innerHeight-k.bottom-14,S=k.top-14;u(B<240&&S>B?{top:"auto",bottom:window.innerHeight-k.top+6,left:w,maxHeight:S}:{top:k.bottom+6,left:w,maxHeight:B})},[o]),y=()=>{a||m(),i(k=>!k)};(0,Tc.useEffect)(()=>{if(!a)return;(f.current?.querySelector('[aria-selected="true"], .openui-dashboard-cal-day[aria-pressed="true"]')??f.current?.querySelector('button:not(:disabled), input:not(:disabled), select:not(:disabled), [tabindex]:not([tabindex="-1"])')??f.current)?.focus();let k=w=>{d.current&&!d.current.contains(w.target)&&!f.current?.contains(w.target)&&i(!1)},E=w=>{w.key==="Escape"&&(i(!1),A.current?.focus())};return window.addEventListener("resize",m),window.addEventListener("scroll",m,!0),document.addEventListener("mousedown",k,!0),document.addEventListener("keydown",E,!0),()=>{window.removeEventListener("resize",m),window.removeEventListener("scroll",m,!0),document.removeEventListener("mousedown",k,!0),document.removeEventListener("keydown",E,!0)}},[a,m]);let I=()=>{i(!1),A.current?.focus()},C=k=>{if(k.key!=="Tab"||!f.current)return;let E=[...f.current.querySelectorAll(Kmn)];if(!E.length)return;let w=E[0],B=E[E.length-1];k.shiftKey&&document.activeElement===w?(k.preventDefault(),B?.focus()):!k.shiftKey&&document.activeElement===B&&(k.preventDefault(),w?.focus())};return(0,Tv.jsxs)("div",{className:"openui-dashboard-popover-anchor",ref:d,children:[(0,Tv.jsxs)("button",{ref:A,type:"button",className:"openui-dashboard-filter-button","data-active":t?"true":void 0,"aria-expanded":a,"aria-controls":g,disabled:r,onClick:y,children:[e,(0,Tv.jsx)("span",{className:"openui-dashboard-filter-caret","aria-hidden":!0})]}),a&&!r?(0,KVe.createPortal)((0,Tv.jsx)("div",{className:l,style:s?.style,children:(0,Tv.jsx)("div",{className:"openui-dashboard-popover",id:g,role:"dialog","aria-modal":"true",style:{position:"fixed",width:o,maxWidth:"calc(100vw - 16px)",overflowY:"auto",...c,zIndex:70},ref:f,tabIndex:-1,onKeyDown:C,children:n(I)})}),document.body):null]})}var jVe=W(se(),1),wg=W(Me(),1),VQ="off";function JVe(e){let t=Oa(),r=e.options,n=r.length?r:[{value:"previous",label:e.label||"Previous period"}],o=e.value,a=o===VQ||o===void 0&&!e.defaultOn?VQ:(n.find(A=>A.value===o)??n[0]).value,i=n.find(A=>A.value===a),s=i?i.label??i.value:null,l=s??n[0].label??n[0].value,{setLabel:c,setEnabled:u}=t;(0,jVe.useEffect)(()=>{u(a!==VQ),c(l)},[a,l,u,c]);let d=[{value:VQ,label:"None"},...n];return(0,wg.jsx)(X2,{width:220,active:a!==VQ,disabled:e.streaming,label:s?(0,wg.jsxs)(wg.Fragment,{children:[(0,wg.jsx)("span",{className:"openui-dashboard-select-prefix",children:"Compare:"}),s]}):"Compare",children:A=>(0,wg.jsx)("div",{className:"openui-dashboard-menu",role:"listbox","aria-label":"Compare to",onKeyDown:G3,children:d.map(f=>(0,wg.jsxs)("button",{type:"button",role:"option",className:"openui-dashboard-menu-item","aria-selected":f.value===a,onClick:()=>{e.onChange(f.value),A()},children:[f.label??f.value,f.value===a?(0,wg.jsx)(U3,{}):null]},f.value))})})}var YVe=M.object({label:M.string().optional(),defaultOn:M.boolean().optional(),value:na(M.string().optional()),options:M.array($d).optional()});var VVe=W(Me(),1);var JK=ye({name:"CompareToggle",props:YVe,description:`Add one only when something it switches is given previous values: a Series, a Trend, a Funnel, a Goal, a Flow, or a Donut, SegmentedBar or Treemap. The change printed on a Kpi, Stat, Leaderboard or GeoMap shows without it, so previous values on those alone need no toggle. Compare dropdown: None, or one of options (e.g. [{value: "prev", label: "Previous 30 days"}, {value: "yoy", label: "Same 30 days last year"}]). The choice overlays the previous data on every chart that has it (dashed lines, ghost bars, funnel markers) and names it in legends and deltas. Without options it is one choice named by label (default "Previous period"): CompareToggle("Previous week", true). Starts at None; defaultOn starts on the first choice. value, the third argument, takes the $variable, and is only needed with options: it holds the chosen option's value, or "off" for None ($compare = "off"); key each chart's previous data by it (prev[$compare]), so each choice shows its own data.`,component:jmn});function jmn({props:e}){let t=Pr(),r=Mu(e.value,"compare",e.label,e.options);return!GYe()&&!Qp(e.value)&&!t?null:(0,VVe.jsx)(JVe,{...e,value:r.value,onChange:r.setValue,streaming:t,options:OA(e.options)})}var Mh=W(se(),1),Wl=W(Me(),1),WVe=({back:e})=>(0,Wl.jsx)("svg",{viewBox:"0 0 12 12",width:"12",height:"12","aria-hidden":!0,children:(0,Wl.jsx)("path",{d:e?"M7.5 3 4.5 6l3 3":"M4.5 3l3 3-3 3",fill:"none",stroke:"currentColor",strokeWidth:"1.4",strokeLinecap:"round",strokeLinejoin:"round"})}),Jmn=["Mo","Tu","We","Th","Fr","Sa","Su"];function XVe({from:e,to:t,today:r,onPick:n}){let[o,a]=(0,Mh.useState)(()=>(t??e??r).slice(0,7)),[i,s]=(0,Mh.useState)(null),[l,c]=(0,Mh.useState)(()=>t??e??r),u=(0,Mh.useRef)(null),d=(0,Mh.useRef)(!1);(0,Mh.useEffect)(()=>{d.current&&(d.current=!1,u.current?.querySelector(`[data-day="${l}"]`)?.focus())},[l,o]);let A=Lm(`${o}-01`),f=(A.getDay()+6)%7,g=new Date(A.getFullYear(),A.getMonth()+1,0).getDate(),m=Array.from({length:g},(E,w)=>`${o}-${g6(w+1)}`),y=E=>Ep(new Date(A.getFullYear(),A.getMonth()+E,1)).slice(0,7),I=t??(e&&i&&i>=e?i:null),C=A.toLocaleDateString("en-US",{month:"long",year:"numeric"}),k=E=>{let w={ArrowLeft:-1,ArrowRight:1,ArrowUp:-7,ArrowDown:7}[E.key];if(!w)return;E.preventDefault();let B=g1(l,w);B>r||(d.current=!0,c(B),a(B.slice(0,7)))};return(0,Wl.jsxs)("div",{className:"openui-dashboard-cal",children:[(0,Wl.jsxs)("div",{className:"openui-dashboard-cal-head",children:[(0,Wl.jsx)("span",{className:"openui-dashboard-cal-title",children:C}),(0,Wl.jsx)("button",{type:"button",className:"openui-dashboard-cal-nav","aria-label":"Previous month",onClick:()=>a(y(-1)),children:(0,Wl.jsx)(WVe,{back:!0})}),(0,Wl.jsx)("button",{type:"button",className:"openui-dashboard-cal-nav","aria-label":"Next month",disabled:y(1)>r.slice(0,7),onClick:()=>a(y(1)),children:(0,Wl.jsx)(WVe,{})})]}),(0,Wl.jsxs)("div",{className:"openui-dashboard-cal-grid",role:"grid","aria-label":C,ref:u,onKeyDown:k,onMouseLeave:()=>s(null),children:[Jmn.map(E=>(0,Wl.jsx)("span",{className:"openui-dashboard-cal-weekday","aria-hidden":!0,children:E},E)),Array.from({length:f},(E,w)=>(0,Wl.jsx)("span",{},`lead-${w}`)),m.map((E,w)=>{let B=(f+w)%7,S=E===e,D=!!I&&E===I;return(0,Wl.jsx)("span",{className:"openui-dashboard-cal-cell","data-start":S&&I&&I!==e?"":void 0,"data-end":D&&I!==e?"":void 0,"data-inside":e&&I&&E>e&&E<I?"":void 0,"data-edge":B===0?"left":B===6?"right":w===0?"left":w===m.length-1?"right":void 0,children:(0,Wl.jsx)("button",{type:"button",className:"openui-dashboard-cal-day","data-day":E,"data-today":E===r?"":void 0,"aria-pressed":S||D,"aria-label":Pk(E,!0),tabIndex:E===l?0:-1,disabled:E>r,onMouseEnter:()=>s(E),onFocus:()=>c(E),onClick:()=>n(E),children:Number(E.slice(8))})},E)})]})]})}var ZAe=W(se(),1),ef=W(Me(),1);function ZVe({current:e,presets:t,today:r,onApply:n}){let o=m1(e,r),[a,i]=(0,ZAe.useState)(o?.[0]??null),[s,l]=(0,ZAe.useState)(o?.[1]??null),c=f=>{!a||s||f<a?(i(f),l(null)):l(f)},u=a&&s?`${a}..${s}`:null,d=a&&s?ZO(`${a}..${s}`):a?`${Pk(a,!0)} \u2013 pick an end date`:"Pick a start date",A=u===e||!!o&&a===o[0]&&s===o[1];return(0,ef.jsxs)("div",{className:"openui-dashboard-range",children:[(0,ef.jsx)("div",{className:"openui-dashboard-range-presets openui-dashboard-menu",role:"listbox","aria-label":"Presets",onKeyDown:G3,children:t.map(f=>(0,ef.jsxs)("button",{type:"button",role:"option",className:"openui-dashboard-menu-item","aria-selected":f.value===e,onClick:()=>n(f.value),children:[f.label??f.value,f.value===e?(0,ef.jsx)(U3,{}):null]},f.value))}),(0,ef.jsxs)("div",{className:"openui-dashboard-range-custom",children:[(0,ef.jsx)(XVe,{from:a,to:s,today:r,onPick:c}),(0,ef.jsxs)("div",{className:"openui-dashboard-range-foot",children:[(0,ef.jsx)("span",{className:"openui-dashboard-range-readout",children:d}),(0,ef.jsx)("button",{type:"button",className:"openui-dashboard-button-primary",disabled:!u||A,onClick:()=>u&&n(u),children:"Apply"})]})]})]})}var _A=W(Me(),1),Ymn=[{value:"7d",label:"Last 7 days"},{value:"30d",label:"Last 30 days"},{value:"90d",label:"Last 90 days"},{value:"12m",label:"Last 12 months"},{value:"ytd",label:"Year to date"}],Vmn=()=>(0,_A.jsxs)("svg",{className:"openui-dashboard-calendar",viewBox:"0 0 14 14","aria-hidden":!0,children:[(0,_A.jsx)("rect",{x:"1.75",y:"2.75",width:"10.5",height:"9.5",rx:"2",fill:"none",stroke:"currentColor",strokeWidth:"1.3"}),(0,_A.jsx)("path",{d:"M1.75 5.75h10.5M4.75 1.5v2.5M9.25 1.5v2.5",fill:"none",stroke:"currentColor",strokeWidth:"1.3",strokeLinecap:"round"})]});function $Ve(e){let t=e.options.length?e.options:Ymn,r=e.value??t[1]?.value??t[0]?.value??"",n=Ep(new Date),o=t.find(a=>a.value===r)?.label??ZO(r)??(m1(r,n)?r:"Pick dates");return(0,_A.jsx)(X2,{width:432,disabled:e.streaming,label:(0,_A.jsxs)(_A.Fragment,{children:[(0,_A.jsx)(Vmn,{}),e.label?(0,_A.jsxs)("span",{className:"openui-dashboard-select-prefix",children:[e.label,":"]}):null,o]}),children:a=>(0,_A.jsx)(ZVe,{current:r,presets:t,today:n,onApply:i=>{e.onChange(i),a()}})})}var eWe=M.object({value:na(M.string()),options:M.array($d).optional(),label:M.string().optional()});var tWe=W(Me(),1);var YK=ye({name:"DateRangeFilter",props:eWe,description:'Dropdown of preset options (default 7d, 30d, 90d, 12m, ytd) and a calendar for a custom range; value takes the $variable that holds the selection: a preset key ("30d") or a custom range "2026-10-01..2026-10-31". For live data, pass its dates from @DateRange($range) into query arguments, never the $variable itself; with data written into the program, use PeriodPicker.',component:Wmn});function Wmn({props:e}){let t=Pr(),r=Mu(e.value,"dateRange",e.label,e.options),n=Ep(new Date),o=OA(e.options).filter(a=>m1(a.value,n));return(0,tWe.jsx)($Ve,{...e,value:r.value,onChange:r.setValue,streaming:t,options:o})}var zs=W(Me(),1);function rWe(e){let t=e.options,r=Array.isArray(e.value)?e.value:[],n=t.filter(c=>r.includes(c.value)),o=n.length===0||n.length===t.length;K2(e.name,o?[]:n.map(c=>c.value));let a=c=>o||n.some(u=>u.value===c),i=n.map(c=>c.label??c.value),s=o?"All":i.length===1?i[0]:(0,zs.jsx)("span",{className:"openui-dashboard-filter-count","aria-label":`${i.length} selected: ${i.join(", ")}`,children:i.length}),l=c=>{let u=o?t.map(A=>A.value):n.map(A=>A.value),d=u.includes(c)?u.filter(A=>A!==c):[...u,c];d.length&&e.onChange(d.length===t.length?[]:d)};return(0,zs.jsx)(X2,{active:!o,disabled:e.streaming,label:(0,zs.jsxs)(zs.Fragment,{children:[(0,zs.jsxs)("span",{className:"openui-dashboard-select-prefix",children:[e.label,":"]}),s]}),children:()=>(0,zs.jsxs)("div",{className:"openui-dashboard-multi",children:[(0,zs.jsx)(xg,{maxHeight:260,label:"Scroll the options",watch:t.length,children:(0,zs.jsx)("div",{className:"openui-dashboard-multi-list",children:t.map(c=>{let u=a(c.value),d=!o&&u&&n.length===1;return(0,zs.jsxs)("label",{className:"openui-dashboard-multi-option","data-locked":d?"":void 0,children:[(0,zs.jsx)("input",{type:"checkbox",checked:u,disabled:d,onChange:()=>l(c.value)}),(0,zs.jsx)("span",{className:"openui-dashboard-checkbox","aria-hidden":!0,children:(0,zs.jsx)("svg",{viewBox:"0 0 10 10",width:"8",height:"8",children:(0,zs.jsx)("path",{d:"M2 5.2 4.1 7.2 8 3",fill:"none",stroke:"currentColor",strokeWidth:"1.6",strokeLinecap:"round",strokeLinejoin:"round"})})}),c.label??c.value]},c.value)})})}),(0,zs.jsx)("div",{className:"openui-dashboard-multi-foot",children:(0,zs.jsx)("button",{type:"button",disabled:o,onClick:()=>e.onChange([]),children:"Select all"})})]})})}var nWe=M.object({value:na(M.array(M.string())),options:UU,label:M.string()});var oWe=W(Me(),1);var VK=ye({name:"MultiSelectFilter",props:nWe,description:`Dropdown with checkboxes. value takes the $variable that holds an array of the selected options' values ($plans = [], and [] means all). For live data, pass that $variable whole to a tool argument that takes a list, so every ticked option counts: never only its first value ($plans[0]), and never in a query string or @Filter(..., "==", $plans), which match one choice at most. With no list argument, or data written into the program, use SelectFilter or ChipFilter.`,component:Xmn});function Xmn({props:e}){let t=Pr(),r=OA(e.options),n=Mu(e.value,"multiSelect",e.label,r);return(0,oWe.jsx)(rWe,{...e,name:n.name,value:n.value,onChange:n.setValue,streaming:t,options:r})}var $Ae=W(Me(),1);function aWe(e){let t=e.options,r=e.value??t[0]?.value;return(0,$Ae.jsx)("div",{className:"openui-dashboard-segmented",role:"radiogroup","aria-label":"Date range",onKeyDown:n=>!e.streaming&&JQ(n,t,r,e.onChange),children:t.map(n=>(0,$Ae.jsx)("button",{type:"button",role:"radio","aria-checked":n.value===r,tabIndex:n.value===r?0:-1,disabled:e.streaming,onClick:()=>e.onChange(n.value),children:n.label??n.value},n.value))})}var iWe=M.object({value:na(M.string()),options:M.array($d)});var sWe=W(Me(),1);var WK=ye({name:"PeriodPicker",props:iWe,description:`Segmented control for a few date presets, e.g. [{value: "7d", label: "7D"}, {value: "30d", label: "30D"}]. value takes the $variable that holds the selected option's value ($period = "30d"). With live data, pass its dates from @DateRange($period) into query arguments (it reads "7d", "30d", "90d", "12m" and "ytd"); with written-in data, key the data by the $variable.`,component:Zmn});function Zmn({props:e}){let t=Pr(),r=Mu(e.value,"period",void 0,e.options);return(0,sWe.jsx)(aWe,{...e,value:r.value,onChange:r.setValue,streaming:t,options:OA(e.options)})}var lWe=W(se(),1),Z2=W(Me(),1);function cWe(e){let t=e.value??"";K2(e.name,t);let r=(0,lWe.useRef)(null);return(0,Z2.jsxs)("div",{className:"openui-dashboard-search","data-open":t?"":void 0,children:[(0,Z2.jsx)("span",{className:"openui-dashboard-search-icon","aria-hidden":!0}),(0,Z2.jsx)("input",{ref:r,type:"search",value:t,placeholder:e.placeholder??"Search","aria-label":e.placeholder??"Search",disabled:e.streaming,onChange:n=>e.onChange(n.target.value),onKeyDown:n=>{n.key==="Escape"&&!t&&n.currentTarget.blur()}}),t&&!e.streaming?(0,Z2.jsx)("button",{type:"button",className:"openui-dashboard-search-clear","aria-label":"Clear search",onClick:()=>{e.onChange(""),r.current?.focus()},children:(0,Z2.jsx)("svg",{viewBox:"0 0 10 10",width:"10",height:"10","aria-hidden":!0,children:(0,Z2.jsx)("path",{d:"M2.5 2.5l5 5M7.5 2.5l-5 5",fill:"none",stroke:"currentColor",strokeWidth:"1.4",strokeLinecap:"round"})})}):null]})}var uWe=M.object({value:na(M.string()),placeholder:M.string().optional()});var dWe=W(Me(),1);var XK=ye({name:"SearchFilter",props:uWe,description:`Search box. value takes the $variable that holds the typed text ($q = ""). Pass the same $variable as a Table's search to filter its rows.`,component:$mn});function $mn({props:e}){let t=Pr(),r=Mu(e.value,"search",e.placeholder);return(0,dWe.jsx)(cWe,{...e,name:r.name,value:r.value,onChange:r.setValue,streaming:t})}var tf=W(Me(),1);function AWe(e){let t=e.options,r=e.value??t[0]?.value??"",n=t.find(o=>o.value===r)?.label??r;return K2(e.name,r),(0,tf.jsx)(X2,{width:200,active:t.length>1&&r!==t[0]?.value,disabled:e.streaming,label:(0,tf.jsxs)(tf.Fragment,{children:[(0,tf.jsxs)("span",{className:"openui-dashboard-select-prefix",children:[e.label,":"]}),n]}),children:o=>(0,tf.jsx)(xg,{maxHeight:280,label:"Scroll the options",watch:t.length,children:(0,tf.jsx)("div",{className:"openui-dashboard-menu",role:"listbox","aria-label":e.label,onKeyDown:G3,children:t.map(a=>(0,tf.jsxs)("button",{type:"button",role:"option",className:"openui-dashboard-menu-item","aria-selected":a.value===r,disabled:e.streaming,onClick:()=>{e.onChange(a.value),o()},children:[a.label??a.value,a.value===r?(0,tf.jsx)(U3,{}):null]},a.value))})})})}var pWe=M.object({value:na(M.string()),options:UU,label:M.string()});var fWe=W(Me(),1);var ZK=ye({name:"SelectFilter",props:pWe,description:"Dropdown for one value out of a longer list. value takes the $variable that holds the selected option's value. In a FilterBar for a dashboard-wide segment, or in a Card's controls to switch that card's breakdown.",component:ehn});function ehn({props:e}){let t=Pr(),r=OA(e.options),n=Mu(e.value,"select",e.label,r);return(0,fWe.jsx)(AWe,{...e,name:n.name,value:n.value,onChange:n.setValue,streaming:t,options:r})}var $2=W(se(),1),Pa=W(Me(),1),gWe=W(eu(),1);function mWe(e){let t=(0,$2.useContext)(Ky),r=jK("filters","shared"),[n,o]=(0,$2.useState)(!1);return(0,$2.useEffect)(()=>{if(!n)return;let a=i=>{i.key==="Escape"&&o(!1)};return document.addEventListener("keydown",a,!0),()=>document.removeEventListener("keydown",a,!0)},[n]),(0,Pa.jsxs)(Pa.Fragment,{children:[(0,Pa.jsxs)("div",{className:"openui-dashboard-filterbar",role:"toolbar","aria-label":"Filters",children:[(0,Pa.jsxs)("button",{type:"button",className:"openui-dashboard-filterbar-menu","aria-expanded":n,onClick:()=>o(!0),children:[(0,Pa.jsx)("svg",{viewBox:"0 0 16 16",fill:"none","aria-hidden":!0,children:(0,Pa.jsx)("path",{d:"M2.5 3.5h11l-4.3 5.1v3.2l-2.4 1.3V8.6L2.5 3.5Z",stroke:"currentColor",strokeWidth:"1.3",strokeLinejoin:"round"})}),"Filters"]}),(0,Pa.jsxs)("div",{className:"openui-dashboard-filterbar-items",children:[e.groups.map((a,i)=>(0,Pa.jsxs)($2.Fragment,{children:[i>0?(0,Pa.jsx)("span",{className:"openui-dashboard-filterbar-dot","aria-hidden":!0}):null,a.clustered?(0,Pa.jsx)("div",{className:"openui-dashboard-filter-group",children:a.children}):(0,Pa.jsx)("span",{style:{display:"contents"},children:a.children})]},i)),(0,Pa.jsx)("span",{className:"openui-dashboard-filterbar-spacer"}),e.hasActions?(0,Pa.jsxs)("div",{className:"openui-dashboard-filter-group",children:[e.toggles,e.searches]}):null]})]}),n?(0,gWe.createPortal)((0,Pa.jsxs)("div",{className:`openui-dashboard-root ${r}`,style:t?.style,children:[(0,Pa.jsx)("div",{className:"openui-dashboard-sheet-scrim",onClick:()=>o(!1)}),(0,Pa.jsxs)("div",{className:"openui-dashboard-sheet",role:"dialog","aria-modal":"true","aria-label":"Filters",children:[(0,Pa.jsxs)("div",{className:"openui-dashboard-sheet-head",children:["Filters",(0,Pa.jsx)("button",{type:"button","aria-label":"Close",onClick:()=>o(!1),children:(0,Pa.jsx)("svg",{viewBox:"0 0 12 12",fill:"none","aria-hidden":!0,children:(0,Pa.jsx)("path",{d:"m2.5 2.5 7 7m0-7-7 7",stroke:"currentColor",strokeWidth:"1.4",strokeLinecap:"round"})})})]}),(0,Pa.jsxs)("div",{className:"openui-dashboard-sheet-body",children:[e.others,e.toggles,e.searches]})]})]}),document.body):null]})}var hWe=M.object({filters:M.array(M.union([WK.ref,YK.ref,qK.ref,ZK.ref,VK.ref,XK.ref,JK.ref]))});var IWe=W(Me(),1);var yWe=ye({name:"FilterBar",props:hWe,description:"Sticky row of dashboard-wide filters, right after the header.",component:nhn}),WQ=e=>e?.typeName??"",thn={PeriodPicker:"time",DateRangeFilter:"time",SelectFilter:"dropdowns",MultiSelectFilter:"dropdowns"};function rhn(e){let t=[],r=null;for(let n of e){let o=thn[WQ(n)]??null;o&&o===r?t[t.length-1].push(n):t.push([n]),r=o}return t}function nhn({props:e,renderNode:t}){let r=Array.isArray(e.filters)?e.filters:[],n=r.filter(i=>WQ(i)==="CompareToggle"),o=r.filter(i=>WQ(i)==="SearchFilter"),a=r.filter(i=>WQ(i)!=="CompareToggle"&&WQ(i)!=="SearchFilter");return(0,IWe.jsx)(mWe,{groups:rhn(a).map(i=>({clustered:i.length>1,children:t(i)})),others:t(a),toggles:t(n),searches:t(o),hasActions:!!(n.length||o.length)})}var CWe={components:[yWe,WK,YK,qK,ZK,VK,XK,JK],styles:{filters:PVe}};var Fv=W(se(),1),lo=W(Me(),1);var z3=/\b(drop|dropped|exit|exited|lost|churn|churned|bounce|bounced|abandon)/i,ohn=6;function vWe(e){let[t,r]=(0,Fv.useState)(null),[n,o]=(0,Fv.useState)(null),a=`fl${(0,Fv.useId)().replace(/:/g,"")}`,i=Oa(),s=(0,Fv.useMemo)(()=>{let N=(Array.isArray(e.links)?e.links:[]).filter(Boolean),Q=[],R=[],O=new Map,F=(oe,ke,Ae=new Set)=>oe===ke?!0:Ae.has(oe)?!1:(Ae.add(oe),[...O.get(oe)??[]].some(Ee=>F(Ee,ke,Ae))),K=[];for(let oe of N){let ke=`${oe.from||"?"} \u2192 ${oe.to||"?"}`;if(!oe.from||!oe.to||typeof oe.value!="number"||!(oe.value>0)){Q.push(ke);continue}if(F(oe.to,oe.from)){R.push(ke);continue}O.has(oe.from)||O.set(oe.from,new Set),O.get(oe.from).add(oe.to),K.push(oe)}let U=[],_=oe=>{let ke=U.indexOf(oe);return ke===-1&&(ke=U.push(oe)-1),ke},G=K.map(oe=>({source:_(oe.from),target:_(oe.to),value:oe.value,previous:typeof oe.previous=="number"?oe.previous:null})),j=U.map((oe,ke)=>G.filter(Ae=>Ae.target===ke).reduce((Ae,Ee)=>Ae+Ee.value,0)),P=U.map((oe,ke)=>G.filter(Ae=>Ae.source===ke).reduce((Ae,Ee)=>Ae+Ee.value,0)),T=G.length>0&&G.every(oe=>oe.previous!==null),q=oe=>G.filter(oe).reduce((ke,Ae)=>ke+(Ae.previous??0),0),V=U.map((oe,ke)=>q(Ae=>Ae.target===ke)),z=U.map((oe,ke)=>q(Ae=>Ae.source===ke)),re=U.map(()=>0);for(let oe=0;oe<U.length;oe++)for(let ke of G)re[ke.target]=Math.max(re[ke.target],re[ke.source]+1);let $=new Map;re.forEach(oe=>$.set(oe,($.get(oe)??0)+1));let le=Math.max(0,...re);return{nodes:U.map(oe=>({name:oe})),links:G,inbound:j,outbound:P,comparable:T,inboundPrev:V,outboundPrev:z,depth:re,last:le,busiest:Math.max(1,...$.values()),unusable:Q,loops:R}},[e.links]),l=(0,lo.jsxs)(lo.Fragment,{children:[s.unusable.length?(0,lo.jsxs)(LA,{children:[s.unusable.length===1?"1 link not drawn, zero or below or unnamed: ":`${s.unusable.length} links not drawn, zero or below or unnamed: `,s.unusable.join(", ")]}):null,s.loops.length?(0,lo.jsxs)(LA,{children:[s.loops.length===1?"1 link not drawn, it loops back to an earlier step: ":`${s.loops.length} links not drawn, they loop back to an earlier step: `,s.loops.join(", ")]}):null]});if(!s.links.length)return s.unusable.length||s.loops.length?(0,lo.jsx)("div",{className:"openui-dashboard-chart",children:l}):(0,lo.jsx)(yr,{});let c=e.format??"number",u=N=>s.inbound[N]===0,d=i.enabled&&s.comparable,A=N=>d?Math.max(s.inboundPrev[N],s.outboundPrev[N]):null,f=N=>Math.max(s.inbound[N],s.outbound[N]),g=s.nodes.reduce((N,Q,R)=>N+(u(R)?s.outbound[R]:0),0)||1,m=si(s.nodes.map((N,Q)=>f(Q)/g*100),"percent"),y=N=>`${je(f(N),c)} \xB7 ${m(f(N)/g*100)}`,I=s.nodes.map((N,Q)=>Q).filter(u),C=(N,Q)=>{if(z3.test(Q))return Hr;let R=I.indexOf(N);return R===-1?Eo(0):Eo(R+1)},k=(N,Q)=>{if(z3.test(Q))return 5;let R=I.indexOf(N);return R===-1?0:F1(R+1)},E=N=>s.links.filter(Q=>Q.source===N&&z3.test(s.nodes[Q.target].name)).reduce((Q,R)=>Q+R.value,0),w=N=>{let Q=s.links[N];return n!==null?Q.source===n||Q.target===n:t===null||t===N},B=N=>n!==null?n===N||s.links.some(Q=>Q.source===n&&Q.target===N||Q.target===n&&Q.source===N):t!==null?s.links[t].source===N||s.links[t].target===N:!0,S=n!==null||t!==null,D=Math.max(280,s.busiest*56);return(0,lo.jsxs)("div",{className:"openui-dashboard-chart",children:[(0,lo.jsx)(Ai,{caption:"Flow between stages",head:["From","To","Volume"],rows:s.links.map(N=>[s.nodes[N.source].name,s.nodes[N.target].name,je(N.value,c)])}),(0,lo.jsx)("div",{style:{flex:"1 1 auto",minHeight:D},onMouseLeave:()=>[o(null),r(null)],children:(0,lo.jsx)(kc,{width:"100%",height:"100%",children:(0,lo.jsx)(BK,{data:{nodes:s.nodes,links:s.links},nodePadding:24,nodeWidth:6,linkCurvature:.5,iterations:64,margin:{top:12,right:8,bottom:12,left:8},node:N=>{let{x:Q,y:R,width:O,height:F,index:K,payload:U}=N,_=C(K,U.name),G=y(K),j=R+F/2;return(0,lo.jsxs)("g",{opacity:S&&!B(K)?.35:1,style:{transition:"opacity 150ms"},onMouseEnter:()=>o(K),onMouseLeave:()=>o(null),children:[(0,lo.jsx)("rect",{x:Q,y:R,width:O,height:Math.max(F,2),rx:3,fill:_}),(0,lo.jsxs)("text",{x:s.outbound[K]===0?Q-8:Q+O+8,y:j,dy:4,fontSize:12,textAnchor:s.outbound[K]===0?"end":"start",stroke:"var(--openui-dashboard-surface)",strokeWidth:4,strokeLinejoin:"round",paintOrder:"stroke",children:[(0,lo.jsx)("tspan",{fill:"var(--openui-dashboard-ink)",fontWeight:500,children:U.name}),(0,lo.jsx)("tspan",{dx:ohn,fill:"var(--openui-dashboard-ink-muted)",fontSize:11,children:G})]})]})},link:N=>{let{sourceX:Q,targetX:R,sourceY:O,targetY:F,sourceControlX:K,targetControlX:U,linkWidth:_,index:G,payload:j}=N,P=z3.test(j.target.name),T=s.nodes.findIndex(oe=>oe.name===j.source.name),q=P?Hr:C(T,j.source.name),V=P?5:k(T,j.source.name),z=w(G),re=`M${Q},${O}C${K},${O} ${U},${F} ${R},${F}`,$=Math.max(_,1),le=Math.min(O,F)-$;return(0,lo.jsxs)("g",{onMouseEnter:()=>r(G),onMouseLeave:()=>r(null),children:[(0,lo.jsxs)("defs",{children:[(0,lo.jsx)(eA,{id:`${a}-t-${G}`,index:V,ink:q,opacity:"var(--openui-dashboard-tex-ink)"}),(0,lo.jsxs)("linearGradient",{id:`${a}-g-${G}`,gradientUnits:"userSpaceOnUse",x1:Q,x2:R,y1:0,y2:0,children:[(0,lo.jsx)("stop",{offset:"0",stopColor:"#fff",stopOpacity:"1"}),(0,lo.jsx)("stop",{offset:"0.3",stopColor:"#fff",stopOpacity:"0"})]}),(0,lo.jsx)("mask",{id:`${a}-m-${G}`,maskUnits:"userSpaceOnUse",x:Q,y:le,width:R-Q,height:Math.abs(F-O)+$*2,children:(0,lo.jsx)("rect",{x:Q,y:le,width:R-Q,height:Math.abs(F-O)+$*2,fill:`url(#${a}-g-${G})`})})]}),(0,lo.jsx)("path",{d:re,fill:"none",stroke:q,strokeWidth:$,strokeOpacity:S?z?.5:.1:.28,style:{transition:"stroke-opacity 150ms"}}),(0,lo.jsx)("path",{d:re,fill:"none",stroke:`url(#${a}-t-${G})`,strokeWidth:$,mask:`url(#${a}-m-${G})`,opacity:!S||z?1:.35,style:{transition:"opacity 150ms",pointerEvents:"none"}})]})},children:(0,lo.jsx)(ml,{isAnimationActive:!1,wrapperStyle:{zIndex:5},content:({active:N,payload:Q})=>{let R=(N?Q?.[0]?.payload:void 0)?.payload;if(!R)return null;let O=(T,q)=>q?T/q*100:null;if(R.source&&R.target){let T=s.nodes.findIndex($=>$.name===R.source.name),q=s.nodes.findIndex($=>$.name===R.target.name),V=R.value??0,z=s.links.find($=>$.source===T&&$.target===q),re=z3.test(R.target.name);return(0,lo.jsx)(dn,{title:`${R.source.name} \u2192 ${R.target.name}`,format:c,rows:[{name:R.source.name,color:C(T,R.source.name),value:f(T),previous:A(T)},{name:`To ${R.target.name}`,color:C(q,R.target.name),share:O(V,f(T)),value:V,previous:d?z?.previous??null:null,goodWhen:re?"down":void 0}],note:d?`Change vs ${i.label.toLowerCase()}`:void 0})}let F=s.nodes.findIndex(T=>T.name===R.name);if(F<0)return null;let K=R.name??"",U=E(F),_=f(F),G=s.outbound[F]-U,j=d?s.links.filter(T=>T.source===F&&z3.test(s.nodes[T.target].name)).reduce((T,q)=>T+(q.previous??0),0):null,P=d&&j!==null?s.outboundPrev[F]-j:null;return(0,lo.jsx)(dn,{title:K,format:c,rows:[{name:u(F)?"Entered":"In",color:C(F,K),value:_,previous:A(F)},...G>0?[{name:"Moved on",color:Eo(0),share:O(G,_),value:G,previous:P}]:[],...U>0?[{name:"Lost",color:Hr,share:O(U,_),value:U,previous:j,goodWhen:"down"}]:[]],note:`${je(_/g*100,"percent")} of everyone who entered`})}})})})}),l]})}var bWe=M.object({from:M.array(M.string()),to:M.array(M.string()),values:M.array(M.number()),format:xr.optional(),previous:M.array(M.number()).optional()});var xWe=W(se(),1),kWe=W(Me(),1);var EWe=ye({name:"Flow",props:bWe,description:`Sankey of a quantity between stages. from, to and values have one entry per link, as query rows give them: Flow(f.rows.source, f.rows.target, f.rows.users), or written in: Flow(["Paid search", "Signed up"], ["Signed up", "Activated"], [1210, 640]). Name loss nodes "Dropped", "Exited" or "Churned" (drawn grey). Links only move forward: one that loops back to an earlier node isn't drawn. Keep to ~4 columns and ~15 nodes. previous (last period's volume, one per link) adds each link's and step's change to the tooltips while compare is on.`,component:function({props:t}){let{from:r,to:n,values:o,previous:a,format:i}=t;return(0,kWe.jsx)(vWe,{links:(0,xWe.useMemo)(()=>{let s=tr(n),l=Rt(o),c=Rt(a);return tr(r).map((u,d)=>({from:u,to:s[d]??"",value:l[d]??0,previous:c[d]??void 0}))},[r,n,o,a]),format:i})}});var _v=W(se(),1),It=W(Me(),1),ahn=[{value:"step",label:"Step to step"},{value:"start",label:"From start"}];function Ov(e,t,r){let n=r==="start"?e[0]:e[t-1];return{rate:n?e[t]/n:null,change:e[t]-n}}function wWe(e){if(e.length<3)return null;let t=null,r=1/0;for(let n=1;n<e.length;n++){if(!e[n-1]||e[n]>e[n-1])continue;let o=e[n]/e[n-1];o<r&&([r,t]=[o,n])}return t}var BWe=()=>(0,It.jsxs)("span",{className:"openui-dashboard-funnel-flag",style:{height:RA.height,borderRadius:RA.radius,fontSize:RA.fontSize},children:[(0,It.jsx)("span",{"aria-hidden":!0}),"Biggest drop"]});function SWe({steps:e,values:t,previous:r,showPrevious:n,compareLabel:o,format:a,segments:i,i:s}){let l=n&&typeof r[s]=="number"?r[s]:null,c=(0,It.jsx)("span",{className:"openui-dashboard-tip-dot"});return(0,It.jsx)(dn,{title:e[s],format:a??"number",rows:[{name:"Count",color:"var(--openui-dashboard-series-1)",value:t[s],previous:l},...l!==null?[{name:o,color:"var(--openui-dashboard-ink-secondary)",value:l,dashed:!0}]:[],{name:`Share of ${e[0]}`,color:"transparent",value:t[s]/t[0]*100,format:"percent",mark:c},...s>0&&t[s-1]?[{name:"Converted from the step before",color:"transparent",value:t[s]/t[s-1]*100,format:"percent",mark:c}]:[],...i.map(u=>({name:u.name,color:u.color,value:u.values[s]??null}))]})}var ihn=168,shn=104,lhn=408,chn=56;function uhn({steps:e,values:t,previous:r,showPrevious:n,compareLabel:o,format:a,width:i,segments:s,basis:l}){let c=(0,_v.useId)().replace(/:/g,""),u=t[0],d=r[0]??0,A=e.length,[f,g]=(0,_v.useState)(null),[m,y]=(0,_v.useState)(0);tA(()=>{if(!f)return;let N=()=>y(Math.floor(f.getBoundingClientRect().height));N();let Q=new ResizeObserver(N);return Q.observe(f),()=>Q.disconnect()},[f]);let I=Math.max(ihn,m),C=i/A,k=C*.58,E=N=>Math.max(6,N/u*(I-18)),w=N=>[I-N,I],B=Za(),S=si(t.slice(1).map((N,Q)=>(Ov(t,Q+1,l).rate??0)*100),"percent"),D=l==="step"?wWe(t):null;return(0,It.jsxs)("div",{className:"openui-dashboard-funnel-shape",style:{"--openui-dashboard-funnel-cols":A},children:[(0,It.jsx)("div",{className:"openui-dashboard-funnel-heads",children:e.map((N,Q)=>(0,It.jsxs)("div",{children:[(0,It.jsx)("div",{className:"openui-dashboard-funnel-name",children:N}),(0,It.jsx)("div",{className:"openui-dashboard-funnel-count",children:je(t[Q],a??"number")})]},N))}),(0,It.jsx)("div",{className:"openui-dashboard-funnel-grow",ref:g,children:(0,It.jsxs)("div",{className:"openui-dashboard-funnel-plot openui-dashboard-rows",ref:B.ref,style:{height:I},children:[(0,It.jsxs)("svg",{width:i,height:I,viewBox:`0 0 ${i} ${I}`,"aria-hidden":!0,children:[(0,It.jsx)("defs",{children:(0,It.jsx)("pattern",{id:`${c}-dots`,width:"6",height:"6",patternUnits:"userSpaceOnUse",patternTransform:"rotate(45)",children:(0,It.jsx)("circle",{cx:"1.8",cy:"1.8",r:"0.8",fill:"black",style:{opacity:"var(--openui-dashboard-bar-ink)"}})})}),e.map((N,Q)=>{let[R,O]=w(E(t[Q])),F=Q*C,K=Q===A-1?i:F+k,U=1-Q*(.5/Math.max(A-1,1)),_=`M${F},${R} H${K} V${O} H${F} Z`,G=null;if(Q<A-1){let[P,T]=w(E(t[Q+1])),q=(Q+1)*C,V=(K+q)/2;G=`M${K},${R} C${V},${R} ${V},${P} ${q},${P} V${T} C${V},${T} ${V},${O} ${K},${O} Z`}let j=n&&typeof r[Q]=="number"&&d?w(Math.max(6,r[Q]/d*(I-18))):null;return(0,It.jsxs)("g",{children:[s.length?(()=>{let P=s.reduce((q,V)=>q+(V.values[Q]??0),0)||1,T=R;return s.map((q,V)=>{let z=(q.values[Q]??0)/P*(O-R),re=(0,It.jsxs)("g",{children:[(0,It.jsx)("rect",{x:F,y:T,width:K-F,height:Math.max(z-(V<s.length-1?1:0),0),fill:q.color}),(0,It.jsx)("rect",{x:F,y:T,width:K-F,height:Math.max(z-(V<s.length-1?1:0),0),fill:`url(#${c}-dots)`})]},q.name);return T+=z,re})})():(0,It.jsxs)(It.Fragment,{children:[(0,It.jsx)("path",{d:_,fill:"var(--openui-dashboard-series-1)",opacity:U}),(0,It.jsx)("path",{d:_,fill:`url(#${c}-dots)`})]}),G?(0,It.jsx)("path",{d:G,fill:s.length?"var(--openui-dashboard-ink)":"var(--openui-dashboard-series-1)",opacity:s.length?.06:U*.32}):null,Q>0?(()=>{let{rate:P}=Ov(t,Q,l);return(0,It.jsx)("text",{x:F+2,y:R-6,fontSize:12,fontWeight:600,style:{fontVariantNumeric:"tabular-nums"},fill:"var(--openui-dashboard-ink-secondary)",children:S((P??0)*100)})})():null,j?(0,It.jsxs)("g",{stroke:"var(--openui-dashboard-ink-secondary)",strokeWidth:"1.5",strokeDasharray:"3 3",opacity:"0.7",children:[(0,It.jsx)("line",{x1:F+2,x2:K-2,y1:j[0],y2:j[0]}),(0,It.jsx)("line",{x1:F+2,x2:K-2,y1:j[1],y2:j[1]})]}):null]},N)}),e.slice(1).map((N,Q)=>(0,It.jsx)("line",{x1:(Q+1)*C,x2:(Q+1)*C,y1:0,y2:I,stroke:"var(--openui-dashboard-surface)",strokeWidth:"2"},Q))]}),e.map((N,Q)=>(0,It.jsx)("span",{className:"openui-dashboard-funnel-hit",style:{left:Q*C,width:C},...B.rowProps(N,()=>SWe({steps:e,values:t,previous:r,showPrevious:n,compareLabel:o,format:a,segments:s,i:Q}))},`hit-${N}`)),D!==null?(()=>{let N=w(E(t[D]))[0],Q=S((Ov(t,D,l).rate??0)*100).length*7.8;return(0,It.jsx)("span",{className:"openui-dashboard-funnel-flag-at",style:{left:D*C+2+Q+6,top:N-6-13},children:(0,It.jsx)(BWe,{})})})():null,B.tip]})}),(0,It.jsx)("div",{className:"openui-dashboard-funnel-rates",children:e.map((N,Q)=>{if(Q===0)return(0,It.jsx)("div",{},N);let{rate:R,change:O}=Ov(t,Q,l);return(0,It.jsx)("div",{className:"openui-dashboard-funnel-loss",children:R!==null?(0,It.jsx)(It.Fragment,{children:O<=0?(0,It.jsxs)("span",{className:"openui-dashboard-funnel-lost",children:["\u2212",je(-O,a??"number")]}):(0,It.jsxs)("span",{className:"openui-dashboard-funnel-more",children:["+",je(O,a??"number")]})}):null},N)})})]})}function QWe(e){let t=Oa(),[r,n]=Ll(),o=Za(),[a,i]=(0,_v.useState)(null),s=a??e.basis??"step",l=`fs${(0,_v.useId)().replace(/:/g,"")}`,c=tr(e.labels),u=Rt(e.values).map(B=>B??0),d=Rt(e.previous),A=u[0]??0;if(!c.length||!A)return(0,It.jsx)(yr,{});let f=d[0]??0,g=e.shape==="funnel"&&n>=c.length*shn,m=B=>`calc((100% - ${chn}px) * ${B})`,y=e.segments.slice(0,8).map((B,S)=>({name:B.name,values:Rt(B.values).map(D=>D??0),color:Eo(S),texture:F1(S)})),I=t.enabled&&f>0&&!y.length,C=[...y.map(B=>({name:B.name,color:B.color})),...I?[{name:t.label,color:"var(--openui-dashboard-ink-secondary)",dashed:!0}]:[]],k=(0,It.jsxs)(It.Fragment,{children:[c.length>2?(0,It.jsx)(W2,{label:"Rates",prefix:"Rates",options:ahn,value:s,onChange:i}):null,C.length?(0,It.jsx)("div",{className:"openui-dashboard-chart-top",children:(0,It.jsx)(di,{entries:C})}):null]}),E=si(u.slice(1).map((B,S)=>(Ov(u,S+1,s).rate??0)*100),"percent"),w=s==="step"?wWe(u):null;return e.shape==="funnel"&&(g||!n)?(0,It.jsxs)("div",{className:"openui-dashboard-funnel",ref:r,children:[k,n?(0,It.jsx)(uhn,{steps:c,values:u,previous:d,showPrevious:I,compareLabel:t.label,format:e.format,width:n,segments:y,basis:s}):null]}):(0,It.jsxs)("div",{className:"openui-dashboard-funnel openui-dashboard-rows",ref:B=>{r(B),o.ref.current=B},children:[k,(0,It.jsx)(xg,{maxHeight:lhn,label:"Scroll the steps",watch:c.length,children:(0,It.jsx)("div",{className:"openui-dashboard-funnel-steps",children:c.map((B,S)=>{let D=u[S]??0,N=D/A,Q=I&&typeof d[S]=="number"?d[S]/f:null,R=y.length?1:1-S*(.5/Math.max(c.length-1,1));return(0,It.jsxs)("div",{children:[(S>0&&u[S-1]?D/u[S-1]:null)!==null?(0,It.jsxs)("div",{className:"openui-dashboard-funnel-link",children:[(0,It.jsx)("span",{}),(0,It.jsxs)("div",{className:"openui-dashboard-funnel-gap",children:[(0,It.jsxs)("svg",{viewBox:"0 0 100 32",preserveAspectRatio:"none","aria-hidden":!0,children:[(0,It.jsx)("defs",{children:(0,It.jsxs)("linearGradient",{id:`${l}-${S}`,x1:"0",x2:"1",y1:"0",y2:"0",children:[(0,It.jsx)("stop",{offset:"0",stopColor:"var(--openui-dashboard-ink)",stopOpacity:"0.05"}),(0,It.jsx)("stop",{offset:"1",stopColor:y.length?y[y.length-1].color:"var(--openui-dashboard-series-1)",stopOpacity:y.length?.16:(1-(S-1)*(.5/Math.max(c.length-1,1)))*.18})]})}),(0,It.jsx)("path",{d:(()=>{let O=Math.max((u[S-1]??0)/A*100,.6),F=Math.max(N*100,.6);return`M0,0 H${O} C${O},16 ${F},16 ${F},32 H0 Z`})(),fill:`url(#${l}-${S})`})]}),(()=>{let{change:O}=Ov(u,S,s);return(0,It.jsxs)("span",{className:"openui-dashboard-funnel-rate",children:[O<=0?(0,It.jsxs)("span",{className:"openui-dashboard-funnel-lost",children:["\u2212",je(-O,e.format??"number")]}):(0,It.jsxs)("span",{className:"openui-dashboard-funnel-more",children:["+",je(O,e.format??"number")]}),S===w?(0,It.jsx)(BWe,{}):null]})})()]})]}):null,(0,It.jsxs)("div",{className:"openui-dashboard-funnel-step openui-dashboard-hrow",...o.rowProps(B,()=>SWe({steps:c,values:u,previous:d,showPrevious:I,compareLabel:t.label,format:e.format,segments:y,i:S})),children:[(0,It.jsxs)("div",{className:"openui-dashboard-funnel-label",children:[(0,It.jsx)("span",{className:"openui-dashboard-funnel-name",children:B}),(0,It.jsx)("span",{className:"openui-dashboard-funnel-count",children:je(D,e.format??"number")})]}),(0,It.jsxs)("div",{className:"openui-dashboard-funnel-bar",children:[y.length?(0,It.jsx)("div",{className:"openui-dashboard-funnel-split",style:{width:m(Math.max(N,.006))},children:y.map(O=>(0,It.jsx)("span",{className:`openui-dashboard-tex-${O.texture}`,style:{flexGrow:O.values[S]??0,backgroundColor:O.color}},O.name))}):(0,It.jsx)("div",{className:"openui-dashboard-funnel-fill openui-dashboard-tex-0",style:{width:m(Math.max(N,.006)),opacity:R}}),S>0?(0,It.jsx)("span",{className:"openui-dashboard-funnel-in",style:{left:m(N)},children:E((Ov(u,S,s).rate??0)*100)}):null,Q!==null?(0,It.jsx)("span",{className:"openui-dashboard-funnel-prev",style:{left:m(Q)}}):null]})]})]},B)})})}),o.tip]})}var DWe=M.object({labels:M.array(M.string()),values:M.array(M.number()),format:xr.optional(),previous:M.array(M.number()).optional(),shape:M.enum(["bars","funnel"]).optional(),segments:M.array(bg.ref).optional(),basis:M.enum(["step","start"]).optional()});var MWe=W(Me(),1);var NWe=ye({name:"Funnel",props:DWe,description:`Ordered conversion steps, scaled to the first step, with step-to-step conversion and drop-off; the weakest step is flagged. A switch reads the rates step to step or from the start; basis "start" opens on the second. segments splits each step by plan, channel or cohort: Series("Enterprise", [...]) per segment, one value per step, summing to values (up to 8); like stacked Bars, a split funnel doesn't draw previous. shape "bars" (default) lists the steps as rows; "funnel" draws a left-to-right funnel whose height follows each step (it falls back to bars when the card is too narrow, under about 100px per step).`,component:({props:e})=>(0,MWe.jsx)(QWe,{...e,segments:ds(e.segments)})});var LWe={components:[NWe,EWe],styles:{}};var RWe=[String.raw`
+  .openui-dashboard-geo {
+    display: flex;
+    flex-direction: column;
+  }
+  .openui-dashboard-geo-map > .openui-dashboard-geo-legend {
+    padding: var(--openui-dashboard-space-sm) 0;
+    align-items: center;
+  }
+  .openui-dashboard-geo-body {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--openui-dashboard-space-lg);
+    align-items: stretch;
+  }
+  .openui-dashboard-geo-map {
+    position: relative;
+    flex: 2 1 340px;
+    min-width: 0;
+    /* The column stretches to the list beside it: the map centres in the spare height and its key
+       (colour or size) sits at the bottom, so the list runs the card's full height. */
+    display: flex;
+    flex-direction: column;
+  }
+  .openui-dashboard-geo-stage {
+    position: relative;
+    flex: 1 1 auto;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+  }
+  .openui-dashboard-card-body > .openui-dashboard-geo {
+    flex: 1 1 auto;
+  }
+  .openui-dashboard-geo > .openui-dashboard-geo-body {
+    flex: 1 1 auto;
+  }
+  /* His .card:has(.card-controls :is(button, input, select)) .geo-side { margin-top: 0 }: the
+     list rises onto the subtitle's line unless the card head holds a control there. goober
+     breaks a selector with anything after a ")", so the card sets a variable the list reads. */
+  .openui-dashboard-card:has(.openui-dashboard-card-controls button),
+  .openui-dashboard-card:has(.openui-dashboard-card-controls input),
+  .openui-dashboard-card:has(.openui-dashboard-card-controls select) {
+    --openui-dashboard-geo-rise: 0px;
+  }
+  .openui-dashboard-card .openui-dashboard-geo-side {
+    margin-top: var(--openui-dashboard-geo-rise, -32px);
+  }
+  /* Narrow: the list sits under the map, never risen (his @container rule, restated at this
+     selector's weight). */
+  @container openui-dashboard (max-width: 720px) {
+    .openui-dashboard-card .openui-dashboard-geo-side {
+      margin-top: 0;
+    }
+  }
+`];var TWe=RWe.join("");var Pv=W(Me(),1);function H3({low:e,high:t,ramp:r,className:n="openui-dashboard-ramp-key"}){return(0,Pv.jsxs)("div",{className:`openui-dashboard-legend ${n}`,children:[(0,Pv.jsx)("span",{children:e}),(0,Pv.jsx)("span",{style:{display:"inline-flex",gap:2},children:[0,2,4,6,8].map(o=>(0,Pv.jsx)("span",{style:{width:18,height:8,borderRadius:2,background:`var(--openui-dashboard-${r}-${o+1})`}},o))}),(0,Pv.jsx)("span",{children:t})]})}function epe(e){return e}function $K(e){if(e==null)return epe;var t,r,n=e.scale[0],o=e.scale[1],a=e.translate[0],i=e.translate[1];return function(s,l){l||(t=r=0);var c=2,u=s.length,d=new Array(u);for(d[0]=(t+=s[0])*n+a,d[1]=(r+=s[1])*o+i;c<u;)d[c]=s[c],++c;return d}}function FWe(e,t){for(var r,n=e.length,o=n-t;o<--n;)r=e[o],e[o++]=e[n],e[n]=r}function ej(e,t){return typeof t=="string"&&(t=e.objects[t]),t.type==="GeometryCollection"?{type:"FeatureCollection",features:t.geometries.map(function(r){return OWe(e,r)})}:OWe(e,t)}function OWe(e,t){var r=t.id,n=t.bbox,o=t.properties==null?{}:t.properties,a=tpe(e,t);return r==null&&n==null?{type:"Feature",properties:o,geometry:a}:n==null?{type:"Feature",id:r,properties:o,geometry:a}:{type:"Feature",id:r,bbox:n,properties:o,geometry:a}}function tpe(e,t){var r=$K(e.transform),n=e.arcs;function o(u,d){d.length&&d.pop();for(var A=n[u<0?~u:u],f=0,g=A.length;f<g;++f)d.push(r(A[f],f));u<0&&FWe(d,g)}function a(u){return r(u)}function i(u){for(var d=[],A=0,f=u.length;A<f;++A)o(u[A],d);return d.length<2&&d.push(d[0]),d}function s(u){for(var d=i(u);d.length<4;)d.push(d[0]);return d}function l(u){return u.map(s)}function c(u){var d=u.type,A;switch(d){case"GeometryCollection":return{type:d,geometries:u.geometries.map(c)};case"Point":A=a(u.coordinates);break;case"MultiPoint":A=u.coordinates.map(a);break;case"LineString":A=i(u.arcs);break;case"MultiLineString":A=u.arcs.map(i);break;case"Polygon":A=l(u.arcs);break;case"MultiPolygon":A=u.arcs.map(l);break;default:return null}return{type:d,coordinates:A}}return c(t)}var rpe={};function UWe(e){return rpe[e]??=e==="us"?Promise.resolve().then(()=>W(_We(),1)).then(t=>{let r=t.default??t;return ej(r,r.objects.states).features}):Promise.resolve().then(()=>W(PWe(),1)).then(t=>{let r=t.default??t;return ej(r,r.objects.countries).features.filter(n=>n.properties.name!=="Antarctica")}),rpe[e]}function GWe(e){delete rpe[e]}var XQ=W(se(),1),zWe=W(Me(),1),PA=e=>e.toLowerCase().replace(/[^a-z]/g,""),mhn={us:"United States of America",usa:"United States of America",unitedstates:"United States of America",uk:"United Kingdom",gb:"United Kingdom",gbr:"United Kingdom",greatbritain:"United Kingdom",england:"United Kingdom",de:"Germany",deu:"Germany",fr:"France",fra:"France",ca:"Canada",can:"Canada",au:"Australia",aus:"Australia",in:"India",ind:"India",br:"Brazil",bra:"Brazil",jp:"Japan",jpn:"Japan",cn:"China",chn:"China",es:"Spain",esp:"Spain",it:"Italy",ita:"Italy",nl:"Netherlands",nld:"Netherlands",holland:"Netherlands",se:"Sweden",swe:"Sweden",no:"Norway",nor:"Norway",dk:"Denmark",dnk:"Denmark",fi:"Finland",fin:"Finland",ie:"Ireland",irl:"Ireland",pl:"Poland",pol:"Poland",pt:"Portugal",prt:"Portugal",ch:"Switzerland",che:"Switzerland",at:"Austria",aut:"Austria",be:"Belgium",bel:"Belgium",mx:"Mexico",mex:"Mexico",ar:"Argentina",arg:"Argentina",co:"Colombia",col:"Colombia",cl:"Chile",chl:"Chile",za:"South Africa",zaf:"South Africa",ng:"Nigeria",nga:"Nigeria",eg:"Egypt",egy:"Egypt",ke:"Kenya",ken:"Kenya",sg:"Singapore",sgp:"Singapore",id:"Indonesia",idn:"Indonesia",ph:"Philippines",phl:"Philippines",vn:"Vietnam",vnm:"Vietnam",th:"Thailand",tha:"Thailand",my:"Malaysia",mys:"Malaysia",kr:"South Korea",kor:"South Korea",korea:"South Korea",southkorea:"South Korea",tw:"Taiwan",twn:"Taiwan",il:"Israel",isr:"Israel",tr:"Turkey",tur:"Turkey",turkiye:"Turkey",ae:"United Arab Emirates",are:"United Arab Emirates",uae:"United Arab Emirates",sa:"Saudi Arabia",sau:"Saudi Arabia",ru:"Russia",rus:"Russia",russianfederation:"Russia",ua:"Ukraine",ukr:"Ukraine",nz:"New Zealand",nzl:"New Zealand",cz:"Czechia",cze:"Czechia",czechrepublic:"Czechia",ro:"Romania",rou:"Romania",hu:"Hungary",hun:"Hungary",gr:"Greece",grc:"Greece",pk:"Pakistan",pak:"Pakistan",bd:"Bangladesh",bgd:"Bangladesh",pe:"Peru",per:"Peru"},hhn={al:"Alabama",ak:"Alaska",az:"Arizona",ar:"Arkansas",ca:"California",co:"Colorado",ct:"Connecticut",de:"Delaware",dc:"District of Columbia",fl:"Florida",ga:"Georgia",hi:"Hawaii",id:"Idaho",il:"Illinois",in:"Indiana",ia:"Iowa",ks:"Kansas",ky:"Kentucky",la:"Louisiana",me:"Maine",md:"Maryland",ma:"Massachusetts",mi:"Michigan",mn:"Minnesota",ms:"Mississippi",mo:"Missouri",mt:"Montana",ne:"Nebraska",nv:"Nevada",nh:"New Hampshire",nj:"New Jersey",nm:"New Mexico",ny:"New York",nc:"North Carolina",nd:"North Dakota",oh:"Ohio",ok:"Oklahoma",or:"Oregon",pa:"Pennsylvania",ri:"Rhode Island",sc:"South Carolina",sd:"South Dakota",tn:"Tennessee",tx:"Texas",ut:"Utah",vt:"Vermont",va:"Virginia",wa:"Washington",wv:"West Virginia",wi:"Wisconsin",wy:"Wyoming"};function tj(e,t){let r=PA(e);return t==="us"?hhn[r]??e:mhn[r]??e}function npe(e,t){let r=tj(e,t);return r===e?e:r==="United States of America"?"United States":r}function rj(e){let[t,r]=(0,XQ.useState)(null),[n,o]=(0,XQ.useState)(!1);return(0,XQ.useEffect)(()=>{let a=!0;return o(!1),UWe(e).then(i=>a&&r(i),()=>{GWe(e),a&&o(!0)}),()=>{a=!1}},[e]),{shapes:t,failed:n}}function nj(){return(0,zWe.jsx)(yr,{state:"error",title:"The map didn\u2019t load",hint:"The values are in the list.",height:280})}var Lh=W(se(),1),zo=W(Me(),1);var qn=1e-6,lXe=1e-12,Jn=Math.PI,Xl=Jn/2,HWe=Jn/4,zA=Jn*2,rf=180/Jn,Fc=Jn/180,ca=Math.abs,c7=Math.atan,Uv=Math.atan2,to=Math.cos;var cXe=Math.exp;var uXe=Math.log;var wn=Math.sin,lj=Math.sign||function(e){return e>0?1:e<0?-1:0},HA=Math.sqrt,dXe=Math.tan;function AXe(e){return e>1?0:e<-1?Jn:Math.acos(e)}function qA(e){return e>1?Xl:e<-1?-Xl:Math.asin(e)}function GA(){}function uj(e,t){e&&KWe.hasOwnProperty(e.type)&&KWe[e.type](e,t)}var qWe={Feature:function(e,t){uj(e.geometry,t)},FeatureCollection:function(e,t){for(var r=e.features,n=-1,o=r.length;++n<o;)uj(r[n].geometry,t)}},KWe={Sphere:function(e,t){t.sphere()},Point:function(e,t){e=e.coordinates,t.point(e[0],e[1],e[2])},MultiPoint:function(e,t){for(var r=e.coordinates,n=-1,o=r.length;++n<o;)e=r[n],t.point(e[0],e[1],e[2])},LineString:function(e,t){lpe(e.coordinates

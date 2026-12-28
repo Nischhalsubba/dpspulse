@@ -1,0 +1,1418 @@
+ption,children:t(e.rows)})}var vd=W(Me(),1);function Y$e({styleClasses:e,children:t,refreshing:r,hasErrors:n,empty:o}){let a=Object.values(e).join(" ");return(0,vd.jsx)(XAe.Provider,{value:e,children:(0,vd.jsx)(C7e,{children:(0,vd.jsx)(UYe,{children:(0,vd.jsx)(QYe,{children:(0,vd.jsx)("div",{className:`${a} openui-dashboard-root openui-dashboard-container`,children:(0,vd.jsxs)("div",{className:"openui-dashboard-dashboard","aria-busy":r||void 0,children:[n?(0,vd.jsxs)("p",{className:"openui-dashboard-dashboard-notice",role:"alert",children:[(0,vd.jsx)("span",{className:"openui-dashboard-state-title",children:"Some live data didn\u2019t load"}),(0,vd.jsx)("span",{className:"openui-dashboard-state-hint",children:"Cards that use it may be out of date."})]}):null,(0,vd.jsx)(S3.Provider,{value:r,children:o?(0,vd.jsx)(OYe,{}):t})]})})})})})})}var Kv=[String.raw`
+  .openui-dashboard-chart-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    min-height: 26px;
+    margin-bottom: 10px;
+  }`,String.raw`
+  .openui-dashboard-size-key {
+    display: inline-flex;
+    align-items: center;
+    gap: 12px;
+    font-size: 12px;
+    color: var(--openui-dashboard-ink-secondary);
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+  }
+  .openui-dashboard-chart-top > .openui-dashboard-legend + .openui-dashboard-size-key {
+    margin-left: auto;
+  }
+  /* The size key (Scatter, PointMap): the measure's name and three graduated dots, which match
+     the plot's: fill fading with size, a subtle outline, and a tiny solid centre. */
+
+  .openui-dashboard-size-name {
+    color: var(--openui-dashboard-ink-muted);
+  }
+
+  .openui-dashboard-size-step {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .openui-dashboard-size-dot {
+    flex: none;
+    border-radius: 50%;
+    border: 1px solid color-mix(in srgb, var(--openui-dashboard-dot) 50%, transparent);
+    background: radial-gradient(
+      circle,
+      var(--openui-dashboard-dot) 0 1.8px,
+      color-mix(
+          in srgb,
+          var(--openui-dashboard-dot) var(--openui-dashboard-dot-fill, 20%),
+          transparent
+        )
+        2px
+    );
+  }`,String.raw`
+  .openui-dashboard-tex-0 {
+    background-image:
+      radial-gradient(
+        circle at 2.12px 2.12px,
+        rgb(0 0 0 / var(--openui-dashboard-bar-ink)) 0.8px,
+        transparent 0.9px
+      ),
+      radial-gradient(
+        circle at 6.36px 6.36px,
+        rgb(0 0 0 / var(--openui-dashboard-bar-ink)) 0.8px,
+        transparent 0.9px
+      );
+    background-size: 8.49px 8.49px;
+  }
+  .openui-dashboard-tex-1 {
+    background-image: repeating-linear-gradient(
+      135deg,
+      rgb(0 0 0 / var(--openui-dashboard-bar-ink)) 0 0.45px,
+      transparent 0.45px 4.5px
+    );
+  }
+  .openui-dashboard-tex-2 {
+    background-image: repeating-linear-gradient(
+      45deg,
+      rgb(0 0 0 / var(--openui-dashboard-bar-ink)) 0 0.45px,
+      transparent 0.45px 4.5px
+    );
+  }
+  .openui-dashboard-tex-3 {
+    background-image: repeating-linear-gradient(
+      0deg,
+      rgb(0 0 0 / var(--openui-dashboard-bar-ink)) 0 0.45px,
+      transparent 0.45px 4.5px
+    );
+  }
+  .openui-dashboard-tex-4 {
+    background-image:
+      repeating-linear-gradient(
+        135deg,
+        rgb(0 0 0 / var(--openui-dashboard-bar-ink)) 0 0.45px,
+        transparent 0.45px 5px
+      ),
+      repeating-linear-gradient(
+        45deg,
+        rgb(0 0 0 / var(--openui-dashboard-bar-ink)) 0 0.45px,
+        transparent 0.45px 5px
+      );
+  }
+  .openui-dashboard-tex-5 {
+    background-image: repeating-linear-gradient(
+      90deg,
+      rgb(0 0 0 / var(--openui-dashboard-bar-ink)) 0 0.45px,
+      transparent 0.45px 4.5px
+    );
+  }`,String.raw`
+  .openui-dashboard-row-baseline {
+    position: absolute;
+    top: -3px;
+    bottom: -3px;
+    width: 2px;
+    transform: translateX(-1px);
+    background-image: radial-gradient(
+      circle at center,
+      var(--openui-dashboard-ink-muted) 0.75px,
+      transparent 0.9px
+    );
+    background-size: 2px 4px;
+    background-repeat: repeat-y;
+  }
+  .openui-dashboard-row-chip {
+    position: absolute;
+    bottom: 0;
+    transform: translateX(-50%);
+    padding: 0 7px;
+    background: var(--openui-dashboard-ink);
+    color: var(--openui-dashboard-surface);
+    font-weight: 500;
+    white-space: nowrap;
+  }`,String.raw`
+  .openui-dashboard-tip-dot {
+    flex: none;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+  }`,String.raw`
+  .openui-dashboard-filter-caret {
+    width: 6px;
+    height: 6px;
+    margin-left: 4px;
+    border-right: 1.5px solid var(--openui-dashboard-ink-muted);
+    border-bottom: 1.5px solid var(--openui-dashboard-ink-muted);
+    transform: translateY(-2px) rotate(45deg);
+  }
+  .openui-dashboard-checkbox {
+    display: inline-grid;
+    place-items: center;
+    flex: none;
+    width: 14px;
+    height: 14px;
+    border: 1px solid var(--openui-dashboard-border-strong);
+    border-radius: 4px;
+    color: transparent;
+    transition:
+      background 150ms,
+      border-color 150ms,
+      color 150ms;
+  }
+  .openui-dashboard-chart {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    width: 100%;
+    min-width: 0;
+  }
+  .openui-dashboard-chart-plot {
+    flex: 1 1 auto;
+    height: 0;
+  }
+  .openui-dashboard-chart .recharts-cartesian-axis-tick-value {
+    fill: var(--openui-dashboard-ink-muted);
+    font-size: 12px;
+  }
+  .openui-dashboard-chart .recharts-surface:focus,
+  .openui-dashboard-chart .recharts-wrapper:focus,
+  .openui-dashboard-chart *:focus {
+    outline: none;
+  }
+
+  /* A card with a stat above its chart puts the legend on the stat's delta
+   line, right-aligned: the chart wrapper dissolves so the legend can share
+   the stat's row while the plot spans the row below. Narrow cards stack. */
+  .openui-dashboard-card-body:has(> .openui-dashboard-stat + .openui-dashboard-chart),
+  .openui-dashboard-state-content:has(> .openui-dashboard-stat + .openui-dashboard-chart) {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    column-gap: var(--openui-dashboard-space-lg);
+  }
+  .openui-dashboard-card-body > .openui-dashboard-stat:has(+ .openui-dashboard-chart),
+  .openui-dashboard-state-content > .openui-dashboard-stat:has(+ .openui-dashboard-chart) {
+    grid-column: 1;
+    grid-row: 1;
+  }
+  .openui-dashboard-card-body > .openui-dashboard-stat + .openui-dashboard-chart,
+  .openui-dashboard-state-content > .openui-dashboard-stat + .openui-dashboard-chart {
+    display: contents;
+  }
+  .openui-dashboard-card-body
+    > .openui-dashboard-stat
+    + .openui-dashboard-chart
+    > .openui-dashboard-legend,
+  .openui-dashboard-state-content
+    > .openui-dashboard-stat
+    + .openui-dashboard-chart
+    > .openui-dashboard-legend {
+    grid-column: 2;
+    grid-row: 1;
+    align-self: end;
+    justify-content: flex-end;
+    /* The subtitle's line box, so keys centre exactly on the delta line. */
+    line-height: 1.4;
+  }
+  .openui-dashboard-card-body
+    > .openui-dashboard-stat
+    + .openui-dashboard-chart
+    > .openui-dashboard-chart-plot,
+  .openui-dashboard-state-content
+    > .openui-dashboard-stat
+    + .openui-dashboard-chart
+    > .openui-dashboard-chart-plot {
+    grid-column: 1 / -1;
+    grid-row: 2;
+  }
+  @container (max-width: 480px) {
+    .openui-dashboard-card-body:has(> .openui-dashboard-stat + .openui-dashboard-chart),
+    .openui-dashboard-state-content:has(> .openui-dashboard-stat + .openui-dashboard-chart) {
+      display: flex;
+    }
+    .openui-dashboard-card-body > .openui-dashboard-stat + .openui-dashboard-chart,
+    .openui-dashboard-state-content > .openui-dashboard-stat + .openui-dashboard-chart {
+      display: flex;
+    }
+    .openui-dashboard-card-body
+      > .openui-dashboard-stat
+      + .openui-dashboard-chart
+      > .openui-dashboard-legend,
+    .openui-dashboard-state-content
+      > .openui-dashboard-stat
+      + .openui-dashboard-chart
+      > .openui-dashboard-legend {
+      justify-content: flex-start;
+    }
+  }`];var V$e=[String.raw`
+  .openui-dashboard-delta {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    font-size: 12px;
+    font-weight: 600;
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+  }
+  .openui-dashboard-delta-good {
+    color: var(--openui-dashboard-good);
+  }
+  .openui-dashboard-delta-bad {
+    color: var(--openui-dashboard-bad);
+  }
+  .openui-dashboard-delta-neutral {
+    color: var(--openui-dashboard-ink-secondary);
+  }`];var Rpe=[String.raw`
+  .openui-dashboard-legend-shape {
+    flex: none;
+    display: block;
+  }`,String.raw`
+  .openui-dashboard-legend {
+    position: relative;
+    display: flex;
+    flex-wrap: nowrap;
+    align-items: center;
+    gap: 16px;
+    min-width: 0;
+    padding: var(--openui-dashboard-space-xs) 0;
+    font-size: 12px;
+    color: var(--openui-dashboard-ink-secondary);
+    white-space: nowrap;
+  }
+  .openui-dashboard-legend-overflow {
+    position: absolute;
+    visibility: hidden;
+    pointer-events: none;
+  }
+  .openui-dashboard-legend-more-anchor {
+    position: relative;
+    display: inline-flex;
+    flex: none;
+  }
+  .openui-dashboard-legend-more {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 2px 6px;
+    margin: -2px -6px;
+    border: 0;
+    border-radius: var(--openui-dashboard-radius-sm);
+    background: transparent;
+    font: inherit;
+    color: var(--openui-dashboard-ink-secondary);
+    cursor: pointer;
+    transition:
+      background 150ms,
+      color 150ms;
+  }
+  .openui-dashboard-legend-more:hover,
+  .openui-dashboard-legend-more[aria-expanded="true"] {
+    color: var(--openui-dashboard-ink);
+    background: var(--openui-dashboard-surface-subtle);
+  }
+  .openui-dashboard-legend-more:focus-visible {
+    outline: 2px solid var(--openui-dashboard-accent);
+    outline-offset: 1px;
+  }
+  .openui-dashboard-legend-more .openui-dashboard-filter-caret {
+    margin-left: 0;
+    width: 5px;
+    height: 5px;
+  }
+  .openui-dashboard-legend-menu {
+    position: absolute;
+    top: calc(100% + 8px);
+    right: -6px;
+    z-index: 30;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    min-width: 160px;
+    padding: 10px 12px;
+    border: 1px solid var(--openui-dashboard-border);
+    border-radius: var(--openui-dashboard-radius-md);
+    background: var(--openui-dashboard-surface);
+    box-shadow: var(--openui-dashboard-shadow-pop);
+  }
+  .openui-dashboard-legend-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .openui-dashboard-legend-swatch {
+    width: 10px;
+    height: 10px;
+    border-radius: 3px;
+  }
+  .openui-dashboard-legend-line {
+    width: 14px;
+    height: 0;
+    border-top: 2px dashed var(--openui-dashboard-muted-mark);
+  }
+  .openui-dashboard-legend-dotted {
+    border-top-style: dotted;
+  }
+  .openui-dashboard-legend-solid {
+    border-top-style: solid;
+  }`];var W$e=[String.raw`
+  .openui-dashboard-parts-legend {
+    columns: 240px;
+    column-gap: 64px;
+    column-rule: 1px dotted var(--openui-dashboard-border-strong);
+    font-size: 13px;
+  }
+  .openui-dashboard-parts-legend > div {
+    break-inside: avoid;
+    padding-block: 5px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    min-width: 0;
+  }
+  .openui-dashboard-parts-label {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    color: var(--openui-dashboard-ink-secondary);
+  }
+  .openui-dashboard-parts-name {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .openui-dashboard-parts-nums {
+    display: inline-flex;
+    gap: 8px;
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+  }
+  .openui-dashboard-parts-share {
+    color: var(--openui-dashboard-ink-muted);
+  }
+  .openui-dashboard-parts-value {
+    font-weight: 600;
+    min-width: 48px;
+    text-align: right;
+  }`];var X$e=[String.raw`
+  /* A ramp's colour key above its grid (Heatmap, Cohorts), 10px over the first row like every legend.
+     After the legend rules: the key is a legend too, and this must win. */
+  .openui-dashboard-ramp-key {
+    align-items: center;
+    margin-bottom: 10px;
+  }
+`];var Hj=[String.raw`
+  .openui-dashboard-rank-panel {
+    flex: 1 1 auto;
+    display: flex;
+    flex-direction: column;
+  }
+  .openui-dashboard-geo-side {
+    display: flex;
+    flex-direction: column;
+  }`,String.raw`
+  .openui-dashboard-geo-side {
+    position: relative;
+    flex: 1 1 220px;
+    min-width: 0;
+
+    margin-top: -32px;
+    border-left: 1px solid var(--openui-dashboard-border);
+    padding-left: var(--openui-dashboard-space-lg);
+  }
+  .openui-dashboard-geo-side-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding-bottom: 10px;
+  }`,String.raw`
+  @container openui-dashboard (max-width: 720px) {
+    .openui-dashboard-geo-side {
+      border-left: 0;
+      padding-left: 0;
+      margin-top: 0;
+    }
+  }
+  .openui-dashboard-rank-head {
+    display: flex;
+    justify-content: flex-end;
+    padding-bottom: 10px;
+  }
+  .openui-dashboard-rank {
+    display: flex;
+    flex-direction: column;
+    gap: 22px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .openui-dashboard-rank-row {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .openui-dashboard-rank-top {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 12px;
+    font-size: 13px;
+  }
+  .openui-dashboard-rank-name {
+    min-width: 0;
+    font-weight: 500;
+    line-height: 1.35;
+    overflow-wrap: anywhere;
+  }
+  .openui-dashboard-rank-value {
+    flex-shrink: 0;
+    white-space: nowrap;
+    display: inline-flex;
+    align-items: baseline;
+    gap: 8px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+  }
+  .openui-dashboard-rank-track {
+    height: 4px;
+    border-radius: 999px;
+
+    background: color-mix(in srgb, var(--openui-dashboard-ink) 9%, transparent);
+    overflow: hidden;
+  }
+  .openui-dashboard-rank-fill {
+    height: 100%;
+    border-radius: 999px;
+    background-color: var(--openui-dashboard-series-1);
+  }
+  .openui-dashboard-rank-track {
+    transition: transform 150ms;
+  }
+  .openui-dashboard-rank-row:hover .openui-dashboard-rank-track,
+  .openui-dashboard-rank-row[data-linked] .openui-dashboard-rank-track {
+    transform: scaleY(1.5);
+  }`];var Z$e=[String.raw`
+  .openui-dashboard-rows {
+    position: relative;
+  }
+  .openui-dashboard-hrow {
+    margin-inline: -8px;
+    padding-inline: 8px;
+    border-radius: var(--openui-dashboard-radius-sm);
+    transition: background 150ms;
+  }
+  .openui-dashboard-hrow[data-hover] {
+    background: var(--openui-dashboard-surface-subtle);
+  }
+  .openui-dashboard-rowtip {
+    position: absolute;
+    z-index: 5;
+    pointer-events: none;
+
+    width: max-content;
+    transform: translate(14px, -50%);
+  }
+  .openui-dashboard-rowtip[data-flip] {
+    transform: translate(calc(-100% - 14px), -50%);
+  }`];var Tpe=[String.raw`
+  .openui-dashboard-row-grid {
+    position: absolute;
+    top: -3px;
+    bottom: -3px;
+    border-left: 1px solid var(--openui-dashboard-grid);
+  }
+  .openui-dashboard-row-guide {
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: 50%;
+    height: 1px;
+    background: var(--openui-dashboard-grid);
+  }`,String.raw`
+  .openui-dashboard-tip-mark {
+    flex: none;
+    width: 12px;
+    height: 10px;
+  }`];var Fpe=[String.raw`
+  .openui-dashboard-scroll-fill {
+    flex: 1 1 auto;
+    display: flex;
+    flex-direction: column;
+  }
+  .openui-dashboard-scroll-fill > .openui-dashboard-scroll-body {
+    flex: 1 1 0;
+    min-height: 0;
+  }`,String.raw`
+  .openui-dashboard-scroll {
+    position: relative;
+    min-width: 0;
+  }
+  .openui-dashboard-scroll-body {
+    overflow-y: auto;
+    scrollbar-width: none;
+    overscroll-behavior: contain;
+  }
+  .openui-dashboard-scroll-body::-webkit-scrollbar {
+    display: none;
+  }
+  .openui-dashboard-scroll-body[data-overflow] {
+    padding-bottom: 36px;
+  }
+  .openui-dashboard-scroll-fade {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    height: 44px;
+    background: linear-gradient(to bottom, transparent, var(--openui-dashboard-surface));
+    pointer-events: none;
+  }
+  .openui-dashboard-scroll-step {
+    position: absolute;
+    left: 50%;
+    bottom: 0;
+    transform: translateX(-50%);
+    display: inline-flex;
+    padding: 1px;
+    border: 1px solid var(--openui-dashboard-border-strong);
+    border-radius: var(--openui-dashboard-radius-sm);
+    background: var(--openui-dashboard-surface);
+    box-shadow: var(--openui-dashboard-shadow);
+  }
+  .openui-dashboard-scroll-step button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 22px;
+    height: 20px;
+    padding: 0;
+    border: 0;
+    border-radius: calc(var(--openui-dashboard-radius-sm) - 2px);
+    background: transparent;
+    color: var(--openui-dashboard-ink-secondary);
+    cursor: pointer;
+    transition:
+      color 150ms,
+      background 150ms;
+  }
+  .openui-dashboard-scroll-step button:hover:not(:disabled) {
+    color: var(--openui-dashboard-ink);
+    background: var(--openui-dashboard-surface-subtle);
+  }
+  .openui-dashboard-scroll-step button:disabled {
+    color: var(--openui-dashboard-ink-muted);
+    opacity: 0.4;
+    cursor: default;
+  }
+  .openui-dashboard-scroll-step button:focus-visible {
+    outline: 2px solid var(--openui-dashboard-accent);
+    outline-offset: 1px;
+  }
+  .openui-dashboard-scroll-step svg {
+    width: 11px;
+    height: 11px;
+  }
+  .openui-dashboard-scroll-body > .openui-dashboard-menu,
+  .openui-dashboard-scroll-body > .openui-dashboard-multi-list {
+    max-height: none;
+    overflow: visible;
+  }`];var $$e=[String.raw`
+  .openui-dashboard-sort-toggle {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 24px;
+    height: 24px;
+    padding: 0;
+    border: 1px solid var(--openui-dashboard-border);
+    border-radius: var(--openui-dashboard-radius-sm);
+    background: var(--openui-dashboard-surface);
+    color: var(--openui-dashboard-ink);
+    cursor: pointer;
+    transition: border-color 150ms;
+  }
+  .openui-dashboard-sort-toggle:hover {
+    border-color: color-mix(in srgb, var(--openui-dashboard-ink) 18%, transparent);
+  }
+  .openui-dashboard-sort-toggle svg {
+    width: 14px;
+    height: 14px;
+    transition: transform 150ms;
+  }
+  .openui-dashboard-sort-toggle[data-asc] svg {
+    transform: scaleY(-1);
+  }
+  .openui-dashboard-sort-toggle:focus-visible {
+    outline: 2px solid var(--openui-dashboard-accent);
+    outline-offset: 1px;
+  }`];var eet=[String.raw`
+  .openui-dashboard-empty {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 12px;
+    min-height: 200px;
+    padding: 16px;
+    border-radius: var(--openui-dashboard-radius-sm);
+    background: color-mix(in srgb, var(--openui-dashboard-ink) 2.5%, transparent);
+    text-align: center;
+  }
+  .openui-dashboard-empty[data-state="loading"] {
+    align-items: stretch;
+    padding: 0;
+    background: none;
+  }
+  .openui-dashboard-empty[data-state="loading"] .openui-dashboard-skel-block {
+    flex: 1 1 auto;
+  }`];var tet=[String.raw`
+  .openui-dashboard-status-icon {
+    --openui-dashboard-status: var(--openui-dashboard-ink-muted);
+    flex: none;
+    display: inline-grid;
+    place-items: center;
+    width: 0.85em;
+    height: 0.85em;
+    border-radius: 0.24em;
+    background: color-mix(in srgb, var(--openui-dashboard-status) 16%, transparent);
+    color: var(--openui-dashboard-status-ink, var(--openui-dashboard-ink-secondary));
+  }
+  .openui-dashboard-status-icon > span {
+    width: 0.34em;
+    height: 0.34em;
+    border-radius: 50%;
+    background: var(--openui-dashboard-status);
+  }
+  .openui-dashboard-status-shape {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+
+    justify-content: flex-start;
+    width: 8px;
+    height: 13px;
+  }
+  .openui-dashboard-status-shape > span {
+    width: 6.5px;
+    height: 6.5px;
+    border-radius: 50%;
+    background: var(
+      --openui-dashboard-status-ink,
+      var(--openui-dashboard-status, var(--openui-dashboard-ink-muted))
+    );
+  }
+  .openui-dashboard-status-icon.openui-dashboard-status-warning > span,
+  .openui-dashboard-status-shape.openui-dashboard-status-warning > span {
+    width: 0.42em;
+    height: 0.37em;
+    border-radius: 0;
+    clip-path: polygon(50% 0, 100% 100%, 0 100%);
+  }
+  .openui-dashboard-status-icon.openui-dashboard-status-bad > span,
+  .openui-dashboard-status-shape.openui-dashboard-status-bad > span {
+    width: 0.4em;
+    height: 0.4em;
+    border-radius: 0;
+    clip-path: polygon(50% 0, 100% 50%, 50% 100%, 0 50%);
+  }
+  .openui-dashboard-status-icon.openui-dashboard-status-info > span,
+  .openui-dashboard-status-shape.openui-dashboard-status-info > span {
+    width: 0.3em;
+    height: 0.3em;
+    border-radius: 0.06em;
+  }
+  .openui-dashboard-status-icon.openui-dashboard-status-neutral > span,
+  .openui-dashboard-status-shape.openui-dashboard-status-neutral > span {
+    width: 0.42em;
+    height: 0.12em;
+    border-radius: 0.06em;
+  }
+  .openui-dashboard-status-shape.openui-dashboard-status-warning > span {
+    width: 8px;
+    height: 7px;
+  }
+  .openui-dashboard-status-shape.openui-dashboard-status-bad > span {
+    width: 7.6px;
+    height: 7.6px;
+  }
+  .openui-dashboard-status-shape.openui-dashboard-status-info > span {
+    width: 5.7px;
+    height: 5.7px;
+    border-radius: 1.1px;
+  }
+  .openui-dashboard-status-shape.openui-dashboard-status-neutral > span {
+    width: 8px;
+    height: 2.3px;
+    border-radius: 1.1px;
+  }
+  .openui-dashboard-status-good {
+    --openui-dashboard-status: var(--openui-dashboard-good-mark);
+    --openui-dashboard-status-ink: var(--openui-dashboard-good);
+  }
+  .openui-dashboard-status-warning {
+    --openui-dashboard-status: var(--openui-dashboard-warning-mark);
+    --openui-dashboard-status-ink: var(--openui-dashboard-warning);
+  }
+  .openui-dashboard-status-bad {
+    --openui-dashboard-status: var(--openui-dashboard-bad-mark);
+    --openui-dashboard-status-ink: var(--openui-dashboard-bad);
+  }
+  .openui-dashboard-status-info {
+    --openui-dashboard-status: var(--openui-dashboard-info);
+    --openui-dashboard-status-ink: var(--openui-dashboard-info);
+  }`];var ret=[String.raw`
+  .openui-dashboard-tooltip {
+    min-width: 184px;
+    padding: 12px 14px;
+    border: 1px solid var(--openui-dashboard-border);
+    border-radius: var(--openui-dashboard-radius-md);
+    background: var(--openui-dashboard-surface);
+    box-shadow: var(--openui-dashboard-shadow-pop);
+    font-size: 12px;
+  }
+  .openui-dashboard-tooltip-title {
+    margin: 0 0 8px;
+    padding-bottom: 8px;
+    border-bottom: 1px solid var(--openui-dashboard-border);
+    font-weight: 600;
+    color: var(--openui-dashboard-ink);
+  }
+  .openui-dashboard-tooltip-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 20px;
+    padding: 4px 0;
+    color: var(--openui-dashboard-ink-secondary);
+  }
+  .openui-dashboard-tooltip-row span:first-child {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .openui-dashboard-tooltip-value {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 8px;
+    font-weight: 600;
+    color: var(--openui-dashboard-ink);
+    font-variant-numeric: tabular-nums;
+  }
+  .openui-dashboard-tooltip-value > .openui-dashboard-delta {
+    font-weight: 500;
+  }
+  .openui-dashboard-tooltip-share {
+    color: var(--openui-dashboard-ink-muted);
+    font-weight: 400;
+  }
+  .openui-dashboard-tooltip-sub {
+    margin-top: 8px;
+    padding-top: 8px;
+    border-top: 1px solid var(--openui-dashboard-border);
+    font-weight: 400;
+    color: var(--openui-dashboard-ink-muted);
+  }`];var C7=[String.raw`
+  .openui-dashboard-segmented {
+    display: inline-flex;
+    padding: 3px;
+    border-radius: var(--openui-dashboard-radius-md);
+    background: var(--openui-dashboard-neutral-soft);
+  }
+  .openui-dashboard-segmented button {
+    height: 24px;
+    padding: 0 10px;
+    border: 0;
+    border-radius: var(--openui-dashboard-radius-sm);
+    background: transparent;
+    font: inherit;
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--openui-dashboard-ink-secondary);
+    cursor: pointer;
+    transition:
+      background 150ms,
+      color 150ms,
+      box-shadow 150ms;
+  }
+  .openui-dashboard-segmented-sm {
+    padding: 2px;
+    border-radius: var(--openui-dashboard-radius-sm);
+  }
+  .openui-dashboard-segmented-sm button {
+    height: 24px;
+    padding: 0 9px;
+    font-size: 12px;
+    border-radius: calc(var(--openui-dashboard-radius-sm) - 2px);
+  }`,String.raw`
+  .openui-dashboard-chart-top > .openui-dashboard-segmented {
+    margin-left: auto;
+  }
+  .openui-dashboard-view-switch {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .openui-dashboard-view-label {
+    font-size: 12px;
+    color: var(--openui-dashboard-ink-muted);
+    white-space: nowrap;
+  }
+  .openui-dashboard-chart-top > .openui-dashboard-view-switch {
+    margin-left: auto;
+  }`,String.raw`
+  .openui-dashboard-segmented button:hover {
+    color: var(--openui-dashboard-ink);
+  }
+  .openui-dashboard-segmented button[aria-checked="true"] {
+    background: var(--openui-dashboard-surface);
+    color: var(--openui-dashboard-ink);
+    box-shadow: 0 0 0 1px var(--openui-dashboard-border-strong);
+  }
+  .openui-dashboard-segmented button:disabled {
+    opacity: 0.5;
+    cursor: default;
+  }`,String.raw`
+  .openui-dashboard-segmented button:focus-visible {
+    outline: 2px solid var(--openui-dashboard-accent);
+    outline-offset: 1px;
+  }`];var net=[C7[0],Kv[0],C7[1],Kv[1],Rpe[0],C7[2],tet[0],Kv[2],V$e[0],Rpe[1],ret[0],Z$e[0],Tpe[0],Kv[3],Tpe[1],Kv[4],Fpe[0],Hj[0],Fpe[1],Hj[1],$$e[0],Hj[2],W$e[0],eet[0],Kv[5],C7[3],X$e[0]].join("");var v7=[String.raw`
+  color: var(--openui-dashboard-ink);
+  background: var(--openui-dashboard-page);
+  font-family: inherit;
+  font-feature-settings: "liga", "calt";
+  -webkit-font-smoothing: antialiased;
+  & *,
+  & *::before,
+  & *::after {
+    box-sizing: border-box;
+  }
+  /* Scrollbars: thin, quiet, no track. */
+  & ::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+  & ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  & ::-webkit-scrollbar-thumb {
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--openui-dashboard-ink) 10%, transparent);
+  }
+  & ::-webkit-scrollbar-thumb:hover {
+    background: color-mix(in srgb, var(--openui-dashboard-ink) 18%, transparent);
+  }
+
+`,String.raw`  @container openui-dashboard (width > 1100px) {
+    .openui-dashboard-cell[data-wide-span] {
+      grid-column: span var(--openui-dashboard-wide-span);
+    }
+  }
+
+  @container openui-dashboard (max-width: 1100px) {
+    .openui-dashboard-w-quarter {
+      grid-column: span 6;
+    }
+    .openui-dashboard-w-third {
+      grid-column: span 6;
+    }
+    .openui-dashboard-w-two-thirds,
+    .openui-dashboard-w-three-quarters,
+    .openui-dashboard-md-full {
+      grid-column: span 12;
+    }
+  }
+  @container openui-dashboard (max-width: 720px) {
+    .openui-dashboard-w-third,
+    .openui-dashboard-w-half,
+    .openui-dashboard-md-full {
+      grid-column: span 12;
+    }
+    .openui-dashboard-w-quarter.openui-dashboard-cell {
+      grid-column: span 6;
+    }
+    .openui-dashboard-w-quarter.openui-dashboard-sm-full {
+      grid-column: span 12;
+    }
+    .openui-dashboard-dashboard {
+      padding: 20px 16px 40px;
+    }
+
+    .openui-dashboard-cell > .openui-dashboard-card {
+      min-height: clamp(280px, 75cqw, var(--openui-dashboard-row-h, 400px));
+    }
+    /* Stacked cards no longer line up, so one whose content sizes itself (Table, KeyValues, Donut) fits it. */
+    .openui-dashboard-cell[data-fit] > .openui-dashboard-card {
+      min-height: auto;
+    }
+  }
+  @container openui-dashboard (max-width: 480px) {
+    .openui-dashboard-w-quarter.openui-dashboard-cell {
+      grid-column: span 12;
+    }
+
+    .openui-dashboard-section-head {
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 2px;
+    }
+    .openui-dashboard-section-description {
+      text-align: start;
+    }
+  }
+  container: openui-dashboard / inline-size;
+
+`,String.raw`  .openui-dashboard-state {
+    position: relative;
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    gap: inherit;
+    min-width: 0;
+  }
+  .openui-dashboard-state-content {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    gap: inherit;
+    min-width: 0;
+    visibility: hidden;
+  }
+  .openui-dashboard-state-layer {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 12px;
+    padding: 16px;
+    text-align: center;
+  }
+  /* Cards: empty and error sit in a quiet well that marks the content area. */
+  /* His .state:not([data-compact]):not([data-state="loading"]) .state-layer, as the states that
+     draw a layer listed one by one (goober breaks a selector with anything after a ")"), then
+     compact tiles taken back out. */
+  .openui-dashboard-state[data-state="empty"] > .openui-dashboard-state-layer,
+  .openui-dashboard-state[data-state="no-results"] > .openui-dashboard-state-layer,
+  .openui-dashboard-state[data-state="error"] > .openui-dashboard-state-layer,
+  .openui-dashboard-state[data-state="invalid"] > .openui-dashboard-state-layer {
+    border-radius: var(--openui-dashboard-radius-sm);
+    background: color-mix(in srgb, var(--openui-dashboard-ink) 2.5%, transparent);
+  }
+  .openui-dashboard-state[data-compact] > .openui-dashboard-state-layer {
+    border-radius: 0;
+    background: none;
+  }
+  /* Icon tile: a small raised square on the well; error tints only the glyph. */
+  .openui-dashboard-state-icon {
+    display: inline-grid;
+    place-items: center;
+    flex: none;
+    width: 32px;
+    height: 32px;
+    border-radius: var(--openui-dashboard-radius-sm);
+    background: var(--openui-dashboard-surface);
+    box-shadow:
+      inset 0 0 0 1px var(--openui-dashboard-border),
+      0 1px 2px color-mix(in srgb, var(--openui-dashboard-ink) 5%, transparent);
+    color: var(--openui-dashboard-ink-muted);
+  }
+  .openui-dashboard-state-icon svg {
+    width: 16px;
+    height: 16px;
+  }
+  .openui-dashboard-state[data-state="error"] .openui-dashboard-state-icon,
+  .openui-dashboard-empty[data-state="error"] .openui-dashboard-state-icon {
+    color: var(--openui-dashboard-bad-mark);
+  }
+  .openui-dashboard-state-text {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 4px;
+  }
+  .openui-dashboard-state-title {
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--openui-dashboard-ink);
+  }
+  .openui-dashboard-state-hint {
+    max-width: 34ch;
+    font-size: 12px;
+    line-height: 1.45;
+    color: var(--openui-dashboard-ink-muted);
+    text-wrap: balance;
+  }
+  /* Loading: a quiet skeleton filling the content area — a short line, then a
+   block — with a slow shimmer that stops for reduced motion. */
+  .openui-dashboard-state[data-state="loading"] .openui-dashboard-state-layer {
+    align-items: stretch;
+    justify-content: flex-start;
+    gap: 12px;
+    padding: 0;
+  }
+  .openui-dashboard-skel {
+    display: block;
+    border-radius: var(--openui-dashboard-radius-sm);
+    background: linear-gradient(
+      90deg,
+      color-mix(in srgb, var(--openui-dashboard-ink) 4%, transparent) 0%,
+      color-mix(in srgb, var(--openui-dashboard-ink) 7%, transparent) 40%,
+      color-mix(in srgb, var(--openui-dashboard-ink) 4%, transparent) 80%
+    );
+    background-size: 220% 100%;
+    animation: openui-dashboard-shimmer 1.6s ease-in-out infinite;
+  }
+  .openui-dashboard-skel-line {
+    width: 38%;
+    height: 12px;
+  }
+  .openui-dashboard-skel-block {
+    flex: 1 1 auto;
+    min-height: 24px;
+  }
+  @keyframes openui-dashboard-shimmer {
+    from {
+      background-position: 110% 0;
+    }
+    to {
+      background-position: -110% 0;
+    }
+  }
+  /* The skeleton's reduced-motion rule sits with the sheen's and the spinner's below: goober merges
+     @media blocks with the same query into the first one, so they share one block placed
+     after every base rule it overrides. */
+  /* A card whose content hasn't arrived (or was all invalid) still holds a card's height. */
+  .openui-dashboard-state:has(> .openui-dashboard-state-content:empty) {
+    min-height: 200px;
+  }
+  .openui-dashboard-state[data-state="no-results"] .openui-dashboard-state-text,
+  .openui-dashboard-empty[data-state="no-results"] .openui-dashboard-state-text {
+    gap: 4px;
+  }
+  /* Invalid: the glyph takes the warning colour; the tile stays neutral. */
+  .openui-dashboard-state[data-state="invalid"] .openui-dashboard-state-icon {
+    color: var(--openui-dashboard-warning-mark);
+  }
+
+  /* Refreshing: live data is being fetched again. The numbers stay; a slow
+   shimmer sweeps over the whole card and a small round loader sits inside
+   its top-right corner. */
+  /* The shimmer anchors to the card: refreshing, or being written (the card draws it). */
+  .openui-dashboard-card:has(.openui-dashboard-state[data-state="refreshing"]),
+  .openui-dashboard-card:has(> .openui-dashboard-sheen),
+  .openui-dashboard-kpi-compact:has(> .openui-dashboard-sheen),
+  .openui-dashboard-kpi-compact:has(.openui-dashboard-state[data-state="refreshing"]) {
+    position: relative;
+  }
+  .openui-dashboard-state[data-state="refreshing"] {
+    position: static;
+  }
+  .openui-dashboard-sheen {
+    position: absolute;
+    inset: 0;
+    z-index: 1;
+    border-radius: inherit;
+    pointer-events: none;
+    background: linear-gradient(
+      100deg,
+      transparent 35%,
+      color-mix(
+          in srgb,
+          var(--openui-dashboard-ink) var(--openui-dashboard-sheen-peak, 2.5%),
+          transparent
+        )
+        50%,
+      transparent 65%
+    );
+    background-size: 250% 100%;
+    animation: openui-dashboard-shimmer 1.6s ease-in-out infinite;
+  }
+  /* Dark needs a little more of the ink for the sweep to show at all. */
+
+  .openui-dashboard-refresh {
+    position: absolute;
+    /* Inside the card's top-right corner, clear of the curve. */
+    top: 8px;
+    right: 8px;
+    z-index: 2;
+    display: grid;
+    place-items: center;
+    width: 24px;
+    height: 24px;
+    border-radius: 50%;
+    background: var(--openui-dashboard-surface);
+    color: var(--openui-dashboard-ink-muted);
+    animation: openui-dashboard-fade-in 150ms ease-out;
+  }
+  .openui-dashboard-refresh svg {
+    width: 14px;
+    height: 14px;
+    animation: openui-dashboard-spin 0.9s linear infinite;
+  }
+  @keyframes openui-dashboard-spin {
+    to {
+      transform: rotate(360deg);
+    }
+  }
+  @keyframes openui-dashboard-fade-in {
+    from {
+      opacity: 0;
+    }
+    to {
+      opacity: 1;
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .openui-dashboard-skel {
+      animation: none;
+    }
+    .openui-dashboard-refresh svg {
+      animation-duration: 2.4s;
+    }
+    .openui-dashboard-sheen {
+      animation: none;
+      background: color-mix(in srgb, var(--openui-dashboard-ink) 2%, transparent);
+    }
+  }
+
+  /* Part of a component couldn't be drawn: the rest shows, with one muted line saying what's missing. */
+  /* A compact yellow banner: soft warning tint, amber icon, text mixed toward
+   the ink so 12px stays readable on the tint in both themes. */
+  .openui-dashboard-part-note {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 24px;
+    margin: 8px 0 0;
+    padding: 4px 8px;
+    border-radius: var(--openui-dashboard-radius-sm);
+    background: var(--openui-dashboard-warning-soft);
+    font-size: 12px;
+    line-height: 16px;
+    color: color-mix(in srgb, var(--openui-dashboard-warning) 55%, var(--openui-dashboard-ink));
+  }
+  .openui-dashboard-part-note svg {
+    flex: none;
+    width: 12px;
+    height: 12px;
+    color: var(--openui-dashboard-warning);
+  }
+
+`,String.raw`  /* Loading: the skeleton holds still; the card's one shimmer does the moving. */
+  /* Tones as shares of the ink: the line (or tile value bar) one step above the
+   big block, so it reads as the heading placeholder. Dark needs a little more to show. */
+
+  .openui-dashboard-state[data-state="loading"] .openui-dashboard-skel {
+    animation: none;
+    background: color-mix(
+      in srgb,
+      var(--openui-dashboard-ink) var(--openui-dashboard-skel-line-tone),
+      transparent
+    );
+  }
+  .openui-dashboard-state[data-state="loading"] .openui-dashboard-skel-block {
+    background: color-mix(
+      in srgb,
+      var(--openui-dashboard-ink) var(--openui-dashboard-skel-block-tone),
+      transparent
+    );
+  }
+  /* While streaming its height isn't known either: hold a card's height until the content lands.
+   Forced over finished content it keeps that content's exact size instead. */
+  .openui-dashboard-state[data-streamed]:not([data-compact]) {
+    min-height: 200px;
+  }
+  /* Compact Kpi items (past six tiles): the state fits the value row alone. */
+
+  .openui-dashboard-sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    padding: 0;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
+    border: 0;
+    /* Nothing inside can widen a scrolling ancestor, in any engine. */
+    contain: strict;
+  }
+  /* A chart's data table wraps, so it stays narrower than the chart beside it. */
+  .openui-dashboard-sr-only table {
+    white-space: normal;
+  }
+`];var oet=[String.raw`  .openui-dashboard-card {
+    display: flex;
+    flex-direction: column;
+    gap: var(--openui-dashboard-space-sm);
+    min-width: 0;
+    padding: var(--openui-dashboard-space-lg) var(--openui-dashboard-space-xl);
+    border: 1px solid var(--openui-dashboard-border);
+    border-radius: var(--openui-dashboard-radius);
+    background: var(--openui-dashboard-surface);
+    box-shadow: var(--openui-dashboard-shadow);
+  }
+  .openui-dashboard-card-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 8px 12px;
+  }
+
+  .openui-dashboard-card {
+    position: relative;
+    container-type: inline-size;
+  }
+  /* Hidden until it holds a control (no filters, no chart switch), so the header keeps no
+     empty gap for it. */
+  .openui-dashboard-card-controls {
+    display: none;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    margin-left: auto;
+  }
+  .openui-dashboard-card-slot {
+    display: contents;
+  }
+
+  /* His :not(:has(button, select, input)), turned around: goober breaks a selector with a comma
+     inside parentheses, or with anything after a ")", so each :has() ends its own selector. */
+  .openui-dashboard-card-controls:has(button),
+  .openui-dashboard-card-controls:has(select),
+  .openui-dashboard-card-controls:has(input) {
+    display: flex;
+  }
+  @container (max-width: 520px) {
+    .openui-dashboard-card-head {
+      flex-direction: column;
+    }
+    .openui-dashboard-card-controls {
+      margin-left: 0;
+    }
+  }
+  .openui-dashboard-card-title {
+    margin: 0;
+    font-size: 14px;
+    font-weight: 600;
+    line-height: 1.35;
+  }
+  .openui-dashboard-card-subtitle {
+    margin: 2px 0 0;
+    font-size: 12px;
+    line-height: 1.4;
+    color: var(--openui-dashboard-ink-muted);
+  }
+  .openui-dashboard-card-body {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    gap: var(--openui-dashboard-space-sm);
+    min-width: 0;
+  }
+
+`];var Ope=[String.raw`  .openui-dashboard-dashboard {
+    display: flex;
+    flex-direction: column;
+    gap: var(--openui-dashboard-space-xl);
+    max-width: 1440px;
+    margin: 0 auto;
+    padding: var(--openui-dashboard-space-xl) var(--openui-dashboard-space-2xl) 48px;
+  }
+
+`,String.raw`  /* Live data failed somewhere: one quiet line above the sections. */
+  .openui-dashboard-dashboard-notice {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 4px 8px;
+    margin: 0;
+    padding: 10px 12px;
+    border-radius: var(--openui-dashboard-radius-sm);
+    background: color-mix(in srgb, var(--openui-dashboard-ink) 2.5%, transparent);
+    box-shadow: inset 2px 0 0 var(--openui-dashboard-bad-mark);
+  }
+
+  /* The whole dashboard couldn't be drawn. */
+  .openui-dashboard-dashboard-error {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 12px;
+    min-height: 360px;
+    padding: 24px;
+    border-radius: var(--openui-dashboard-radius-md);
+    background: var(--openui-dashboard-surface);
+    box-shadow: inset 0 0 0 1px var(--openui-dashboard-border);
+    text-align: center;
+  }
+  .openui-dashboard-dashboard-error .openui-dashboard-state-icon {
+    color: var(--openui-dashboard-warning-mark);
+  }
+
+`];var aet=[String.raw`  .openui-dashboard-row {
+    display: grid;
+    grid-template-columns: repeat(12, minmax(0, 1fr));
+    gap: var(--openui-dashboard-space-md);
+  }
+  .openui-dashboard-cell {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+  }
+  .openui-dashboard-cell > * {
+    flex: 1 1 auto;
+  }
+
+  .openui-dashboard-cell > .openui-dashboard-card {
+    min-height: var(--openui-dashboard-row-h, auto);
+  }
+  .openui-dashboard-w-quarter {
+    grid-column: span 3;
+  }
+  .openui-dashboard-w-third {
+    grid-column: span 4;
+  }
+  .openui-dashboard-w-half {
+    grid-column: span 6;
+  }
+  .openui-dashboard-w-two-thirds {
+    grid-column: span 8;
+  }
+  .openui-dashboard-w-three-quarters {
+    grid-column: span 9;
+  }
+  .openui-dashboard-w-full {
+    grid-column: span 12;
+  }
+
+`];var iet=[String.raw`  .openui-dashboard-section {
+    display: flex;
+    flex-direction: column;
+    gap: var(--openui-dashboard-space-sm);
+  }
+
+  .openui-dashboard-section-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 8px 14px;
+    border-radius: var(--openui-dashboard-radius-md);
+    background: color-mix(in srgb, var(--openui-dashboard-ink) 3%, transparent);
+  }
+  .openui-dashboard-section-title {
+    margin: 0;
+    font-size: 15px;
+    font-weight: 600;
+    letter-spacing: -0.005em;
+  }
+  .openui-dashboard-section-description {
+    margin: 0;
+    font-size: 12px;
+    color: var(--openui-dashboard-ink-muted);
+    text-align: right;
+  }
+
+`];var set=[v7[0],Ope[0],iet[0],aet[0],v7[1],oet[0],v7[2],Ope[1],v7[3]].join("");var x7={neutral:{25:"oklch(0.994 0 89.876 / 1)",50:"oklch(0.985 0 89.876 / 1)",100:"oklch(0.97 0 89.876 / 1)",200:"oklch(0.922 0 89.876 / 1)",300:"oklch(0.87 0 89.876 / 1)",400:"oklch(0.715 0 89.876 / 1)",500:"oklch(0.556 0 89.876 / 1)",600:"oklch(0.439 0 89.876 / 1)",700:"oklch(0.371 0 89.876 / 1)",800:"oklch(0.269 0 89.876 / 1)",900:"oklch(0.205 0 0 / 1)",925:"oklch(0.173 0 0 / 1)",950:"oklch(0.145 0 0 / 1)",1e3:"oklch(0.097 0 0 / 1)"},slate:{25:"oklch(0.994 0.002 247.839 / 1)",50:"oklch(0.984 0.003 247.858 / 1)",100:"oklch(0.968 0.007 247.896 / 1)",200:"oklch(0.929 0.013 255.508 / 1)",300:"oklch(0.869 0.02 252.894 / 1)",400:"oklch(0.711 0.035 256.788 / 1)",500:"oklch(0.554 0.041 257.417 / 1)",600:"oklch(0.446 0.037 257.281 / 1)",700:"oklch(0.372 0.039 257.287 / 1)",800:"oklch(0.279 0.037 260.031 / 1)",900:"oklch(0.208 0.04 265.755 / 1)",925:"oklch(0.166 0.029 267.188 / 1)",950:"oklch(0.129 0.041 264.695 / 1)",1e3:"oklch(0.091 0.029 268.957 / 1)"},gray:{25:"oklch(0.991 0.001 286.376 / 1)",50:"oklch(0.985 0.002 247.839 / 1)",100:"oklch(0.967 0.003 264.542 / 1)",200:"oklch(0.928 0.006 264.531 / 1)",300:"oklch(0.872 0.009 258.338 / 1)",400:"oklch(0.714 0.019 261.325 / 1)",500:"oklch(0.551 0.023 264.364 / 1)",600:"oklch(0.446 0.026 256.802 / 1)",700:"oklch(0.373 0.031 259.733 / 1)",800:"oklch(0.278 0.03 256.848 / 1)",900:"oklch(0.21 0.032 264.665 / 1)",925:"oklch(0.171 0.028 267.356 / 1)",950:"oklch(0.13 0.027 261.692 / 1)",1e3:"oklch(0.089 0.024 267.878 / 1)"},zinc:{25:"oklch(0.994 0 89.876 / 1)",50:"oklch(0.985 0 89.876 / 1)",100:"oklch(0.967 0.001 286.375 / 1)",200:"oklch(0.92 0.004 286.32 / 1)",300:"oklch(0.871 0.005 286.286 / 1)",400:"oklch(0.712 0.013 286.067 / 1)",500:"oklch(0.552 0.014 285.938 / 1)",600:"oklch(0.442 0.015 285.786 / 1)",700:"oklch(0.37 0.012 285.805 / 1)",800:"oklch(0.274 0.005 286.033 / 1)",900:"oklch(0.21 0.006 285.885 / 1)",925:"oklch(0.179 0.004 285.981 / 1)",950:"oklch(0.141 0.004 285.823 / 1)",1e3:"oklch(0.108 0.004 285.762 / 1)"},stone:{25:"oklch(0.994 0.001 106.423 / 1)",50:"oklch(0.985 0.001 106.423 / 1)",100:"oklch(0.97 0.001 106.424 / 1)",200:"oklch(0.923 0.003 48.717 / 1)",300:"oklch(0.869 0.004 56.366 / 1)",400:"oklch(0.716 0.009 56.259 / 1)",500:"oklch(0.553 0.012 58.071 / 1)",600:"oklch(0.444 0.01 73.639 / 1)",700:"oklch(0.374 0.009 67.558 / 1)",800:"oklch(0.268 0.006 34.298 / 1)",900:"oklch(0.216 0.006 56.043 / 1)",925:"oklch(0.184 0.005 67.497 / 1)",950:"oklch(0.147 0.004 49.25 / 1)",1e3:"oklch(0.108 0.005 71.346 / 1)"},blue:{25:"oklch(0.986 0.007 247.894 / 1)",50:"oklch(0.97 0.014 254.604 / 1)",100:"oklch(0.932 0.032 255.585 / 1)",200:"oklch(0.882 0.057 254.128 / 1)",300:"oklch(0.809 0.096 251.813 / 1)",400:"oklch(0.714 0.143 254.624 / 1)",500:"oklch(0.623 0.188 259.815 / 1)",600:"oklch(0.546 0.215 262.881 / 1)",700:"oklch(0.488 0.217 264.376 / 1)",800:"oklch(0.424 0.181 265.638 / 1)",900:"oklch(0.379 0.138 265.522 / 1)",925:"oklch(0.328 0.111 266.206 / 1)",950:"oklch(0.282 0.087 267.935 / 1)",1e3:"oklch(0.217 0.066 266.921 / 1)"},sky:{25:"oklch(0.991 0.006 223.454 / 1)",50:"oklch(0.977 0.012 236.62 / 1)",100:"oklch(0.951 0.025 236.824 / 1)",200:"oklch(0.901 0.055 230.902 / 1)",300:"oklch(0.828 0.101 230.318 / 1)",400:"oklch(0.754 0.139 232.661 / 1)",500:"oklch(0.685 0.148 237.323 / 1)",600:"oklch(0.588 0.139 241.966 / 1)",700:"oklch(0.5 0.119 242.749 / 1)",800:"oklch(0.443 0.1 240.79 / 1)",900:"oklch(0.391 0.085 240.876 / 1)",925:"oklch(0.339 0.07 239.068 / 1)",950:"oklch(0.293 0.063 243.157 / 1)",1e3:"oklch(0.212 0.042 240.144 / 1)"},cyan:{25:"oklch(0.991 0.009 205.897 / 1)",50:"oklch(0.984 0.019 200.873 / 1)",100:"oklch(0.956 0.044 203.388 / 1)",200:"oklch(0.917 0.077 205.041 / 1)",300:"oklch(0.865 0.115 207.078 / 1)",400:"oklch(0.797 0.134 211.53 / 1)",500:"oklch(0.715 0.126 215.221 / 1)",600:"oklch(0.609 0.111 221.723 / 1)",700:"oklch(0.52 0.094 223.128 / 1)",800:"oklch(0.45 0.077 224.283 / 1)",900:"oklch(0.398 0.066 227.392 / 1)",925:"oklch(0.345 0.057 226.509 / 1)",950:"oklch(0.302 0.054 229.695 / 1)",1e3:"oklch(0.217 0.037 227.615 / 1)"},teal:{25:"oklch(0.992 0.007 174.385 / 1)",50:"oklch(0.984 0.014 180.72 / 1)",100:"oklch(0.953 0.05 180.801 / 1)",200:"oklch(0.91 0.093 180.426 / 1)",300:"oklch(0.855 0.125 181.071 / 1)",400:"oklch(0.785 0.133 181.912 / 1)",500:"oklch(0.704 0.123 182.503 / 1)",600:"oklch(0.6 0.104 184.704 / 1)",700:"oklch(0.511 0.086 186.391 / 1)",800:"oklch(0.437 0.071 188.216 / 1)",900:"oklch(0.386 0.059 188.416 / 1)",925:"oklch(0.335 0.051 189.115 / 1)",950:"oklch(0.277 0.045 192.524 / 1)",1e3:"oklch(0.206 0.033 191.443 / 1)"},emerald:{25:"oklch(0.99 0.01 164.879 / 1)",50:"oklch(0.979 0.021 166.113 / 1)",100:"oklch(0.95 0.051 163.051 / 1)",200:"oklch(0.905 0.089 164.15 / 1)",300:"oklch(0.845 0.13 164.978 / 1)",400:"oklch(0.773 0.153 163.223 / 1)",500:"oklch(0.696 0.149 162.48 / 1)",600:"oklch(0.596 0.127 163.225 / 1)",700:"oklch(0.508 0.105 165.612 / 1)",800:"oklch(0.432 0.086 166.913 / 1)",900:"oklch(0.378 0.073 168.94 / 1)",925:"oklch(0.325 0.062 169.847 / 1)",950:"oklch(0.262 0.049 172.552 / 1)",1e3:"oklch(0.188 0.033 177.113 / 1)"},lime:{25:"oklch(0.993 0.018 120.67 / 1)",50:"oklch(0.986 0.031 120.757 / 1)",100:"oklch(0.967 0.066 122.328 / 1)",200:"oklch(0.938 0.122 124.321 / 1)",300:"oklch(0.897 0.179 126.665 / 1)",400:"oklch(0.849 0.207 128.85 / 1)",500:"oklch(0.768 0.204 130.85 / 1)",600:"oklch(0.648 0.175 131.684 / 1)",700:"oklch(0.532 0.141 131.589 / 1)",800:"oklch(0.453 0.113 130.933 / 1)",900:"oklch(0.405 0.096 131.063 / 1)",925:"oklch(0.341 0.079 131.173 / 1)",950:"oklch(0.274 0.069 132.109 / 1)",1e3:"oklch(0.192 0.046 130.171 / 1)"},amber:{25:"oklch(0.993 0.012 96.417 / 1)",50:"oklch(0.987 0.021 95.277 / 1)",100:"oklch(0.962 0.058 95.617 / 1)",200:"oklch(0.924 0.115 95.746 / 1)",300:"oklch(0.879 0.153 91.605 / 1)",400:"oklch(0.837 0.164 84.429 / 1)",500:"oklch(0.769 0.165 70.08 / 1)",600:"oklch(0.666 0.157 58.318 / 1)",700:"oklch(0.555 0.146 48.998 / 1)",800:"oklch(0.473 0.125 46.201 / 1)",900:"oklch(0.414 0.105 45.904 / 1)",925:"oklch(0.35 0.087 45.765 / 1)",950:"oklch(0.279 0.074 45.635 / 1)",1e3:"oklch(0.206 0.05 48.704 / 1)"},orange:{25:"oklch(0.987 0.01 72.664 / 1)",50:"oklch(0.98 0.016 73.684 / 1)",100:"oklch(0.954 0.037 75.164 / 1)",200:"oklch(0.901 0.073 70.697 / 1)",300:"oklch(0.837 0.117 66.29 / 1)",400:"oklch(0.758 0.159 55.934 / 1)",500:"oklch(0.705 0.187 47.604 / 1)",600:"oklch(0.646 0.194 41.116 / 1)",700:"oklch(0.553 0.174 38.402 / 1)",800:"oklch(0.47 0.143 37.304 / 1)",900:"oklch(0.408 0.116 38.172 / 1)",925:"oklch(0.342 0.096 37.716 / 1)",950:"oklch(0.266 0.076 36.259 / 1)",1e3:"oklch(0.197 0.051 37.083 / 1)"},green:{25:"oklch(0.989 0.012 153.679 / 1)",50:"oklch(0.982 0.018 155.826 / 1)",100:"oklch(0.962 0.043 156.743 / 1)",200:"oklch(0.925 0.081 155.995 / 1)",300:"oklch(0.871 0.136 154.449 / 1)",400:"oklch(0.8 0.182 151.711 / 1)",500:"oklch(0.723 0.192 149.579 / 1)",600:"oklch(0.627 0.17 149.214 / 1)",700:"oklch(0.527 0.137 150.069 / 1)",800:"oklch(0.448 0.108 151.328 / 1)",900:"oklch(0.393 0.09 152.535 / 1)",925:"oklch(0.337 0.076 152.793 / 1)",950:"oklch(0.266 0.063 152.934 / 1)",1e3:"oklch(0.19 0.041 156.904 / 1)"},yellow:{25:"oklch(0.995 0.013 102.007 / 1)",50:"oklch(0.987 0.026 102.212 / 1)",100:"oklch(0.973 0.069 103.193 / 1)",200:"oklch(0.945 0.124 101.54 / 1)",300:"oklch(0.905 0.166 98.111 / 1)",400:"oklch(0.861 0.173 91.936 / 1)",500:"oklch(0.795 0.162 86.047 / 1)",600:"oklch(0.681 0.142 75.834 / 1)",700:"oklch(0.554 0.121 66.442 / 1)",800:"oklch(0.476 0.103 61.907 / 1)",900:"oklch(0.421 0.09 57.708 / 1)",925:"oklch(0.357 0.075 57.491 / 1)",950:"oklch(0.286 0.064 53.813 / 1)",1e3:"oklch(0.209 0.044 56.227 / 1)"},red:{25:"oklch(0.982 0.009 17.303 / 1)",50:"oklch(0.971 0.013 17.38 / 1)",100:"oklch(0.936 0.031 17.717 / 1)",200:"oklch(0.885 0.059 18.334 / 1)",300:"oklch(0.808 0.103 19.571 / 1)",400:"oklch(0.711 0.166 22.216 / 1)",500:"oklch(0.637 0.208 25.331 / 1)",600:"oklch(0.577 0.215 27.325 / 1)",700:"oklch(0.505 0.19 27.518 / 1)",800:"oklch(0.444 0.161 26.899 / 1)",900:"oklch(0.396 0.133 25.723 / 1)",925:"oklch(0.332 0.111 25.625 / 1)",950:"oklch(0.258 0.089 26.042 / 1)",1e3:"oklch(0.184 0.058 25.017 / 1)"},purple:{25:"oklch(0.987 0.009 314.783 / 1)",50:"oklch(0.977 0.014 308.299 / 1)",100:"oklch(0.946 0.033 307.174 / 1)",200:"oklch(0.902 0.06 306.703 / 1)",300:"oklch(0.827 0.108 306.383 / 1)",400:"oklch(0.722 0.177 305.504 / 1)",500:"oklch(0.627 0.233 303.9 / 1)",600:"oklch(0.558 0.252 302.321 / 1)",700:"oklch(0.496 0.237 301.924 / 1)",800:"oklch(0.438 0.198 303.724 / 1)",900:"oklch(0.381 0.166 304.987 / 1)",925:"oklch(0.325 0.142 305.38 / 1)",950:"oklch(0.291 0.143 302.717 / 1)",1e3:"oklch(0.205 0.098 304.68 / 1)"},violet:{25:"oklch(0.98 0.011 297.63 / 1)",50:"oklch(0.969 0.016 293.756 / 1)",100:"oklch(0.943 0.028 294.588 / 1)",200:"oklch(0.894 0.055 293.283 / 1)",300:"oklch(0.811 0.101 293.571 / 1)",400:"oklch(0.709 0.159 293.541 / 1)",500:"oklch(0.606 0.219 292.717 / 1)",600:"oklch(0.541 0.247 293.009 / 1)",700:"oklch(0.491 0.241 292.581 / 1)",800:"oklch(0.432 0.211 292.759 / 1)",900:"oklch(0.38 0.178 293.745 / 1)",925:"oklch(0.324 0.151 293.976 / 1)",950:"oklch(0.283 0.135 291.089 / 1)",1e3:"oklch(0.203 0.088 292.692 / 1)"},fuchsia:{25:"oklch(0.984 0.012 329.558 / 1)",50:"oklch(0.977 0.017 320.058 / 1)",100:"oklch(0.952 0.036 318.852 / 1)",200:"oklch(0.903 0.073 319.62 / 1)",300:"oklch(0.833 0.132 321.434 / 1)",400:"oklch(0.748 0.207 322.16 / 1)",500:"oklch(0.667 0.259 322.15 / 1)",600:"oklch(0.591 0.257 322.896 / 1)",700:"oklch(0.518 0.226 323.949 / 1)",800:"oklch(0.452 0.192 324.591 / 1)",900:"oklch(0.401 0.16 325.612 / 1)",925:"oklch(0.341 0.135 326.232 / 1)",950:"oklch(0.293 0.131 325.661 / 1)",1e3:"oklch(0.208 0.091 326.186 / 1)"},pink:{25:"oklch(0.986 0.009 341.798 / 1)",50:"oklch(0.971 0.014 343.198 / 1)",100:"oklch(0.948 0.028 342.258 / 1)",200:"oklch(0.899 0.059 343.231 / 1)",300:"oklch(0.823 0.11 346.018 / 1)",400:"oklch(0.725 0.175 349.761 / 1)",500:"oklch(0.656 0.212 354.308 / 1)",600:"oklch(0.592 0.218 0.584 / 1)",700:"oklch(0.525 0.199 3.958 / 1)",800:"oklch(0.459 0.17 3.815 / 1)",900:"oklch(0.408 0.144 2.432 / 1)",925:"oklch(0.347 0.124 2.558 / 1)",950:"oklch(0.284 0.105 3.907 / 1)",1e3:"oklch(0.201 0.073 1.239 / 1)"}},nI="oklch(0 0 0 / 1)",Z3="oklch(1 0 89.876 / 1)",kr=(e,t)=>e.replace(/\s\/\s(?:1|1\.0)\)$/,` / ${t})`),cet=[.02,.04,.06,.08,.1,.12,.2,.3,.4,.5,.6,.7,.8,.9,1],J0n=[0,.16,.24,.32,.96],Y0n=[25,50,100,200,300,400,500,600,700,800,900,925,950,1e3],b7=e=>`a${Math.round(e*100).toString().padStart(2,"0")}`,V0n=()=>{let e={};for(let t of cet)e[`black-${b7(t)}`]=kr(nI,t),e[`white-${b7(t)}`]=kr(Z3,t);for(let t of J0n)e[`black-${b7(t)}`]=kr(nI,t),e[`white-${b7(t)}`]=kr(Z3,t);for(let t of Object.keys(x7)){let r=t==="neutral"||t==="slate"||t==="gray"||t==="zinc"||t==="stone"?1e3:600,n=x7[t][r];for(let o of cet)e[`${t}-${r}-${b7(o)}`]=kr(n,o)}return e},W0n=()=>{let e={black:nI,white:Z3};for(let t of Object.keys(x7))for(let r of Y0n)e[`${t}-${r}`]=x7[t][r];return e},Fsa={...W0n(),...V0n()},Tt=(e,t)=>x7[e][t];var X0n={neutralSwatch:"neutral",brandSwatch:"blue"},Z0n={neutralSwatch:"neutral",brandSwatch:"blue"},$3={info:"blue",success:"green",alert:"yellow",danger:"red",purple:"purple",pink:"pink"},$0n=e=>e==="neutral"||e==="slate"||e==="gray"||e==="zinc"||e==="stone"?1e3:600,uet=3,_pe=e=>Math.min(1,Math.max(0,e)),e1n=e=>{let t=e.match(/^oklch\(\s*([+-]?\d*\.?\d+)\s+([+-]?\d*\.?\d+)\s+([+-]?\d*\.?\d+)(?:\s*\/\s*[+-]?\d*\.?\d+)?\s*\)$/i);return t?{l:Number(t[1]),c:Number(t[2]),h:Number(t[3])}:null},det=e=>{let t=e1n(e);if(!t)return 0;let r=t.h*Math.PI/180,n=t.c*Math.cos(r),o=t.c*Math.sin(r),a=t.l+.3963377774*n+.2158037573*o,i=t.l-.1055613458*n-.0638541728*o,s=t.l-.0894841775*n-1.291485548*o,l=a**3,c=i**3,u=s**3,d=_pe(4.0767416621*l-3.3077115913*c+.2309699292*u),A=_pe(-1.2684380046*l+2.6097574011*c-.3413193965*u),f=_pe(-.0041960863*l-.7034186147*c+1.707614701*u);return .2126*d+.7152*A+.0722*f},Aet=(e,t)=>{let r=det(e),n=det(t),o=Math.max(r,n),a=Math.min(r,n);return(o+.05)/(a+.05)},t1n=({neutralSwatch:e,accentBackground:t})=>{let r=Tt(e,25),n=Tt(e,1e3),o=Aet(r,t),a=Aet(n,t),i=o>=uet,s=a>=uet;return i&&s||i?r:s?n:r},pet=({mode:e,neutralSwatch:t,brandSwatch:r})=>{let n=e==="dark",o=t,a=$0n(r),i=r==="neutral"?n?Tt(o,25):Tt(o,1e3):Tt(r,a),s=n?Tt(o,25):Tt(o,1e3),l=n?Tt(o,50):Tt(o,1e3),c=kr(l,.6),u=kr(l,.2),d=r==="neutral"?n?Tt(o,1e3):Tt(o,25):t1n({neutralSwatch:o,accentBackground:i}),A=kr(d,.5),f=kr(d,.2),g=$3.info,m=$3.success,y=$3.alert,I=$3.danger,C=$3.purple,k=$3.pink;return{background:n?Tt(o,950):Tt(o,100),foreground:n?Tt(o,900):Tt(o,25),popoverBackground:n?Tt(o,900):Tt(o,25),sunkLight:kr(s,.02),sunk:kr(s,.04),sunkDeep:kr(s,.08),elevatedLight:kr(s,.04),elevated:kr(s,.08),elevatedStrong:kr(s,.16),elevatedIntense:kr(s,.32),overlay:n?kr(nI,.6):kr(nI,.4),highlightSubtle:kr(s,.02),highlight:kr(s,.04),highlightStrong:kr(s,.08),highlightIntense:kr(s,n?.3:.32),invertedBackground:n?Tt(o,25):Tt(o,1e3),infoBackground:kr(Tt(g,500),.12),successBackground:kr(Tt(m,600),.12),alertBackground:kr(Tt(y,500),.16),dangerBackground:kr(Tt(I,600),.12),purpleBackground:kr(Tt(C,500),.12),pinkBackground:kr(Tt(k,600),.12),textNeutralPrimary:l,textNeutralSecondary:c,textNeutralTertiary:u,textNeutralLink:l,textBrand:i,textWhite:Z3,textBlack:nI,textAccentPrimary:d,textAccentSecondary:A,textAccentTertiary:f,textSuccessPrimary:n?Tt(m,300):Tt(m,800),textSuccessInverted:Tt(m,100),textAlertPrimary:n?Tt(y,300):Tt(y,800),textAlertInverted:Tt(y,100),textDangerPrimary:n?Tt(I,300):Tt(I,700),textDangerSecondary:n?Tt(I,200):Tt(I,400),textDangerTertiary:n?Tt(I,100):Tt(I,300),textDangerInvertedPrimary:Tt(I,25),textDangerInvertedSecondary:kr(Tt(I,25),.5),textDangerInvertedTertiary:kr(Tt(I,25),.3),textInfoPrimary:n?Tt(g,300):Tt(g,800),textInfoInverted:Tt(g,100),textPinkPrimary:n?Tt(k,300):Tt(k,800),textPinkInverted:Tt(k,100),textPurplePrimary:n?Tt(C,300):Tt(C,800),textPurpleInverted:Tt(C,100),interactiveAccentDefault:i,interactiveAccentHover:kr(i,.8),interactiveAccentDisabled:kr(i,.4),interactiveAccentPressed:i,interactiveDestructiveDefault:kr(Tt(I,600),.02),interactiveDestructiveHover:kr(Tt(I,600),.08),interactiveDestructiveDisabled:kr(Tt(I,600),.02),interactiveDestructivePressed:kr(Tt(I,600),.1),interactiveDestructiveAccentDefault:Tt(I,600),interactiveDestructiveAccentHover:Tt(I,500),interactiveDestructiveAccentPressed:Tt(I,700),interactiveDestructiveAccentDisabled:kr(Tt(I,600),.4),chatUserResponseBg:kr(s,.08),chatUserResponseText:l,borderDefault:kr(s,.06),borderInteractive:kr(s,.12),borderInteractiveEmphasis:kr(s,n?.4:.3),borderInteractiveSelected:n?Tt(o,50):Tt(o,1e3),borderAccent:kr(i,n?.2:.08),borderAccentEmphasis:kr(i,n?.4:.3),borderInfo:kr(Tt(g,500),.08),borderInfoEmphasis:Tt(g,600),borderAlert:kr(Tt(y,400),.08),borderAlertEmphasis:Tt(y,600),borderSuccess:kr(Tt(m,600),.08),borderSuccessEmphasis:Tt(m,600),borderDanger:kr(Tt(I,600),.08),borderDangerEmphasis:Tt(I,600)}},r1n=pet({mode:"light",...X0n}),n1n=pet({mode:"dark",...Z0n}),KA=2,Zl=2,Yo=(e,t)=>{let r=e*t;return r===0?"0":`${r}px`},fet={space000:Yo(KA,0),space3xs:Yo(KA,1),space2xs:Yo(KA,2),spaceXs:Yo(KA,3),spaceS:Yo(KA,4),spaceSM:Yo(KA,5),spaceM:Yo(KA,6),spaceML:Yo(KA,8),spaceL:Yo(KA,9),spaceXl:Yo(KA,12),space2xl:Yo(KA,18),space3xl:Yo(KA,24),radiusNone:Yo(Zl,0),radius3xs:Yo(Zl,.5),radius2xs:Yo(Zl,1),radiusXs:Yo(Zl,2),radiusS:Yo(Zl,3),radiusM:Yo(Zl,4),radiusL:Yo(Zl,5),radiusXl:Yo(Zl,6),radius2xl:Yo(Zl,7),radius3xl:Yo(Zl,8),radius4xl:Yo(Zl,10),radius5xl:Yo(Zl,12),radius6xl:Yo(Zl,14),radius7xl:Yo(Zl,16),radius8xl:Yo(Zl,20),radius9xl:Yo(Zl,24),radiusFull:"9999px"},Rh='"Inter", sans-serif',k7='"SFMono-Regular", Menlo, monospace',ew='"Inter", sans-serif',Th='"Inter", sans-serif',bd='"Inter", sans-serif',co="-0.01em",get=({regular:e,medium:t,regularAxis:r})=>({fontBody:Rh,fontCode:k7,fontHeading:ew,fontLabel:Th,fontNumbers:bd,fontSize2xs:"10px",fontSizeXs:"12px",fontSizeSm:"14px",fontSizeMd:"16px",fontSizeLg:"18px",fontSizeXl:"20px",fontSize2xl:"24px",fontSize3xl:"28px",fontSize4xl:"32px",fontSize5xl:"36px",fontWeightRegular:e,fontWeightMedium:t,fontWeightBold:"600",fontWeightHeavy:"700",fontVariationRegular:`"wght" ${r}`,fontVariationMedium:`"wght" ${t}`,lineHeightBody:"1.5",lineHeightHeading:"1.25",lineHeightHeadingLarge:"1.1",lineHeightLabel:"1.25",lineHeightCode:"1.5",letterSpacingNormal:co,letterSpacingTight:"-0.1px",letterSpacingTighter:"-0.2px",textBodyXs:`${e} 12px/1.5 ${Rh}`,textBodyXsLetterSpacing:co,textBodyXsHeavy:`${t} 12px/1.5 ${Rh}`,textBodyXsHeavyLetterSpacing:co,textBodySm:`${e} 14px/1.5 ${Rh}`,textBodySmLetterSpacing:co,textBodySmHeavy:`${t} 14px/1.5 ${Rh}`,textBodySmHeavyLetterSpacing:co,textBodyDefault:`${e} 16px/1.5 ${Rh}`,textBodyDefaultLetterSpacing:co,textBodyDefaultHeavy:`${t} 16px/1.5 ${Rh}`,textBodyDefaultHeavyLetterSpacing:co,textBodyLg:`${e} 18px/1.5 ${Rh}`,textBodyLgLetterSpacing:co,textBodyLgHeavy:`${t} 18px/1.5 ${Rh}`,textBodyLgHeavyLetterSpacing:co,textHeadingXs:`600 16px/1.25 ${ew}`,textHeadingXsLetterSpacing:co,textHeadingSm:`600 18px/1.25 ${ew}`,textHeadingSmLetterSpacing:co,textHeadingMd:`600 24px/1.1 ${ew}`,textHeadingMdLetterSpacing:co,textHeadingLg:`600 28px/1.1 ${ew}`,textHeadingLgLetterSpacing:"-0.1px",textHeadingXl:`700 32px/1.1 ${ew}`,textHeadingXlLetterSpacing:"-0.1px",textLabelXs:`${e} 12px/1.25 ${Th}`,textLabelXsLetterSpacing:co,textLabelXsHeavy:`${t} 12px/1.25 ${Th}`,textLabelXsHeavyLetterSpacing:co,textLabelSm:`${e} 14px/1.25 ${Th}`,textLabelSmLetterSpacing:co,textLabelSmHeavy:`${t} 14px/1.25 ${Th}`,textLabelSmHeavyLetterSpacing:co,textLabelDefault:`${e} 16px/1.25 ${Th}`,textLabelDefaultLetterSpacing:co,textLabelDefaultHeavy:`${t} 16px/1.25 ${Th}`,textLabelDefaultHeavyLetterSpacing:co,textLabelLg:`${e} 18px/1.25 ${Th}`,textLabelLgLetterSpacing:co,textLabelLgHeavy:`${t} 18px/1.25 ${Th}`,textLabelLgHeavyLetterSpacing:co,textNumbersXs:`${e} 12px/1.5 ${bd}`,textNumbersXsLetterSpacing:co,textNumbersXsHeavy:`${t} 12px/1.5 ${bd}`,textNumbersXsHeavyLetterSpacing:co,textNumbersSm:`${e} 14px/1.5 ${bd}`,textNumbersSmLetterSpacing:co,textNumbersSmHeavy:`${t} 14px/1.5 ${bd}`,textNumbersSmHeavyLetterSpacing:co,textNumbersDefault:`${e} 16px/1.5 ${bd}`,textNumbersDefaultLetterSpacing:co,textNumbersDefaultHeavy:`${t} 16px/1.5 ${bd}`,textNumbersDefaultHeavyLetterSpacing:co,textNumbersLg:`${e} 18px/1.5 ${bd}`,textNumbersLgLetterSpacing:co,textNumbersLgHeavy:`${t} 18px/1.5 ${bd}`,textNumbersLgHeavyLetterSpacing:co,textNumbersHeadingSm:`600 18px/1.25 ${bd}`,textNumbersHeadingSmLetterSpacing:co,textNumbersHeadingMd:`600 24px/1.1 ${bd}`,textNumbersHeadingMdLetterSpacing:co,textNumbersHeadingLg:`600 28px/1.1 ${bd}`,textNumbersHeadingLgLetterSpacing:co,textNumbersHeadingXl:`600 32px/1.1 ${bd}`,textNumbersHeadingXlLetterSpacing:co,textCodeSm:`400 12px/1.5 ${k7}`,textCodeSmLetterSpacing:"0",textCodeSmHeavy:`700 12px/1.5 ${k7}`,textCodeSmHeavyLetterSpacing:"0",textCodeDefault:`400 14px/1.5 ${k7}`,textCodeDefaultLetterSpacing:"0",textCodeDefaultHeavy:`700 14px/1.5 ${k7}`,textCodeDefaultHeavyLetterSpacing:"0"}),o1n=get({regular:"400",medium:"560",regularAxis:"440"}),a1n=get({regular:"400",medium:"560",regularAxis:"420"}),i1n={shadow0:"none",shadowS:"0 1px 3px -2px oklch(0 0 0 / 0.02), 0 2px 5px -2px oklch(0 0 0 / 0.04)",shadowM:"0 4px 6px -2px oklch(0 0 0 / 0.025), 0 2px 2px -2px oklch(0 0 0 / 0.05)",shadowL:"0 4px 4px -2px oklch(0 0 0 / 0.05), 0 4px 8px -2px oklch(0 0 0 / 0.04)",shadowXl:"0 8px 16px -4px oklch(0 0 0 / 0.08), 0 16px 32px -6px oklch(0 0 0 / 0.12)",shadow2xl:"0 12px 24px -6px oklch(0 0 0 / 0.12), 0 24px 48px -8px oklch(0 0 0 / 0.16)",shadow3xl:"0 16px 32px -8px oklch(0 0 0 / 0.16), 0 32px 64px -12px oklch(0 0 0 / 0.22)"},s1n={shadow0:"none",shadowS:"0 1px 3px -2px oklch(0 0 0 / 0.06), 0 2px 5px -2px oklch(0 0 0 / 0.10)",shadowM:"0 4px 6px -2px oklch(0 0 0 / 0.08), 0 2px 2px -2px oklch(0 0 0 / 0.12)",shadowL:"0 4px 4px -2px oklch(0 0 0 / 0.12), 0 4px 8px -2px oklch(0 0 0 / 0.10)",shadowXl:"0 8px 16px -4px oklch(0 0 0 / 0.16), 0 16px 32px -6px oklch(0 0 0 / 0.20)",shadow2xl:"0 12px 24px -6px oklch(0 0 0 / 0.20), 0 24px 48px -8px oklch(0 0 0 / 0.24)",shadow3xl:"0 16px 32px -8px oklch(0 0 0 / 0.24), 0 32px 64px -12px oklch(0 0 0 / 0.28)"},oI=Object.freeze({...r1n,...fet,...o1n,...i1n}),Ppe=Object.freeze({...n1n,...fet,...a1n,...s1n});var Upe=["defaultChartPalette","barChartPalette","lineChartPalette","areaChartPalette","pieChartPalette","radarChartPalette","radialChartPalette","horizontalBarChartPalette"];function l1n(e){return e.replace(/([a-z])([A-Z])/g,"$1-$2").replace(/([A-Z])([A-Z])/g,"$1-$2").replace(/([a-z])(\d)/g,"$1-$2").toLowerCase()}function qj(e,t="openui"){return Object.entries(e).filter(([,r])=>typeof r=="string").map(([r,n])=>`--${t}-${l1n(r)}: ${n};`).join(`
+          `)}var c1n=new Set([...Object.keys(oI),...Upe]);function E7(e){return typeof process<"u",e}function jv(){let e=document.createElement("style"),t=window.__nonce__;return t&&(e.nonce=t),e}if(typeof document<"u"){let e="openui-defaults",t=jv();t.setAttribute("data-openui-layer-order",""),t.setAttribute("data-precedence",e),t.textContent="@layer openui-defaults;",document.head.prepend(t);let r=document.getElementById("openui-defaults");r||(r=jv(),r.id="openui-defaults",t.after(r)),r.setAttribute("data-precedence",e);let n=`@layer openui-defaults{:where(:root){${qj({...oI})}}}`;(r.textContent??"").includes(n)||r.append(n)}var u1n={data:""},d1n=e=>{if(typeof window=="object"){let t=(e?e.querySelector("#_goober"):window._goober)||Object.assign(document.createElement("style"),{innerHTML:" ",id:"_goober"});return t.nonce=window.__nonce__,t.parentNode||(e||document.head).appendChild(t),t.firstChild}return e||u1n},A1n=/(?:([\u0080-\uFFFF\w-%@]+) *:? *([^{;]+?);|([^;}{]*?) *{)|(}\s*)/g,p1n=/\/\*[^]*?\*\/|  +/g,met=/\n+/g,Jv=(e,t)=>{let r="",n="",o="";for(let a in e){let i=e[a];a[0]=="@"?a[1]=="i"?r=a+" "+i+";":n+=a[1]=="f"?Jv(i,a):a+"{"+Jv(i,a[1]=="k"?"":t)+"}":typeof i=="object"?n+=Jv(i,t?t.replace(/([^,])+/g,s=>a.replace(/([^,]*:\S+\([^)]*\))|([^,])+/g,l=>/&/.test(l)?l.replace(/&/g,s):s?s+" "+l:l)):a):i!=null&&(a=a[1]=="-"?a:a.replace(/[A-Z]/g,"-$&").toLowerCase(),o+=Jv.p?Jv.p(a,i):a+":"+i+";")}return r+(t&&o?t+"{"+o+"}":o)+n},aI={},het=e=>{if(typeof e=="object"){let t="";for(let r in e)t+=r+het(e[r]);return t}return e},f1n=(e,t,r,n,o)=>{let a=het(e),i=aI[a]||(aI[a]=(l=>{let c=0,u=11;for(;c<l.length;)u=101*u+l.charCodeAt(c++)>>>0;return"go"+u})(a));if(!aI[i]){let l=a!==e?e:(c=>{let u,d,A=[{}];for(;u=A1n.exec(c.replace(p1n,""));)u[4]?A.shift():u[3]?(d=u[3].replace(met," ").trim(),A.unshift(A[0][d]=A[0][d]||{})):A[0][u[1]]=u[2].replace(met," ").trim();return A[0]})(e);aI[i]=Jv(o?{["@keyframes "+i]:l}:l,r?"":"."+i)}let s=r&&aI.g;return r&&(aI.g=aI[i]),((l,c,u,d)=>{d?c.data=c.data.replace(d,l):c.data.indexOf(l)===-1&&(c.data=u?l+c.data:c.data+l)})(aI[i],t,n,s),i},g1n=(e,t,r)=>e.reduce((n,o,a)=>{let i=t[a];if(i&&i.call){let s=i(r),l=s&&s.props&&s.props.className||/^go/.test(s)&&s;i=l?"."+l:s&&typeof s=="object"?s.props?"":Jv(s,""):s===!1?"":s}return n+o+(i??"")},"");function w7(e){let t=this||{},r=e.call?e(t.p):e;return f1n(r.unshift?r.raw?g1n(r,[].slice.call(arguments,1),t.p):r.reduce((n,o)=>Object.assign(n,o&&o.call?o(t.p):o),{}):r,d1n(t.target),t.g,t.o,t.k)}w7.bind({g:1});w7.bind({k:1});var Iet="openui-styles";var m1n=Symbol.for("@openuidev/react-components/styles"),xd=globalThis[m1n]??={rules:"",written:0,emitted:!1,emittedLayer:void 0,scheduled:!1,layer:void 0},h1n=()=>typeof window=="object",I1n=(e,t=xd.layer)=>t&&e?`@layer ${t}{${e}}`:e;function y1n(){xd.scheduled=!1;let e=xd.rules.slice(xd.written);if(xd.written=xd.rules.length,!e)return;let t=document.getElementById(Iet);if(!t){t=jv(),t.id=Iet;let n=document.getElementById("openui-defaults");n?n.after(t):document.head.prepend(t)}let r=window.__nonce__;r&&t.nonce!==r&&(t.nonce=r),t.append(I1n(e)),xd.emitted=!0,xd.emittedLayer=xd.layer}var Gpe={get data(){return xd.rules},set data(e){xd.rules=e,h1n()&&!xd.scheduled&&(xd.scheduled=!0,queueMicrotask(y1n))}},yet={querySelector:()=>({parentNode:!0,firstChild:Gpe}),get data(){return Gpe.data},set data(e){Gpe.data=e}},zpe=w7.bind({target:yet}),C1n=w7.bind({target:yet,k:1});var Pye={"a-arrow-down":()=>Promise.resolve().then(()=>(Qet(),Bet)),"a-arrow-up":()=>Promise.resolve().then(()=>(Net(),Met)),"a-large-small":()=>Promise.resolve().then(()=>(Tet(),Ret)),accessibility:()=>Promise.resolve().then(()=>(_et(),Oet)),activity:()=>Promise.resolve().then(()=>(Get(),Uet)),"air-vent":()=>Promise.resolve().then(()=>(qet(),Het)),airplay:()=>Promise.resolve().then(()=>(Jet(),jet)),"alarm-clock-check":()=>Promise.resolve().then(()=>(jpe(),Kpe)),"alarm-check":()=>Promise.resolve().then(()=>(jpe(),Kpe)),"alarm-clock-minus":()=>Promise.resolve().then(()=>(Ype(),Jpe)),"alarm-minus":()=>Promise.resolve().then(()=>(Ype(),Jpe)),"alarm-clock-off":()=>Promise.resolve().then(()=>(Zet(),Xet)),"alarm-clock-plus":()=>Promise.resolve().then(()=>(Wpe(),Vpe)),"alarm-plus":()=>Promise.resolve().then(()=>(Wpe(),Vpe)),"alarm-clock":()=>Promise.resolve().then(()=>(rtt(),ttt)),"alarm-smoke":()=>Promise.resolve().then(()=>(att(),ott)),album:()=>Promise.resolve().then(()=>(ltt(),stt)),"align-center-horizontal":()=>Promise.resolve().then(()=>(dtt(),utt)),"align-center-vertical":()=>Promise.resolve().then(()=>(ftt(),ptt)),"align-end-horizontal":()=>Promise.resolve().then(()=>(htt(),mtt)),"align-end-vertical":()=>Promise.resolve().then(()=>(Ctt(),ytt)),"align-horizontal-distribute-center":()=>Promise.resolve().then(()=>(xtt(),btt)),"align-horizontal-distribute-end":()=>Promise.resolve().then(()=>(wtt(),Ett)),"align-horizontal-distribute-start":()=>Promise.resolve().then(()=>(Qtt(),Stt)),"align-horizontal-justify-center":()=>Promise.resolve().then(()=>(Ntt(),Mtt)),"align-horizontal-justify-end":()=>Promise.resolve().then(()=>(Ttt(),Rtt)),"align-horizontal-justify-start":()=>Promise.resolve().then(()=>(_tt(),Ott)),"align-horizontal-space-around":()=>Promise.resolve().then(()=>(Gtt(),Utt)),"align-horizontal-space-between":()=>Promise.resolve().then(()=>(qtt(),Htt)),"align-start-horizontal":()=>Promise.resolve().then(()=>(Jtt(),jtt)),"align-start-vertical":()=>Promise.resolve().then(()=>(Wtt(),Vtt)),"align-vertical-distribute-center":()=>Promise.resolve().then(()=>($tt(),Ztt)),"align-vertical-distribute-end":()=>Promise.resolve().then(()=>(rrt(),trt)),"align-vertical-distribute-start":()=>Promise.resolve().then(()=>(art(),ort)),"align-vertical-justify-center":()=>Promise.resolve().then(()=>(lrt(),srt)),"align-vertical-justify-end":()=>Promise.resolve().then(()=>(drt(),urt)),"align-vertical-justify-start":()=>Promise.resolve().then(()=>(frt(),prt)),"align-vertical-space-around":()=>Promise.resolve().then(()=>(hrt(),mrt)),"align-vertical-space-between":()=>Promise.resolve().then(()=>(Crt(),yrt)),ambulance:()=>Promise.resolve().then(()=>(xrt(),brt)),ampersand:()=>Promise.resolve().then(()=>(wrt(),Ert)),ampersands:()=>Promise.resolve().then(()=>(Qrt(),Srt)),amphora:()=>Promise.resolve().then(()=>(Nrt(),Mrt)),anchor:()=>Promise.resolve().then(()=>(Trt(),Rrt)),angry:()=>Promise.resolve().then(()=>(_rt(),Ort)),annoyed:()=>Promise.resolve().then(()=>(Grt(),Urt)),antenna:()=>Promise.resolve().then(()=>(qrt(),Hrt)),anvil:()=>Promise.resolve().then(()=>(Jrt(),jrt)),aperture:()=>Promise.resolve().then(()=>(Wrt(),Vrt)),"app-window-mac":()=>Promise.resolve().then(()=>($rt(),Zrt)),"app-window":()=>Promise.resolve().then(()=>(rnt(),tnt)),apple:()=>Promise.resolve().then(()=>(ant(),ont)),"archive-restore":()=>Promise.resolve().then(()=>(lnt(),snt)),"archive-x":()=>Promise.resolve().then(()=>(dnt(),unt)),archive:()=>Promise.resolve().then(()=>(fnt(),pnt)),armchair:()=>Promise.resolve().then(()=>(hnt(),mnt)),"arrow-big-down-dash":()=>Promise.resolve().then(()=>(Cnt(),ynt)),"arrow-big-down":()=>Promise.resolve().then(()=>(xnt(),bnt)),"arrow-big-left-dash":()=>Promise.resolve().then(()=>(wnt(),Ent)),"arrow-big-left":()=>Promise.resolve().then(()=>(Qnt(),Snt)),"arrow-big-right-dash":()=>Promise.resolve().then(()=>(Nnt(),Mnt)),"arrow-big-right":()=>Promise.resolve().then(()=>(Tnt(),Rnt)),"arrow-big-up-dash":()=>Promise.resolve().then(()=>(_nt(),Ont)),"arrow-big-up":()=>Promise.resolve().then(()=>(Gnt(),Unt)),"arrow-down-0-1":()=>Promise.resolve().then(()=>(Zpe(),Xpe)),"arrow-down-01":()=>Promise.resolve().then(()=>(Zpe(),Xpe)),"arrow-down-1-0":()=>Promise.resolve().then(()=>(efe(),$pe)),"arrow-down-10":()=>Promise.resolve().then(()=>(efe(),$pe)),"arrow-down-a-z":()=>Promise.resolve().then(()=>(rfe(),tfe)),"arrow-down-az":()=>Promise.resolve().then(()=>(rfe(),tfe)),"arrow-down-from-line":()=>Promise.resolve().then(()=>(Jnt(),jnt)),"arrow-down-left":()=>Promise.resolve().then(()=>(Wnt(),Vnt)),"arrow-down-narrow-wide":()=>Promise.resolve().then(()=>($nt(),Znt)),"arrow-down-right":()=>Promise.resolve().then(()=>(rot(),tot)),"arrow-down-to-dot":()=>Promise.resolve().then(()=>(aot(),oot)),"arrow-down-to-line":()=>Promise.resolve().then(()=>(lot(),sot)),"arrow-down-up":()=>Promise.resolve().then(()=>(dot(),uot)),"arrow-down-wide-narrow":()=>Promise.resolve().then(()=>(ofe(),nfe)),"sort-desc":()=>Promise.resolve().then(()=>(ofe(),nfe)),"arrow-down-z-a":()=>Promise.resolve().then(()=>(ife(),afe)),"arrow-down-za":()=>Promise.resolve().then(()=>(ife(),afe)),"arrow-down":()=>Promise.resolve().then(()=>(mot(),got)),"arrow-left-from-line":()=>Promise.resolve().then(()=>(yot(),Iot)),"arrow-left-right":()=>Promise.resolve().then(()=>(bot(),vot)),"arrow-left-to-line":()=>Promise.resolve().then(()=>(Eot(),kot)),"arrow-left":()=>Promise.resolve().then(()=>(sfe(),Bot)),"arrow-right-from-line":()=>Promise.resolve().then(()=>(Dot(),Qot)),"arrow-right-left":()=>Promise.resolve().then(()=>(Lot(),Not)),"arrow-right-to-line":()=>Promise.resolve().then(()=>(Fot(),Tot)),"arrow-right":()=>Promise.resolve().then(()=>(Pot(),_ot)),"arrow-up-0-1":()=>Promise.resolve().then(()=>(cfe(),lfe)),"arrow-up-01":()=>Promise.resolve().then(()=>(cfe(),lfe)),"arrow-up-1-0":()=>Promise.resolve().then(()=>(dfe(),ufe)),"arrow-up-10":()=>Promise.resolve().then(()=>(dfe(),ufe)),"arrow-up-a-z":()=>Promise.resolve().then(()=>(pfe(),Afe)),"arrow-up-az":()=>Promise.resolve().then(()=>(pfe(),Afe)),"arrow-up-down":()=>Promise.resolve().then(()=>(Kot(),qot)),"arrow-up-from-dot":()=>Promise.resolve().then(()=>(Yot(),Jot)),"arrow-up-from-line":()=>Promise.resolve().then(()=>(Xot(),Wot)),"arrow-up-left":()=>Promise.resolve().then(()=>(eat(),$ot)),"arrow-up-narrow-wide":()=>Promise.resolve().then(()=>(gfe(),ffe)),"sort-asc":()=>Promise.resolve().then(()=>(gfe(),ffe)),"arrow-up-right":()=>Promise.resolve().then(()=>(oat(),nat)),"arrow-up-to-line":()=>Promise.resolve().then(()=>(sat(),iat)),"arrow-up-wide-narrow":()=>Promise.resolve().then(()=>(uat(),cat)),"arrow-up-z-a":()=>Promise.resolve().then(()=>(hfe(),mfe)),"arrow-up-za":()=>Promise.resolve().then(()=>(hfe(),mfe)),"arrow-up":()=>Promise.resolve().then(()=>(Ife(),pat)),"arrows-up-from-line":()=>Promise.resolve().then(()=>(mat(),gat)),asterisk:()=>Promise.resolve().then(()=>(yat(),Iat)),"at-sign":()=>Promise.resolve().then(()=>(bat(),vat)),atom:()=>Promise.resolve().then(()=>(Eat(),kat)),"audio-lines":()=>Promise.resolve().then(()=>(Sat(),Bat)),"audio-waveform":()=>Promise.resolve().then(()=>(Mat(),Dat)),award:()=>Promise.resolve().then(()=>(Rat(),Lat)),axe:()=>Promise.resolve().then(()=>(Oat(),Fat)),"axis-3d":()=>Promise.resolve().then(()=>(Cfe(),yfe)),"axis-3-d":()=>Promise.resolve().then(()=>(Cfe(),yfe)),baby:()=>Promise.resolve().then(()=>(Gat(),Uat)),backpack:()=>Promise.resolve().then(()=>(qat(),Hat)),"badge-alert":()=>Promise.resolve().then(()=>(Jat(),jat)),"badge-cent":()=>Promise.resolve().then(()=>(Wat(),Vat)),"badge-check":()=>Promise.resolve().then(()=>(bfe(),vfe)),verified:()=>Promise.resolve().then(()=>(bfe(),vfe)),"badge-dollar-sign":()=>Promise.resolve().then(()=>(eit(),$at)),"badge-euro":()=>Promise.resolve().then(()=>(nit(),rit)),"badge-indian-rupee":()=>Promise.resolve().then(()=>(iit(),ait)),"badge-info":()=>Promise.resolve().then(()=>(cit(),lit)),"badge-japanese-yen":()=>Promise.resolve().then(()=>(Ait(),dit)),"badge-minus":()=>Promise.resolve().then(()=>(git(),fit)),"badge-percent":()=>Promise.resolve().then(()=>(Iit(),hit)),"badge-plus":()=>Promise.resolve().then(()=>(vit(),Cit)),"badge-pound-sterling":()=>Promise.resolve().then(()=>(kit(),xit)),"badge-question-mark":()=>Promise.resolve().then(()=>(kfe(),xfe)),"badge-help":()=>Promise.resolve().then(()=>(kfe(),xfe)),"badge-russian-ruble":()=>Promise.resolve().then(()=>(Sit(),Bit)),"badge-swiss-franc":()
