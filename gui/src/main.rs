@@ -218,37 +218,16 @@ pub fn single_instance_action(existing_port: Option<u16>, window_shown: bool) ->
 /// their own frames only while moving (dashboard), never a busy loop.
 pub fn repaint_interval_ms(running: bool) -> u64 { if running { 500 } else { 1000 } }
 
-/// Renderer attempts. ROOT-CAUSE HYPOTHESIS for "in Task Manager, no GUI"
-/// on the user's Acer Nitro (Ryzen 7 260 / Radeon 780M, Win11): glow =
-/// OpenGL via glutin; AMD Windows OpenGL drivers are a known hang/no-window
-/// source, and a hang inside run_native never returns an Err to fall back
-/// from. So on Windows the FIRST attempt is now wgpu/DX12 (native path),
-/// then glow, then wgpu software adapter (WARP/CPU). `--renderer=glow|
-/// wgpu|software` forces one. Fallback only fires if an attempt returns
-/// Err before any frame was painted.
+/// Renderer: glow (OpenGL) ONLY. wgpu attempt removed 2026-12-28: user
+/// panic "No wgpu backend feature enabled" (eframe wgpu feature without
+/// backend). Glow already proved window creation on user PC (log: window
+/// created, focused=false = behind). --renderer=anything still glow.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum RendererChoice { Wgpu, Glow, Software }
+pub enum RendererChoice { Glow }
 impl RendererChoice {
-    pub fn label(self) -> &'static str {
-        match self { Self::Wgpu => "wgpu (DX12 on Windows)", Self::Glow => "glow (OpenGL)", Self::Software => "software (wgpu CPU/WARP adapter)" }
-    }
+    pub fn label(self) -> &'static str { "glow (OpenGL)" }
 }
-pub fn renderer_attempts(args: &[String]) -> Vec<RendererChoice> {
-    for a in args {
-        if let Some(v) = a.strip_prefix("--renderer=") {
-            return match v.to_lowercase().as_str() {
-                "glow" | "opengl" | "gl" => vec![RendererChoice::Glow],
-                "software" | "cpu" | "warp" => vec![RendererChoice::Software],
-                _ => vec![RendererChoice::Wgpu],
-            };
-        }
-    }
-    if cfg!(target_os = "windows") {
-        vec![RendererChoice::Wgpu, RendererChoice::Glow, RendererChoice::Software]
-    } else {
-        vec![RendererChoice::Glow, RendererChoice::Wgpu, RendererChoice::Software]
-    }
-}
+pub fn renderer_attempts(_args: &[String]) -> Vec<RendererChoice> { vec![RendererChoice::Glow] }
 fn checkpoint(n: u8, msg: &str) { write_log(&format!("STARTUP[{n}] {msg}")); }
 
 // ---------- app ----------
@@ -760,28 +739,9 @@ fn native_options(choice: RendererChoice) -> eframe::NativeOptions {
     let mut options = eframe::NativeOptions {
         viewport, centered: true, persist_window: false, ..Default::default()
     };
-    match choice {
-        RendererChoice::Glow => {
-            options.renderer = eframe::Renderer::Glow;
-            options.hardware_acceleration = eframe::HardwareAcceleration::Preferred;
-        }
-        RendererChoice::Wgpu | RendererChoice::Software => {
-            options.renderer = eframe::Renderer::Wgpu;
-            if choice == RendererChoice::Software {
-                options.hardware_acceleration = eframe::HardwareAcceleration::Off;
-                // Force CPU/WARP adapter: no GPU driver in the path at all.
-                let mut setup = eframe::egui_wgpu::WgpuSetupCreateNew::default();
-                setup.native_adapter_selector = Some(std::sync::Arc::new(|adapters, _surface| {
-                    adapters.iter()
-                        .find(|a| a.get_info().device_type == eframe::wgpu::DeviceType::Cpu)
-                        .cloned()
-                        .or_else(|| adapters.first().cloned())
-                        .ok_or_else(|| "no wgpu adapter".to_string())
-                }));
-                options.wgpu_options.wgpu_setup = eframe::egui_wgpu::WgpuSetup::CreateNew(setup);
-            }
-        }
-    }
+    let _ = choice;
+    options.renderer = eframe::Renderer::Glow;
+    options.hardware_acceleration = eframe::HardwareAcceleration::Preferred;
     options
 }
 
@@ -792,7 +752,7 @@ fn main() {
     if args.iter().any(|a| a=="--smoke") { write_log("smoke ok: early log works, exiting before GUI"); return; }
     let debug = args.iter().any(|a| a=="--debug") || std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join("dpspulse-debug.txt").exists())).unwrap_or(false);
     if debug { rfd::MessageDialog::new().set_title("DPSPULSE starting [1]").set_description("Checkpoint 1: exe started OK.\nLog: dpspulse.log beside exe + Desktop.\nClick OK, GUI window should appear.").show(); }
-    std::panic::set_hook(Box::new(|info| { write_log(&format!("PANIC: {info}")); let _ = rfd::MessageDialog::new().set_title("DPSPULSE crashed").set_description(format!("{info}\n\nLog: dpspulse.log beside exe")).set_level(rfd::MessageLevel::Error).show(); }));
+    std::panic::set_hook(Box::new(|info| { write_log(&format!("PANIC (caught, fallback/final dialog follows): {info}")); }));
     checkpoint(2, "panic hook + config paths ready; overlay OFF by default (no auto viewport)");
     // Single instance: second launch focuses existing window, exits quietly
     // ONLY if that window was actually shown.
@@ -831,7 +791,7 @@ fn main() {
                 write_log("WATCHDOG: no GUI frame after 8s — window/renderer stuck. Report dpspulse.log STARTUP lines.");
                 rfd::MessageDialog::new()
                     .set_title("DPSPULSE window is stuck")
-                    .set_description("DPSPULSE is running but its window did not paint within 8 seconds.\n\n1) End DPSPULSE.exe in Task Manager\n2) Send dpspulse.log (next to DPSPULSE.exe, also on Desktop) — the STARTUP[..] lines\n3) Try launching with: DPSPULSE.exe --renderer=software")
+                    .set_description("DPSPULSE is running but its window did not paint within 8 seconds.\n\n1) End DPSPULSE.exe in Task Manager\n2) Send dpspulse.log (next to DPSPULSE.exe, also on Desktop) — the STARTUP[..] lines\n3) Send the STARTUP lines from dpspulse.log")
                     .set_level(rfd::MessageLevel::Error)
                     .show();
             }
@@ -883,7 +843,7 @@ fn main() {
         write_log(&format!("all renderer attempts failed: {e}"));
         rfd::MessageDialog::new()
             .set_title("DPSPULSE could not start")
-            .set_description(format!("{e}\n\nTried wgpu/DX12, OpenGL and software rendering.\nSend dpspulse.log (next to DPSPULSE.exe, also on Desktop)."))
+            .set_description(format!("{e}\n\nTried OpenGL (glow) rendering.\nSend dpspulse.log (next to DPSPULSE.exe, also on Desktop)."))
             .set_level(rfd::MessageLevel::Error)
             .show();
     }
@@ -920,16 +880,10 @@ mod tests {
         assert_eq!(repaint_interval_ms(false), 1000);
     }
     #[test]
-    fn renderer_attempts_order_and_override() {
-        let none: Vec<String> = vec![];
-        let a = renderer_attempts(&none);
-        assert_eq!(a.len(), 3);
-        assert_eq!(a[2], RendererChoice::Software); // software always last fallback
-        #[cfg(target_os = "windows")]
-        assert_eq!(a[0], RendererChoice::Wgpu); // DX12 first, not AMD OpenGL
-        assert_eq!(renderer_attempts(&["--renderer=glow".into()]), vec![RendererChoice::Glow]);
-        assert_eq!(renderer_attempts(&["--renderer=software".into()]), vec![RendererChoice::Software]);
-        assert_eq!(renderer_attempts(&["--renderer=wgpu".into()]), vec![RendererChoice::Wgpu]);
+    fn renderer_attempts_glow_only() {
+        assert_eq!(renderer_attempts(&[]), vec![RendererChoice::Glow]);
+        assert_eq!(renderer_attempts(&["--renderer=wgpu".into()]), vec![RendererChoice::Glow]);
+        assert_eq!(renderer_attempts(&["--renderer=software".into()]), vec![RendererChoice::Glow]);
     }
     #[test]
     fn config_dir_uses_appdata() {
