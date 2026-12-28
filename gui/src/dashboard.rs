@@ -75,6 +75,9 @@ pub struct DashState {
     last_frame: Instant,
     dt: f32,
     pub export_msg: Option<String>,
+    pub sort_key: &'static str,
+    pub sort_asc: bool,
+    pub pets_included: bool,
 }
 impl Default for DashState {
     fn default() -> Self { Self { tab: Tab::Players, segment: SegmentMode::Encounter,
@@ -83,7 +86,8 @@ impl Default for DashState {
         show_cats: SHOW_CATS.iter().map(|(_, c)| *c).collect(),
         rot_zoom: 1.0, anim_start: Instant::now(), last_tab: Tab::Players,
         had_data: false, card_idx: 0, tweens: HashMap::new(),
-        last_frame: Instant::now(), dt: 0.016, export_msg: None } }
+        last_frame: Instant::now(), dt: 0.016, export_msg: None,
+        sort_key: "Damage", sort_asc: false, pets_included: true } }
 }
 
 /// Owned snapshot cloned from the aggregator (lock held only for the clone).
@@ -248,6 +252,26 @@ pub fn positioning(p: &PlayerStats) -> Positioning {
     out
 }
 
+/// Party sort (NW Hub sortable columns), pure + tested.
+pub fn sort_players(players: &mut [PlayerStats], snap: &Snap, key: &str, asc: bool) {
+    let val = |p: &PlayerStats| -> f64 {
+        let span = (p.last_t - p.first_t).max(1.0);
+        match key {
+            "DPS" => p.damage / span,
+            "Combat DPS" => snap.combat_dps(p.damage),
+            "Hits" => p.hits as f64,
+            "Crit" => p.crit_rate(),
+            "CA" => p.ca_rate(),
+            "Deaths" => p.deaths as f64,
+            "Duration" => p.last_t - p.first_t,
+            _ => p.damage,
+        }
+    };
+    players.sort_by(|a, b| {
+        let ord = val(a).partial_cmp(&val(b)).unwrap_or(std::cmp::Ordering::Equal);
+        if asc { ord } else { ord.reverse() }
+    });
+}
 pub fn rotation_visible(category: &str, show: &HashSet<&'static str>) -> bool {
     show.contains(category)
 }
@@ -362,13 +386,17 @@ fn decode_png(bytes: &[u8]) -> Option<egui::ColorImage> {
 }
 
 impl DashState {
-    fn icon(&mut self, ui: &mut egui::Ui, key: &str, size: f32) {
+    fn icon_texture(&mut self, ui: &egui::Ui, key: &str) -> Option<egui::TextureId> {
         if !self.textures.contains_key(key) {
             let tex = crate::icons::icon_png(key)
                 .and_then(decode_png)
                 .map(|img| ui.ctx().load_texture(key.to_string(), img, egui::TextureOptions::LINEAR));
             self.textures.insert(key.to_string(), tex);
         }
+        self.textures.get(key).and_then(|t| t.as_ref()).map(|t| t.id())
+    }
+    fn icon(&mut self, ui: &mut egui::Ui, key: &str, size: f32) {
+        let _ = self.icon_texture(ui, key);
         match self.textures.get(key).and_then(|t| t.as_ref()) {
             Some(t) => { ui.add(egui::Image::new((t.id(), egui::vec2(size, size))).corner_radius(6)); }
             None => {
@@ -435,6 +463,39 @@ fn caption(ui: &mut egui::Ui, t: &str) {
     ui.label(egui::RichText::new(t.to_uppercase()).size(11.0).strong().color(MUTED));
 }
 fn muted(ui: &mut egui::Ui, t: String) { ui.label(egui::RichText::new(t).size(12.0).color(MUTED)); }
+/// No-wrap label: table headers/numbers must NEVER wrap letter-by-letter
+/// (screenshot bug: vertical stacks in right-to-left layout got ~0 width).
+fn nowrap(ui: &mut egui::Ui, t: impl Into<String>, size: f32, color: egui::Color32, strong: bool) {
+    let mut rt = egui::RichText::new(t.into()).size(size).color(color);
+    if strong { rt = rt.strong(); }
+    ui.add(egui::Label::new(rt).wrap_mode(egui::TextWrapMode::Extend));
+}
+fn trunc_label(ui: &mut egui::Ui, t: impl Into<String>, size: f32, color: egui::Color32, strong: bool) {
+    let mut rt = egui::RichText::new(t.into()).size(size).color(color);
+    if strong { rt = rt.strong(); }
+    ui.add(egui::Label::new(rt).truncate());
+}
+/// Fixed table columns (label, width) right-aligned from rect right edge.
+/// Pure + tested: columns never overlap, total fits or caller hides extras.
+pub fn fixed_columns(right: f32, cols: &[(&str, f32)]) -> Vec<(String, f32, f32)> {
+    let mut x = right;
+    let mut out = Vec::new();
+    for (label, w) in cols.iter().rev() {
+        x -= w;
+        out.push((label.to_string(), x, x + w));
+    }
+    out.reverse();
+    out
+}
+/// Which optional Party columns fit at this card width (name keeps >=230px).
+pub fn party_columns(width: f32) -> Vec<(&'static str, f32)> {
+    let mut cols = vec![("Damage", 104.0), ("DPS", 92.0), ("Combat DPS", 118.0)];
+    if width >= 840.0 { cols.push(("Hits", 92.0)); }
+    if width >= 1020.0 { cols.push(("Crit", 92.0)); cols.push(("CA", 84.0)); }
+    if width >= 1120.0 { cols.push(("Deaths", 84.0)); }
+    cols.push(("Duration", 84.0));
+    cols
+}
 fn bar(ui: &mut egui::Ui, frac: f64, color: egui::Color32) {
     let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width().max(40.0), 6.0), egui::Sense::hover());
     let p = ui.painter();
@@ -701,7 +762,7 @@ pub fn segments(snap: &Snap, mode: SegmentMode) -> Vec<(String, f64, f64, f64, b
 
 pub fn tab_bar(ui: &mut egui::Ui, st: &mut DashState, snap: Option<&Snap>) {
     let (np, ne) = snap.map(|s| (s.players.len(), s.encounters.len())).unwrap_or((0, 0));
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 10.0;
         for (tab, label) in [(Tab::Players, format!("Players ({np})")),
                              (Tab::Compare, "Compare".to_string()),
@@ -870,49 +931,68 @@ fn dashboard(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap, live_status: &s
 }
 
 /// One hoverable player row (NW Hub Party Overview); true when clicked.
+/// FIXED painter columns — no egui flow layout, so headers/numbers can
+/// never collapse into vertical letters or overflow the card (screenshot bug).
 fn player_row(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap, i: usize, p: &PlayerStats) -> bool {
     let class = class_of(p);
     let span = (p.last_t - p.first_t).max(1.0);
     let width = ui.available_width();
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, 54.0), egui::Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, 56.0), egui::Sense::click());
     let bg = if resp.hovered() { HOVER_BG } else if i % 2 == 1 { ZEBRA } else { SURFACE };
-    ui.painter().rect_filled(rect, 10.0, bg);
+    let painter = ui.painter_at(rect);
+    painter.rect_filled(rect, 10.0, bg);
     if resp.hovered() { ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand); }
-    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(egui::vec2(12.0, 6.0))));
-    child.horizontal(|ui| {
-        ui.label(egui::RichText::new(format!("{}", i + 1)).size(12.0).color(MUTED));
-        ui.add_space(6.0);
-        st.class_icon(ui, class);
-        ui.vertical(|ui| {
-            ui.label(egui::RichText::new(&p.name).size(14.0).strong().color(ACCENT));
-            muted(ui, format!("{class}{}", if p.handle.is_empty() { String::new() } else { format!(" · @{}", p.handle) }));
-        });
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.spacing_mut().item_spacing.x = 22.0;
-            muted(ui, fmt_dur(p.last_t - p.first_t));
-            muted(ui, format!("{} deaths", p.deaths));
-            muted(ui, format!("CA {:.1}%", p.ca_rate() * 100.0));
-            muted(ui, format!("Crit {:.1}%", p.crit_rate() * 100.0));
-            muted(ui, format!("{} hits", fmt_full(p.hits as f64)));
-            ui.vertical(|ui| {
-                caption(ui, "Combat DPS");
-                ui.label(egui::RichText::new(fmt_short(snap.combat_dps(p.damage))).size(15.0).strong());
-            });
-            ui.vertical(|ui| {
-                caption(ui, "DPS");
-                ui.label(egui::RichText::new(fmt_short(p.damage / span)).size(14.0));
-            });
-            ui.vertical(|ui| {
-                caption(ui, "Damage");
-                ui.label(egui::RichText::new(fmt_short(p.damage)).size(14.0).strong());
-            });
-        });
-    });
+    let cols = fixed_columns(rect.right() - 16.0, &party_columns(width));
+    let name_right = cols.first().map(|c| c.1 - 16.0).unwrap_or(rect.right() - 16.0);
+    // rank + class icon + name/handle, clipped to the name column
+    painter.text(egui::pos2(rect.left() + 16.0, rect.center().y),
+        egui::Align2::LEFT_CENTER, format!("{}", i + 1),
+        egui::FontId::proportional(12.0), MUTED);
+    let icon_rect = egui::Rect::from_min_size(
+        egui::pos2(rect.left() + 44.0, rect.center().y - 16.0), egui::vec2(32.0, 32.0));
+    match st.icon_texture(ui, &format!("classes-{}", norm(class))) {
+        Some(id) => { painter.image(id, icon_rect,
+            egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+            egui::Color32::WHITE); }
+        None => { painter.rect_filled(icon_rect, 6.0, egui::Color32::from_rgb(238, 242, 255)); }
+    }
+    let name_x = rect.left() + 88.0;
+    let clip = egui::Rect::from_min_max(egui::pos2(name_x, rect.top()),
+        egui::pos2(name_right.max(name_x + 40.0), rect.bottom()));
+    let np = painter.with_clip_rect(clip);
+    np.text(egui::pos2(name_x, rect.top() + 18.0), egui::Align2::LEFT_CENTER,
+        &p.name, egui::FontId::proportional(15.0), ACCENT);
+    let sub = if p.handle.is_empty() { class.to_string() }
+              else { format!("{class} · @{}", p.handle) };
+    np.text(egui::pos2(name_x, rect.top() + 38.0), egui::Align2::LEFT_CENTER,
+        sub, egui::FontId::proportional(12.0), MUTED);
+    // numeric columns: caption above value, right-aligned in fixed slots
+    let value = |label: &str| -> (String, bool) {
+        match label {
+            "Damage" => (fmt_short(p.damage), true),
+            "DPS" => (fmt_short(p.damage / span), false),
+            "Combat DPS" => (fmt_short(snap.combat_dps(p.damage)), true),
+            "Hits" => (fmt_full(p.hits as f64), false),
+            "Crit" => (format!("{:.1}%", p.crit_rate() * 100.0), false),
+            "CA" => (format!("{:.1}%", p.ca_rate() * 100.0), false),
+            "Deaths" => (format!("{}", p.deaths), false),
+            _ => (fmt_dur(p.last_t - p.first_t), false),
+        }
+    };
+    for (label, _x0, x1) in &cols {
+        painter.text(egui::pos2(x1 - 8.0, rect.top() + 16.0), egui::Align2::RIGHT_CENTER,
+            label.to_uppercase(), egui::FontId::proportional(10.0), MUTED);
+        let (v, strong) = value(label);
+        painter.text(egui::pos2(x1 - 8.0, rect.top() + 38.0), egui::Align2::RIGHT_CENTER,
+            v, egui::FontId::proportional(if strong { 16.0 } else { 14.0 }), INK);
+    }
     resp.on_hover_text("Open player detail").clicked()
 }
 
 fn players(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap) {
+    let fill_h = (ui.available_height() - 4.0).clamp(320.0, 2400.0);
     card_frame(ui, st.card_progress(), |ui| {
+        ui.set_min_height(fill_h);
         ui.horizontal(|ui| {
             heading(ui, &format!("Party Overview ({})", snap.players.len()));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -921,14 +1001,39 @@ fn players(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap) {
             });
         });
         muted(ui, "Combat DPS = damage / total encounter time (labelled, one denominator everywhere). DPS = damage / wall-clock span incl. idle. Click a player for full attack breakdown.".into());
+        ui.add_space(8.0);
+        ui.horizontal_wrapped(|ui| {
+            caption(ui, "Sort");
+            for key in ["Damage", "DPS", "Combat DPS", "Hits", "Crit", "CA", "Deaths", "Duration"] {
+                let sel = st.sort_key == key;
+                let label = if sel { format!("{key} {}", if st.sort_asc { "↑" } else { "↓" }) } else { key.to_string() };
+                if chip(ui, &label, sel) {
+                    if sel { st.sort_asc = !st.sort_asc; } else { st.sort_key = key; st.sort_asc = false; }
+                }
+            }
+        });
         ui.add_space(10.0);
         if snap.players.is_empty() {
             muted(ui, "Waiting for combat — /combatlog 1 in game, then fight.".into());
         }
+        let mut rows: Vec<PlayerStats> = snap.players.clone();
+        sort_players(&mut rows, snap, st.sort_key, st.sort_asc);
         let mut clicked: Option<String> = None;
-        for (i, p) in snap.players.iter().enumerate() {
+        for (i, p) in rows.iter().enumerate() {
             if player_row(ui, st, snap, i, p) { clicked = Some(p.name.clone()); }
             ui.add_space(2.0);
+        }
+        if !rows.is_empty() {
+            ui.add_space(8.0);
+            ui.separator();
+            ui.horizontal(|ui| {
+                nowrap(ui, format!("Party total · {} players", rows.len()), 13.0, INK, true);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    nowrap(ui, format!("{} hits", fmt_full(rows.iter().map(|p| p.hits).sum::<u64>() as f64)), 12.0, MUTED, false);
+                    nowrap(ui, format!("{} Combat DPS", fmt_short(snap.combat_dps(snap.party_damage()))), 13.0, INK, true);
+                    nowrap(ui, fmt_short(snap.party_damage()), 14.0, INK, true);
+                });
+            });
         }
         if let Some(name) = clicked { st.selected_player = Some(name); }
         if st.split_pets {
@@ -937,7 +1042,7 @@ fn players(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap) {
             for ((owner, pet), s) in &snap.pets {
                 ui.horizontal(|ui| {
                     ui.label("🐾");
-                    ui.label(egui::RichText::new(format!("{pet} ({owner})")).size(13.0));
+                    trunc_label(ui, format!("{pet} ({owner})"), 13.0, INK, false);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         muted(ui, format!("{} hits · Crit {:.1}% · CA {:.1}% · {}",
                             fmt_full(s.hits as f64),
@@ -982,7 +1087,7 @@ fn compare(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap) {
                 let mut checked = selected;
                 ui.checkbox(&mut checked, "");
                 st.class_icon(ui, class_of(p));
-                ui.label(egui::RichText::new(&p.name).size(14.0).strong());
+                trunc_label(ui, p.name.clone(), 14.0, INK, true);
                 muted(ui, class_of(p).to_string());
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     muted(ui, format!("Crit {:.1}% · CA {:.1}%", p.crit_rate() * 100.0, p.ca_rate() * 100.0));
@@ -1073,22 +1178,23 @@ fn compare(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap) {
         ui.add_space(8.0);
         let mut cats: Vec<&'static str> = Vec::new();
         for p in &chosen { for (c, _) in category_totals(p) { if !cats.contains(&c) { cats.push(c); } } }
+        egui::ScrollArea::horizontal().id_salt("compare-cats-scroll").show(ui, |ui| {
         egui::Grid::new("compare-cats").striped(true).spacing([24.0, 12.0]).show(ui, |ui| {
-            ui.label(egui::RichText::new("Category").size(11.0).strong().color(MUTED));
+            nowrap(ui, "Category", 11.0, MUTED, true);
             for p in &chosen {
-                ui.label(egui::RichText::new(&p.name).size(11.0).strong().color(MUTED));
+                nowrap(ui, p.name.clone(), 11.0, MUTED, true);
             }
             ui.end_row();
             for c in &cats {
-                ui.label(egui::RichText::new(*c).size(13.0).strong());
+                nowrap(ui, *c, 13.0, INK, true);
                 for p in &chosen {
                     let v = category_totals(p).iter().find(|(k, _)| k == c).map(|(_, v)| *v).unwrap_or(0.0);
-                    ui.label(format!("{} ({:.1}%)", fmt_short(v),
-                        if p.damage > 0.0 { v / p.damage * 100.0 } else { 0.0 }));
+                    nowrap(ui, format!("{} ({:.1}%)", fmt_short(v),
+                        if p.damage > 0.0 { v / p.damage * 100.0 } else { 0.0 }), 13.0, INK, false);
                 }
                 ui.end_row();
             }
-        });
+        }); });
         ui.add_space(12.0);
         heading(ui, "Category damage — first selected vs rest");
         ui.add_space(6.0);
@@ -1248,6 +1354,11 @@ fn player_detail(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap, p: &PlayerS
                 ui.ctx().copy_text(player_powers_csv(p));
                 st.export_msg = Some("Powers CSV copied to clipboard".into());
             }
+            if ghost_button(ui, "Simulator handoff (copy)") {
+                ui.ctx().copy_text(format!("DPSPULSE → NW Hub Simulator Power Matching\nPlayer: {} ({})\nPaste powers CSV into Power Matching import:\n{}", p.name, class, player_powers_csv(p)));
+                st.export_msg = Some("Simulator handoff copied — paste into NW Hub Simulator Power Matching".into());
+            }
+            ui.checkbox(&mut st.pets_included, "Pets Included");
         });
     });
     ui.add_space(12.0);
@@ -1286,35 +1397,59 @@ fn player_detail(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap, p: &PlayerS
         });
     });
     ui.add_space(16.0);
+    // Overview Top 8 powers (NW Hub) with % bars
+    card_frame(ui, st.card_progress(), |ui| {
+        heading(ui, "Overview — Top 8 powers");
+        ui.add_space(8.0);
+        let mut top: Vec<_> = p.power_stats.iter().collect();
+        top.sort_by(|a, b| b.1.damage.partial_cmp(&a.1.damage).unwrap());
+        let top_d = top.first().map(|(_, s)| s.damage).unwrap_or(1.0).max(1.0);
+        for (name, s) in top.iter().take(8) {
+            ui.horizontal(|ui| {
+                st.power_icon(ui, name);
+                trunc_label(ui, if s.pet() { format!("{name} 🐾") } else { name.to_string() }, 13.0, INK, false);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    nowrap(ui, format!("{:.1}%", if p.damage > 0.0 { s.damage / p.damage * 100.0 } else { 0.0 }), 12.0, MUTED, false);
+                    nowrap(ui, fmt_short(s.damage), 13.0, INK, true);
+                });
+            });
+            bar(ui, s.damage / top_d * progress as f64, ACCENT);
+            ui.add_space(6.0);
+        }
+        if top.is_empty() { muted(ui, "No powers yet".into()); }
+    });
+    ui.add_space(16.0);
     // Damage Out — full attack breakdown with icons
     card_frame(ui, st.card_progress(), |ui| {
         heading(ui, "Damage Out — attack breakdown");
         ui.add_space(8.0);
-        let mut powers: Vec<_> = p.power_stats.iter().collect();
+        let mut powers: Vec<_> = p.power_stats.iter()
+            .filter(|(_, s)| st.pets_included || !s.pet()).collect();
         powers.sort_by(|a, b| b.1.damage.partial_cmp(&a.1.damage).unwrap());
+        egui::ScrollArea::horizontal().id_salt("powers-scroll").show(ui, |ui| {
         egui::Grid::new("powers").striped(true).spacing([18.0, 12.0]).show(ui, |ui| {
             for h in ["Power", "Category", "Hits", "Damage", "%", "Avg", "Max", "Crit%", "CA%", "Base", "Mult"] {
-                ui.label(egui::RichText::new(h).size(11.0).strong().color(MUTED));
+                nowrap(ui, h, 11.0, MUTED, true);
             }
             ui.end_row();
             for (name, s) in &powers {
                 ui.horizontal(|ui| {
                     st.power_icon(ui, name);
-                    ui.label(egui::RichText::new(if s.pet() { format!("{name} 🐾") } else { name.to_string() }).size(12.0));
+                    nowrap(ui, if s.pet() { format!("{name} 🐾") } else { name.to_string() }, 12.0, INK, false);
                 });
-                ui.label(powerdb::category(name, s.pet()));
-                ui.label(fmt_full(s.hits as f64));
-                ui.label(egui::RichText::new(fmt_short(s.damage)).strong());
-                ui.label(format!("{:.1}%", if p.damage > 0.0 { s.damage / p.damage * 100.0 } else { 0.0 }));
-                ui.label(fmt_short(if s.hits > 0 { s.damage / s.hits as f64 } else { 0.0 }));
-                ui.label(fmt_short(s.max));
-                ui.label(format!("{:.1}%", if s.hits > 0 { s.crits as f64 / s.hits as f64 * 100.0 } else { 0.0 }));
-                ui.label(format!("{:.1}%", if s.hits > 0 { s.flanks as f64 / s.hits as f64 * 100.0 } else { 0.0 }));
-                ui.label(fmt_short(s.base));
-                ui.label(format!("{:.2}×", if s.base > 0.0 { s.damage / s.base } else { 0.0 }));
+                nowrap(ui, powerdb::category(name, s.pet()), 13.0, INK, false);
+                nowrap(ui, fmt_full(s.hits as f64), 13.0, INK, false);
+                nowrap(ui, fmt_short(s.damage), 13.0, INK, true);
+                nowrap(ui, format!("{:.1}%", if p.damage > 0.0 { s.damage / p.damage * 100.0 } else { 0.0 }), 13.0, INK, false);
+                nowrap(ui, fmt_short(if s.hits > 0 { s.damage / s.hits as f64 } else { 0.0 }), 13.0, INK, false);
+                nowrap(ui, fmt_short(s.max), 13.0, INK, false);
+                nowrap(ui, format!("{:.1}%", if s.hits > 0 { s.crits as f64 / s.hits as f64 * 100.0 } else { 0.0 }), 13.0, INK, false);
+                nowrap(ui, format!("{:.1}%", if s.hits > 0 { s.flanks as f64 / s.hits as f64 * 100.0 } else { 0.0 }), 13.0, INK, false);
+                nowrap(ui, fmt_short(s.base), 13.0, INK, false);
+                nowrap(ui, format!("{:.2}×", if s.base > 0.0 { s.damage / s.base } else { 0.0 }), 13.0, INK, false);
                 ui.end_row();
             }
-        });
+        }); });
         muted(ui, format!("Total {} hits · {} damage · {:.1}% crit · {:.1}% CA · max hit {} ({})",
             fmt_full(p.hits as f64), fmt_short(p.damage), p.crit_rate() * 100.0,
             p.ca_rate() * 100.0, fmt_short(p.max_hit), p.max_hit_power));
@@ -1339,29 +1474,30 @@ fn player_detail(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap, p: &PlayerS
         muted(ui, "Potential re-prices each power's base damage at its best observed multiplier (log has no debuff-window data, so this is the honest ceiling). Sorted by missed damage.".into());
         ui.add_space(8.0);
         if rows.is_empty() { muted(ui, "No categorized activations yet".into()); }
+        egui::ScrollArea::horizontal().id_salt("timing-scroll").show(ui, |ui| {
         egui::Grid::new("timing").striped(true).spacing([18.0, 12.0]).show(ui, |ui| {
             for h in ["Power", "Category", "Casts", "Avg interval", "Avg mult", "Best mult", "Efficiency", "Damage", "Potential", "Missed"] {
-                ui.label(egui::RichText::new(h).size(11.0).strong().color(MUTED));
+                nowrap(ui, h, 11.0, MUTED, true);
             }
             ui.end_row();
             for r in rows.iter().take(20) {
                 ui.horizontal(|ui| {
                     st.power_icon(ui, &r.power);
-                    ui.label(egui::RichText::new(&r.power).size(12.0));
+                    nowrap(ui, r.power.clone(), 12.0, INK, false);
                 });
-                ui.label(r.category);
-                ui.label(format!("{}", r.casts));
-                ui.label(if r.avg_interval_s > 0.0 { format!("{:.1}s", r.avg_interval_s) } else { "—".into() });
-                ui.label(format!("{:.2}×", r.avg_mult));
-                ui.label(format!("{:.2}×", r.best_mult));
-                ui.label(format!("{:.1}%", if r.best_mult > 0.0 { r.avg_mult / r.best_mult * 100.0 } else { 0.0 }));
-                ui.label(fmt_short(r.damage));
-                ui.label(fmt_short(r.potential));
+                nowrap(ui, r.category, 13.0, INK, false);
+                nowrap(ui, format!("{}", r.casts), 13.0, INK, false);
+                nowrap(ui, if r.avg_interval_s > 0.0 { format!("{:.1}s", r.avg_interval_s) } else { "—".into() }, 13.0, INK, false);
+                nowrap(ui, format!("{:.2}×", r.avg_mult), 13.0, INK, false);
+                nowrap(ui, format!("{:.2}×", r.best_mult), 13.0, INK, false);
+                nowrap(ui, format!("{:.1}%", if r.best_mult > 0.0 { r.avg_mult / r.best_mult * 100.0 } else { 0.0 }), 13.0, INK, false);
+                nowrap(ui, fmt_short(r.damage), 13.0, INK, false);
+                nowrap(ui, fmt_short(r.potential), 13.0, INK, false);
                 ui.label(egui::RichText::new(fmt_short(r.missed)).strong()
                     .color(if r.missed > 0.0 { GOLD } else { MUTED }));
                 ui.end_row();
             }
-        });
+        }); });
     });
     ui.add_space(16.0);
     // Positioning (NW Hub)
@@ -1435,10 +1571,42 @@ fn player_detail(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap, p: &PlayerS
             for ((src, power), s) in taken.iter().take(15) {
                 ui.horizontal(|ui| {
                     st.power_icon(ui, power);
-                    ui.label(egui::RichText::new(format!("{src} — {power}")).size(12.0));
+                    trunc_label(ui, format!("{src} — {power}"), 12.0, INK, false);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         muted(ui, format!("{} hits · max {}", s.hits, fmt_short(s.max)));
                         ui.label(fmt_short(s.damage));
+                    });
+                });
+            }
+            ui.add_space(12.0);
+            heading(ui, "Damage Taken (by type)");
+            let mut by_type: Vec<_> = p.taken_by_type.iter().collect();
+            by_type.sort_by(|a, b| b.1.damage.partial_cmp(&a.1.damage).unwrap());
+            if by_type.is_empty() { muted(ui, "None".into()); }
+            for (kind, s) in by_type.iter().take(10) {
+                ui.horizontal(|ui| {
+                    trunc_label(ui, (*kind).clone(), 12.0, INK, false);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        nowrap(ui, format!("{} hits · max {}", s.hits, fmt_short(s.max)), 12.0, MUTED, false);
+                        nowrap(ui, fmt_short(s.damage), 12.0, INK, true);
+                    });
+                });
+            }
+            ui.add_space(12.0);
+            heading(ui, "Other");
+            for (label, value) in [
+                ("Kills", format!("{}", p.kills)),
+                ("Healing done", fmt_short(p.healing)),
+                ("Shielded", fmt_short(p.shielded)),
+                ("Damage taken", fmt_short(p.incoming)),
+                ("Avg multiplier", format!("{:.2}×", p.avg_mult())),
+                ("Max hit", format!("{} ({})", fmt_short(p.max_hit), p.max_hit_power)),
+                ("Activations", fmt_full(p.activations.len() as f64)),
+            ] {
+                ui.horizontal(|ui| {
+                    nowrap(ui, label, 12.0, MUTED, false);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        trunc_label(ui, value, 12.0, INK, true);
                     });
                 });
             }
@@ -1459,7 +1627,7 @@ fn player_detail(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap, p: &PlayerS
             ui.horizontal(|ui| {
                 muted(ui, fmt_dur(a.t - snap.first_t));
                 st.power_icon(ui, &a.power);
-                ui.label(egui::RichText::new(&a.power).size(12.0));
+                trunc_label(ui, a.power.clone(), 12.0, INK, false);
                 muted(ui, a.category.to_string());
                 if a.crit { ui.label(egui::RichText::new("CRIT").size(10.0).strong().color(GOLD)); }
                 if a.flank { ui.label(egui::RichText::new("CA").size(10.0).strong().color(CA_BLUE)); }
@@ -1482,7 +1650,7 @@ fn amount_table(ui: &mut egui::Ui, st: &mut DashState,
     for (name, s) in rows.iter().take(12) {
         ui.horizontal(|ui| {
             st.power_icon(ui, name);
-            ui.label(egui::RichText::new(name.as_str()).size(12.0));
+            trunc_label(ui, (*name).clone(), 12.0, INK, false);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 muted(ui, format!("{:.1}% · {} hits", if total > 0.0 { s.amount / total * 100.0 } else { 0.0 }, s.hits));
                 ui.label(fmt_short(s.amount));
@@ -1493,7 +1661,9 @@ fn amount_table(ui: &mut egui::Ui, st: &mut DashState,
 
 fn encounters(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap) {
     let progress = st.progress();
+    let fill_h = (ui.available_height() - 4.0).clamp(320.0, 2400.0);
     card_frame(ui, st.card_progress(), |ui| {
+        ui.set_min_height(fill_h);
         ui.horizontal_wrapped(|ui| {
             heading(ui, "Encounters");
             ui.label(egui::RichText::new("Segment by").size(12.0).color(MUTED));
@@ -1522,7 +1692,7 @@ fn encounters(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap) {
             let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(egui::vec2(12.0, 6.0))));
             child.horizontal(|ui| {
                 if *boss { ui.label("🔥"); }
-                ui.label(egui::RichText::new(name).size(13.0).strong());
+                trunc_label(ui, name.clone(), 13.0, INK, true);
                 if *gap > 5.0 { muted(ui, format!("idle {} before", fmt_dur(*gap))); }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     muted(ui, format!("{} DPS", fmt_short(if e > s { d / (e - s) } else { 0.0 })));
@@ -1576,6 +1746,26 @@ fn diagnostics(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap) {
             if snap.dropped_samples.is_empty() { muted(ui, "None dropped 🎉".into()); }
             for s in &snap.dropped_samples {
                 ui.label(egui::RichText::new(s).size(10.0).color(MUTED).monospace());
+            }
+            ui.add_space(12.0);
+            heading(ui, "Unknown powers (not in power DB)");
+            let mut unknown: Vec<(String, f64)> = Vec::new();
+            for pl in &snap.players {
+                for (name, s) in &pl.power_stats {
+                    if powerdb::category(name, s.pet()) == "Unknown" {
+                        unknown.push((format!("{} — {}", pl.name, name), s.damage));
+                    }
+                }
+            }
+            unknown.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap());
+            if unknown.is_empty() { muted(ui, "None — every player power categorized".into()); }
+            for (name, d) in unknown.iter().take(15) {
+                ui.horizontal(|ui| {
+                    trunc_label(ui, name.clone(), 12.0, INK, false);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        nowrap(ui, fmt_short(*d), 12.0, INK, true);
+                    });
+                });
             }
             ui.add_space(12.0);
             heading(ui, "About");
@@ -1689,6 +1879,27 @@ mod tests {
         assert!(json.contains("\"parsed\": 10"));
         assert!(json.contains("bad \\\"line\\\""), "json escapes quotes: {json}");
         assert!(player_powers_csv(&snap.players[0]).contains("Rapid Strike,At-Will"));
+    }
+    #[test]
+    fn party_columns_fixed_no_overlap() {
+        for w in [760.0f32, 900.0, 1100.0, 1800.0] {
+            let cols = party_columns(w);
+            let placed = fixed_columns(w - 16.0, &cols);
+            for pair in placed.windows(2) { assert!(pair[0].2 <= pair[1].1 + 0.01, "{w} overlap"); }
+            let total: f32 = cols.iter().map(|c| c.1).sum();
+            assert!(w - 16.0 - total >= 300.0, "{w} name column too narrow: {}", w - 16.0 - total);
+            assert!(cols.iter().any(|c| c.0 == "Combat DPS"));
+        }
+        assert!(party_columns(760.0).len() < party_columns(1800.0).len());
+    }
+    #[test]
+    fn sort_players_by_key() {
+        let snap = snap_with(vec![player("A", 100.0), player("B", 300.0)]);
+        let mut rows = snap.players.clone();
+        sort_players(&mut rows, &snap, "Damage", false);
+        assert_eq!(rows[0].name, "B");
+        sort_players(&mut rows, &snap, "Damage", true);
+        assert_eq!(rows[0].name, "A");
     }
     #[test]
     fn rotation_show_filter() {

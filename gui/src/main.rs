@@ -500,7 +500,7 @@ impl eframe::App for App {
                 if let Some(snap) = &snap {
                     let status = self.shared.as_ref().map(|sh| sh.status())
                         .unwrap_or_else(|| "Not started".into());
-                    egui::ScrollArea::vertical().id_salt("dash-scroll").show(ui, |ui| {
+                    egui::ScrollArea::vertical().id_salt("dash-scroll").auto_shrink([false, false]).show(ui, |ui| {
                         dashboard::show(ui, &mut self.dash, snap, &status);
                     });
                 }
@@ -564,7 +564,7 @@ impl eframe::App for App {
                                 ui.label(egui::RichText::new("Waiting for combat…\nIn game: /combatlog 1, then fight.").size(11.0).color(MUTED));
                             }
                             for r in &m.rows {
-                                let name_color = if r.is_self { EMBER } else { INK };
+                                let name_color = if r.is_self { EMBER } else { egui::Color32::WHITE }; // dark overlay panel
                                 ui.horizontal(|ui| {
                                     ui.label(egui::RichText::new(format!("{}", r.rank)).size(11.0).color(MUTED));
                                     ui.label(egui::RichText::new(if r.is_self { format!("{} (YOU)", r.name) } else { r.name.clone() })
