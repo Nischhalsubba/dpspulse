@@ -38,7 +38,7 @@ pub struct DashState {
     textures: HashMap<String, Option<egui::TextureHandle>>,
 }
 impl Default for DashState {
-    fn default() -> Self { Self { tab: Tab::Dashboard, segment: SegmentMode::Encounter,
+    fn default() -> Self { Self { tab: Tab::Players, segment: SegmentMode::Encounter,
         selected_player: None, split_pets: false, textures: HashMap::new() } }
 }
 
@@ -67,7 +67,18 @@ impl Snap {
             first_t: agg.first_t, last_t: agg.last_t }
     }
     pub fn party_damage(&self) -> f64 { self.players.iter().map(|p| p.damage).sum() }
-    pub fn combat_time(&self) -> f64 { self.encounters.iter().map(|e| e.duration()).sum() }
+    pub fn combat_time(&self) -> f64 {
+        let enc: f64 = self.encounters.iter().map(|e| e.duration()).sum();
+        if enc > 0.0 { return enc; }
+        // Dummy-only / no closed encounter yet: fall back to active span so
+        // Combat DPS is never 0 while damage exists (screenshot bug).
+        let span = self.players.iter().map(|p| (p.last_t - p.first_t).max(0.0)).fold(0.0, f64::max);
+        if span > 0.0 { span } else { (self.last_t - self.first_t).max(0.0) }
+    }
+    pub fn combat_dps(&self, damage: f64) -> f64 {
+        let t = self.combat_time();
+        if t > 0.0 { damage / t } else { 0.0 }
+    }
 }
 
 pub fn fmt_short(v: f64) -> String {
@@ -129,20 +140,20 @@ impl DashState {
     }
     fn power_icon(&mut self, ui: &mut egui::Ui, power: &str) {
         let key = format!("powers-{}", norm(power));
-        self.icon(ui, &key, 22.0);
+        self.icon(ui, &key, 28.0);
     }
     fn class_icon(&mut self, ui: &mut egui::Ui, class: &str) {
         let key = format!("classes-{}", norm(class));
-        self.icon(ui, &key, 22.0);
+        self.icon(ui, &key, 28.0);
     }
 }
 
 fn card(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
     egui::Frame::new().fill(SURFACE).corner_radius(16)
         .stroke(egui::Stroke::new(1.0_f32, BORDER))
-        .inner_margin(egui::Margin::same(14)).show(ui, add);
+        .inner_margin(egui::Margin::same(24)).show(ui, add);
 }
-fn heading(ui: &mut egui::Ui, t: &str) { ui.label(egui::RichText::new(t).size(14.0).strong().color(INK)); }
+fn heading(ui: &mut egui::Ui, t: &str) { ui.label(egui::RichText::new(t).size(16.0).strong().color(INK)); }
 fn muted(ui: &mut egui::Ui, t: String) { ui.label(egui::RichText::new(t).size(11.0).color(MUTED)); }
 fn bar(ui: &mut egui::Ui, frac: f64, color: egui::Color32) {
     let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width().max(40.0), 5.0), egui::Sense::hover());
@@ -194,20 +205,24 @@ pub fn segments(snap: &Snap, mode: SegmentMode) -> Vec<(String, f64, f64, f64, b
     }
 }
 
-pub fn tab_bar(ui: &mut egui::Ui, st: &mut DashState) {
+pub fn tab_bar(ui: &mut egui::Ui, st: &mut DashState, snap: Option<&Snap>) {
+    let (np, ne) = snap.map(|s| (s.players.len(), s.encounters.len())).unwrap_or((0, 0));
     ui.horizontal(|ui| {
-        for (tab, label) in [(Tab::Dashboard, "Dashboard"), (Tab::Players, "Players"),
-                             (Tab::Encounters, "Encounters"), (Tab::Diagnostics, "Diagnostics")] {
+        ui.spacing_mut().item_spacing.x = 10.0;
+        for (tab, label) in [(Tab::Players, format!("Players ({np})")),
+                             (Tab::Encounters, format!("Encounters ({ne})")),
+                             (Tab::Diagnostics, "Diagnostics".to_string()),
+                             (Tab::Dashboard, "Dashboard".to_string())] {
             let sel = st.tab == tab;
-            let btn = egui::Button::new(egui::RichText::new(label).size(13.0).strong()
+            let btn = egui::Button::new(egui::RichText::new(label).size(14.0).strong()
                 .color(if sel { egui::Color32::WHITE } else { INK }))
                 .fill(if sel { INK } else { SURFACE }).corner_radius(255)
-                .stroke(egui::Stroke::new(1.0_f32, BORDER));
+                .stroke(egui::Stroke::new(1.0_f32, BORDER))
+                .min_size(egui::vec2(0.0, 36.0));
             if ui.add(btn).clicked() { st.tab = tab; if tab != Tab::Players { st.selected_player = None; } }
         }
     });
 }
-
 pub fn show(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap, live_status: &str) {
     match st.tab {
         Tab::Dashboard => dashboard(ui, st, snap, live_status),
@@ -225,7 +240,7 @@ pub fn show(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap, live_status: &st
 
 fn dashboard(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap, live_status: &str) {
     let combat = snap.combat_time();
-    let top_dps = snap.players.iter().map(|p| if combat > 0.0 { p.damage / combat } else { 0.0 })
+    let top_dps = snap.players.iter().map(|p| snap.combat_dps(p.damage))
         .fold(0.0, f64::max);
     let healing: f64 = snap.players.iter().map(|p| p.healing).sum();
     ui.columns(4, |cols| {
@@ -242,7 +257,7 @@ fn dashboard(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap, live_status: &s
             });
         }
     });
-    ui.add_space(10.0);
+    ui.add_space(16.0);
     if snap.players.is_empty() {
         card(ui, |ui| {
             heading(ui, "Waiting for combat");
@@ -333,9 +348,8 @@ fn players(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap) {
         });
         muted(ui, "Combat DPS = damage / total encounter time (labelled, one denominator everywhere). Click a player for full attack breakdown.".into());
         ui.add_space(8.0);
-        let combat = snap.combat_time();
         egui::ScrollArea::vertical().show(ui, |ui| {
-            egui::Grid::new("players").striped(true).spacing([14.0, 6.0]).show(ui, |ui| {
+            egui::Grid::new("players").striped(true).spacing([20.0, 14.0]).show(ui, |ui| {
                 for h in ["#", "Player", "Class", "Damage", "DPS", "Combat DPS", "Hits", "Crit%", "CA%", "Deaths", "Duration"] {
                     ui.label(egui::RichText::new(h).size(11.0).strong().color(MUTED));
                 }
@@ -346,14 +360,14 @@ fn players(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap) {
                     ui.label(format!("{}", i + 1));
                     ui.horizontal(|ui| {
                         st.class_icon(ui, class);
-                        if ui.add(egui::Button::new(egui::RichText::new(&p.name).strong().color(ACCENT)).frame(false)).clicked() {
+                        if ui.add(egui::Button::new(egui::RichText::new(&p.name).strong().color(ACCENT)).frame(false).min_size(egui::vec2(0.0, 44.0))).clicked() {
                             st.selected_player = Some(p.name.clone());
                         }
                     });
                     ui.label(class);
                     ui.label(fmt_short(p.damage));
                     ui.label(fmt_short(p.damage / span));
-                    ui.label(egui::RichText::new(fmt_short(if combat > 0.0 { p.damage / combat } else { 0.0 })).strong());
+                    ui.label(egui::RichText::new(fmt_short(snap.combat_dps(p.damage))).size(14.0).strong());
                     ui.label(fmt_full(p.hits as f64));
                     ui.label(format!("{:.1}%", p.crit_rate() * 100.0));
                     ui.label(format!("{:.1}%", p.ca_rate() * 100.0));
@@ -383,7 +397,6 @@ fn players(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap) {
 
 fn player_detail(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap, p: &PlayerStats) {
     let class = class_of(p);
-    let combat = snap.combat_time();
     ui.horizontal(|ui| {
         if ui.button("← Players").clicked() { st.selected_player = None; }
         st.class_icon(ui, class);
@@ -395,7 +408,7 @@ fn player_detail(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap, p: &PlayerS
     ui.columns(5, |cols| {
         for (i, (label, value)) in [
             ("Damage", fmt_short(p.damage)),
-            ("Combat DPS", fmt_short(if combat > 0.0 { p.damage / combat } else { 0.0 })),
+            ("Combat DPS", fmt_short(snap.combat_dps(p.damage))),
             ("Hits", fmt_full(p.hits as f64)),
             ("Crit / CA", format!("{:.1}% / {:.1}%", p.crit_rate() * 100.0, p.ca_rate() * 100.0)),
             ("Deaths", format!("{}", p.deaths)),
@@ -406,7 +419,7 @@ fn player_detail(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap, p: &PlayerS
             });
         }
     });
-    ui.add_space(10.0);
+    ui.add_space(16.0);
     egui::ScrollArea::vertical().show(ui, |ui| {
         // Damage Out — full attack breakdown with icons
         card(ui, |ui| {
@@ -414,7 +427,7 @@ fn player_detail(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap, p: &PlayerS
             ui.add_space(6.0);
             let mut powers: Vec<_> = p.power_stats.iter().collect();
             powers.sort_by(|a, b| b.1.damage.partial_cmp(&a.1.damage).unwrap());
-            egui::Grid::new("powers").striped(true).spacing([12.0, 5.0]).show(ui, |ui| {
+            egui::Grid::new("powers").striped(true).spacing([18.0, 12.0]).show(ui, |ui| {
                 for h in ["Power", "Category", "Hits", "Damage", "%", "Avg", "Max", "Crit%", "CA%", "Base", "Mult"] {
                     ui.label(egui::RichText::new(h).size(11.0).strong().color(MUTED));
                 }
@@ -441,7 +454,7 @@ fn player_detail(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap, p: &PlayerS
                 fmt_full(p.hits as f64), fmt_short(p.damage), p.crit_rate() * 100.0,
                 p.ca_rate() * 100.0, fmt_short(p.max_hit), p.max_hit_power));
         });
-        ui.add_space(10.0);
+        ui.add_space(16.0);
         ui.columns(2, |cols| {
             card(&mut cols[0], |ui| {
                 heading(ui, "Healing");
@@ -471,7 +484,7 @@ fn player_detail(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap, p: &PlayerS
                 }
             });
         });
-        ui.add_space(10.0);
+        ui.add_space(16.0);
         card(ui, |ui| {
             heading(ui, "Timeline — latest activations");
             let mut acts: Vec<_> = p.activations.iter().collect();
@@ -591,6 +604,15 @@ mod tests {
         assert_eq!(fmt_full(13548.0), "13,548");
         assert_eq!(norm("Split the Sky"), "splitthesky");
         assert_eq!(fmt_dur(4061.0), "67m 41s");
+    }
+    #[test]
+    fn combat_dps_dummy_fallback_not_zero() {
+        // Screenshot: 26.6M damage, 83s span, dummy encounter excluded -> was 0.
+        let mut p = PlayerStats::default();
+        p.name = "DummyTester".into(); p.damage = 26_600_000.0; p.first_t = 0.0; p.last_t = 83.0;
+        let snap = Snap { players: vec![p], encounters: vec![], parsed: 0, dropped: 0,
+            types: vec![], flags: vec![], dropped_samples: vec![], pets: vec![], first_t: 0.0, last_t: 83.0 };
+        assert!((snap.combat_dps(26_600_000.0) - 320_481.0).abs() < 1000.0);
     }
     #[test]
     fn icon_pack_decodes() {

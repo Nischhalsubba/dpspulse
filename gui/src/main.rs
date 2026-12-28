@@ -163,15 +163,17 @@ struct App {
     snap: Option<dashboard::Snap>,
     snap_at: std::time::Instant,
     show_setup: bool,
+    show_log: bool,
 }
 
 impl App {
     fn new() -> Self {
         let choice = load_config();
+        let has_choice = choice.is_some();
         let mut app = Self {
             choice, code: gen_pairing_code(), running: false, shared: None, stop: None,
             error: None, status_log: Vec::new(), show_overlay: false, include_existing: false,
-            self_name: String::new(), auto_started: false, port: PORT, dash: Default::default(), snap: None, snap_at: std::time::Instant::now(), show_setup: true,
+            self_name: String::new(), auto_started: false, port: PORT, dash: Default::default(), snap: None, snap_at: std::time::Instant::now(), show_setup: !has_choice, show_log: false,
         };
         app.log("DPSPULSE GUI starting (no console build)");
         if let Some(c) = &app.choice {
@@ -187,6 +189,7 @@ impl App {
         if self.status_log.len() > 60 { self.status_log.drain(..self.status_log.len() - 60); }
     }
     fn fail(&mut self, msg: String) {
+        self.show_setup = true;
         self.log(&format!("ERROR: {msg}"));
         self.error = Some(msg);
     }
@@ -232,6 +235,7 @@ impl App {
         self.shared = Some(sh.clone());
         self.stop = Some(stop.clone());
         self.running = true;
+        self.show_setup = false; // one-time setup collapses to slim bar
         match serve_ws(cfg, sh, stop) {
             Ok(port) => {
                 self.port = port;
@@ -319,25 +323,35 @@ impl eframe::App for App {
         ctx.set_visuals(visuals);
 
         egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(BG).inner_margin(egui::Margin::same(16)))
+            .frame(egui::Frame::new().fill(BG).inner_margin(egui::Margin::same(24)))
             .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new("DPSPULSE").size(22.0).strong().color(INK));
-                    ui.label(egui::RichText::new("Live combat, exact numbers").size(12.0).color(MUTED));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                // Slim top bar: setup is one-time, collapses after live start.
+                egui::Frame::new().fill(SURFACE).corner_radius(16).stroke(egui::Stroke::new(1.0_f32, BORDER))
+                    .inner_margin(egui::Margin::symmetric(16, 10)).show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(egui::RichText::new("DPSPULSE").size(18.0).strong().color(INK));
                         if self.running { pill(ui, "● LIVE", GOOD); } else { pill(ui, "STOPPED", MUTED); }
-                    });
-                });
-                ui.add_space(10.0);
-                ui.horizontal(|ui| {
-                    dashboard::tab_bar(ui, &mut self.dash);
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button(if self.show_setup { "Hide setup" } else { "⚙ Setup / Record" }).clicked() {
-                            self.show_setup = !self.show_setup;
+                        if let Some(c) = &self.choice {
+                            ui.label(egui::RichText::new(truncate_middle(&c.label(), 52)).size(12.0).color(MUTED));
                         }
+                        if let Some(sh) = &self.shared {
+                            ui.label(egui::RichText::new(format!("{} lines · {:.0}/sec", sh.lines_total.load(Ordering::SeqCst), sh.lines_per_sec())).size(12.0).color(MUTED));
+                        }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.button("⚙ Settings").clicked() { self.show_setup = !self.show_setup; }
+                            ui.checkbox(&mut self.show_overlay, "Overlay");
+                            if self.running {
+                                if ui.button("↺ Reset").clicked() {
+                                    if let Some(sh) = &self.shared { sh.reset_session(); }
+                                }
+                                if ui.add(egui::Button::new(egui::RichText::new("■ Stop").strong().color(egui::Color32::WHITE)).fill(BAD).corner_radius(255)).clicked() { self.stop_live(); }
+                            } else if ui.add(egui::Button::new(egui::RichText::new("▶ Start Live").strong().color(egui::Color32::WHITE)).fill(BLACK).corner_radius(255)).clicked() { self.start(); }
+                        });
                     });
                 });
-                ui.add_space(10.0);
+                ui.add_space(14.0);
+                dashboard::tab_bar(ui, &mut self.dash, self.snap.as_ref());
+                ui.add_space(14.0);
                 if self.show_setup {
                 // Folder
                 egui::Frame::new().fill(SURFACE).corner_radius(16).stroke(egui::Stroke::new(1.0_f32, BORDER))
@@ -439,11 +453,14 @@ impl eframe::App for App {
                         ui.label(egui::RichText::new("Not started yet.").size(12.0).color(MUTED));
                     }
                     ui.add_space(6.0);
+                    if ui.button(if self.show_log { "Hide status log" } else { "Show status log" }).clicked() { self.show_log = !self.show_log; }
+                    if self.show_log {
                     egui::ScrollArea::vertical().max_height(130.0).stick_to_bottom(true).show(ui, |ui| {
                         for line in &self.status_log {
                             wrap_label(ui, egui::RichText::new(truncate_middle(line, 110)).size(11.0).color(MUTED));
                         }
                     });
+                    }
                 });
                 ui.add_space(8.0);
                 } // show_setup
