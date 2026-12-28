@@ -140,22 +140,52 @@ fn open_browser(url: &str) -> Result<(), String> {
 }
 
 /// Bring the already-running DPSPULSE window to front (Windows), no browser.
+/// Returns true only if a window was actually found + shown. A running
+/// process with NO findable window is stale/hidden — caller must NOT exit
+/// silently then (user screenshot: exe in Task Manager, no GUI anywhere).
 #[cfg(target_os = "windows")]
-fn focus_existing_window() {
+fn focus_existing_window() -> bool {
     #[link(name = "user32")]
     extern "system" {
         fn FindWindowW(class: *const u16, title: *const u16) -> *mut std::ffi::c_void;
         fn ShowWindow(hwnd: *mut std::ffi::c_void, cmd: i32) -> i32;
         fn SetForegroundWindow(hwnd: *mut std::ffi::c_void) -> i32;
+        fn BringWindowToTop(hwnd: *mut std::ffi::c_void) -> i32;
+        fn IsWindowVisible(hwnd: *mut std::ffi::c_void) -> i32;
     }
-    let title: Vec<u16> = "DPSPULSE — Live combat, exact numbers".encode_utf16().chain([0]).collect();
-    unsafe {
-        let hwnd = FindWindowW(std::ptr::null(), title.as_ptr());
-        if !hwnd.is_null() { ShowWindow(hwnd, 9); SetForegroundWindow(hwnd); } // SW_RESTORE
+    for title_str in ["DPSPULSE \u{2014} Live combat, exact numbers", "DPSPULSE"] {
+        let title: Vec<u16> = title_str.encode_utf16().chain([0]).collect();
+        unsafe {
+            let hwnd = FindWindowW(std::ptr::null(), title.as_ptr());
+            if !hwnd.is_null() {
+                ShowWindow(hwnd, 5); // SW_SHOW (un-hide)
+                ShowWindow(hwnd, 9); // SW_RESTORE (un-minimize)
+                BringWindowToTop(hwnd);
+                SetForegroundWindow(hwnd);
+                if IsWindowVisible(hwnd) != 0 { return true; }
+            }
+        }
     }
+    false
 }
 #[cfg(not(target_os = "windows"))]
-fn focus_existing_window() {}
+fn focus_existing_window() -> bool { false }
+
+#[derive(Debug, PartialEq)]
+pub enum SingleInstance { Launch, FocusExisting, LaunchDespiteStale }
+/// Pure decision, tested: only exit for an existing instance whose window
+/// was actually shown. Existing process + no visible window = stale/hidden
+/// instance; launch a fresh GUI anyway (sync port falls back automatically).
+pub fn single_instance_action(existing_port: Option<u16>, window_shown: bool) -> SingleInstance {
+    match existing_port {
+        None => SingleInstance::Launch,
+        Some(_) if window_shown => SingleInstance::FocusExisting,
+        Some(_) => SingleInstance::LaunchDespiteStale,
+    }
+}
+/// Idle repaint cadence: live = 2Hz status, idle = 1Hz. Animations request
+/// their own frames only while moving (dashboard), never a busy loop.
+pub fn repaint_interval_ms(running: bool) -> u64 { if running { 500 } else { 1000 } }
 
 // ---------- app ----------
 struct App {
@@ -176,6 +206,8 @@ struct App {
     snap_at: std::time::Instant,
     show_setup: bool,
     show_log: bool,
+    frames: u64,
+    snap_lines: u64,
 }
 
 impl App {
@@ -185,7 +217,7 @@ impl App {
         let mut app = Self {
             choice, code: gen_pairing_code(), running: false, shared: None, stop: None,
             error: None, status_log: Vec::new(), show_overlay: false, include_existing: false,
-            self_name: String::new(), auto_started: false, port: PORT, dash: Default::default(), snap: None, snap_at: std::time::Instant::now(), show_setup: !has_choice, show_log: false,
+            self_name: String::new(), auto_started: false, port: PORT, dash: Default::default(), snap: None, snap_at: std::time::Instant::now(), show_setup: !has_choice, show_log: false, frames: 0, snap_lines: u64::MAX,
         };
         app.log("DPSPULSE GUI starting (no console build)");
         if let Some(c) = &app.choice {
@@ -306,7 +338,19 @@ fn pill(ui: &mut egui::Ui, text: &str, fill: egui::Color32) {
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _f: &mut eframe::Frame) {
-        ctx.request_repaint_after(Duration::from_millis(500));
+        ctx.request_repaint_after(Duration::from_millis(repaint_interval_ms(self.running)));
+        self.frames += 1;
+        if self.frames <= 3 {
+            // Force visible/foreground on launch — never start minimized/hidden.
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            if self.frames == 1 {
+                let vp = ctx.input(|i| i.viewport().clone());
+                write_log(&format!("first GUI frame: window created, inner_rect={:?} outer_rect={:?} minimized={:?} focused={:?}",
+                    vp.inner_rect, vp.outer_rect, vp.minimized, vp.focused));
+            }
+        }
         // Second launch asked us to focus: raise THIS exe window, no browser.
         if let Some(sh) = &self.shared {
             if sh.focus_requested.swap(false, Ordering::SeqCst) {
@@ -315,7 +359,12 @@ impl eframe::App for App {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
             }
         }
-        if self.snap_at.elapsed() > Duration::from_millis(500) || self.snap.is_none() {
+        // Snapshot clone is the expensive part: rebuild only when new lines
+        // arrived (or every 2s for timers), not blindly every frame/500ms.
+        let lines_now = self.shared.as_ref().map(|sh| sh.lines_total.load(Ordering::SeqCst)).unwrap_or(0);
+        if self.snap.is_none() || lines_now != self.snap_lines
+            || self.snap_at.elapsed() > Duration::from_millis(2000) {
+            self.snap_lines = lines_now;
             self.snap_at = std::time::Instant::now();
             self.snap = Some(match &self.shared {
                 Some(sh) => dashboard::Snap::from_agg(&sh.agg.lock().unwrap()),
@@ -540,7 +589,7 @@ impl eframe::App for App {
                 egui::ViewportId::from_hash_of("dpspulse-overlay"),
                 builder,
                 move |ctx, _class| {
-                    ctx.request_repaint_after(Duration::from_millis(250));
+                    ctx.request_repaint_after(Duration::from_millis(500));
                     let m = match &shared {
                         Some(sh) => nw_overlay::model_from_shared(sh, &self_name, &[]),
                         None => nw_overlay::demo_model(),
@@ -622,21 +671,47 @@ fn main() {
         .with_title("DPSPULSE — Live combat, exact numbers")
         .with_inner_size([1240.0, 860.0])
         .with_min_inner_size([900.0, 620.0])
+        .with_clamp_size_to_monitor_size(true)
+        .with_decorations(true)
+        .with_resizable(true)
         .with_taskbar(true)
-        .with_position([120.0, 80.0])
+        .with_maximized(false)
+        .with_active(true)
         .with_visible(true);
-    let options = eframe::NativeOptions { viewport, ..Default::default() };
-    // Single instance: second launch opens existing dashboard, exits quietly.
+    // centered + persist_window=false: ALWAYS open on-screen in front,
+    // never restore a minimized/off-screen position from a previous run.
+    let options = eframe::NativeOptions { viewport, centered: true, persist_window: false, ..Default::default() };
+    write_log("window options: centered, visible, active, not maximized, persist_window=false");
+    // Single instance: second launch focuses existing window, exits quietly
+    // ONLY if that window was actually shown. Running process with no
+    // visible window (stale/hidden/minimized-off-screen) must not swallow
+    // the launch — start a fresh GUI instead (sync port falls back).
     if !std::env::args().any(|a| a=="--allow-second") {
-        if let Some(port) = existing_instance_port() {
-            write_log(&format!("DPSPULSE already running on port {port} — focusing its window (no browser), exiting"));
-            focus_existing_window();
-            return;
+        let existing = existing_instance_port();
+        let mut shown = false;
+        if existing.is_some() {
+            for _ in 0..3 { // window may still be creating
+                if focus_existing_window() { shown = true; break; }
+                std::thread::sleep(Duration::from_millis(200));
+            }
+        }
+        match single_instance_action(existing, shown) {
+            SingleInstance::FocusExisting => {
+                write_log(&format!("DPSPULSE already running on port {} — window focused (no browser), exiting", existing.unwrap_or(PORT)));
+                return;
+            }
+            SingleInstance::LaunchDespiteStale => {
+                write_log(&format!("WARNING: DPSPULSE process on port {} has NO visible window (stale/hidden) — launching fresh GUI anyway; close the old process in Task Manager if duplicates appear", existing.unwrap_or(PORT)));
+            }
+            SingleInstance::Launch => {}
         }
     }
-    write_log("calling eframe::run_native (glow)");
+    write_log("calling eframe::run_native (glow) — creating window");
+    let frame_seen = Arc::new(AtomicBool::new(false));
+    let frame_seen2 = frame_seen.clone();
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| eframe::run_native("DPSPULSE", options, Box::new(|cc| {
-        write_log("eframe app creator running");
+        write_log("eframe app creator running — window created, building first frame");
+        frame_seen2.store(true, Ordering::SeqCst);
         // Inter everywhere (OpenUI font), embedded
         let mut fonts = egui::FontDefinitions::default();
         let inter = decode_b64(concat!(include_str!("../assets/inter-0.b64"), include_str!("../assets/inter-1.b64"), include_str!("../assets/inter-2.b64")));
@@ -645,6 +720,15 @@ fn main() {
         cc.egui_ctx.set_fonts(fonts);
         Ok(Box::new(App::new()))
     })))).unwrap_or_else(|_| Err(eframe::Error::AppCreation(Box::new(std::io::Error::new(std::io::ErrorKind::Other, "panic during GUI startup (see dpspulse.log)")))));
+    write_log(&format!("eframe::run_native returned: ok={} window_created={}", result.is_ok(), frame_seen.load(Ordering::SeqCst)));
+    if result.is_ok() && !frame_seen.load(Ordering::SeqCst) {
+        write_log("ERROR: GUI exited without ever creating a window");
+        rfd::MessageDialog::new()
+            .set_title("DPSPULSE window did not appear")
+            .set_description("DPSPULSE started but its window never appeared.\n\nClose any DPSPULSE.exe in Task Manager and run it again.\nDetails: dpspulse.log next to DPSPULSE.exe")
+            .set_level(rfd::MessageLevel::Error)
+            .show();
+    }
     if let Err(e) = result {
         write_log(&format!("GUI failed to start: {e}. Try updating GPU drivers."));
         // No console to print to: native error popup so failure is never silent.
@@ -676,6 +760,15 @@ mod tests {
         assert_eq!(truncate_middle("short", 88), "short");
         let t = truncate_middle(&"x".repeat(200), 88);
         assert!(t.chars().count() <= 89 && t.contains('…'));
+    }
+    #[test]
+    fn single_instance_stale_launches() {
+        assert_eq!(single_instance_action(None, false), SingleInstance::Launch);
+        assert_eq!(single_instance_action(Some(17321), true), SingleInstance::FocusExisting);
+        // Task-Manager-but-no-GUI case: must launch, never exit silently.
+        assert_eq!(single_instance_action(Some(17321), false), SingleInstance::LaunchDespiteStale);
+        assert_eq!(repaint_interval_ms(true), 500);
+        assert_eq!(repaint_interval_ms(false), 1000);
     }
     #[test]
     fn config_dir_uses_appdata() {

@@ -722,7 +722,7 @@ impl DashState {
     fn tween(&mut self, ui: &egui::Ui, key: &str, target: f64) -> f64 {
         let cur = *self.tweens.entry(key.to_string()).or_insert(0.0);
         let next = tween_step(cur, target, self.dt);
-        if next != target { ui.ctx().request_repaint(); }
+        if next != target { ui.ctx().request_repaint_after(std::time::Duration::from_millis(33)); }
         self.tweens.insert(key.to_string(), next);
         next
     }
@@ -742,7 +742,7 @@ impl DashState {
 
 /// OpenUI card frame: white, radius 16, soft shadow, fade/slide by progress.
 fn card_frame(ui: &mut egui::Ui, p: f32, add: impl FnOnce(&mut egui::Ui)) {
-    if p < 1.0 { ui.ctx().request_repaint(); ui.add_space((1.0 - p) * 12.0); }
+    if p < 1.0 { ui.ctx().request_repaint_after(std::time::Duration::from_millis(16)); ui.add_space((1.0 - p) * 12.0); }
     ui.scope(|ui| {
         ui.set_opacity(p.max(0.02));
         egui::Frame::new().fill(th_surface()).corner_radius(16)
