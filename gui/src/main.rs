@@ -15,14 +15,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-// OpenUI tokens (light mirror like openui.com, Inter)
-const BG: egui::Color32 = dashboard::BG; // OpenUI #FAFAFA
-const SURFACE: egui::Color32 = egui::Color32::from_rgb(255, 255, 255);
-const BORDER: egui::Color32 = egui::Color32::from_rgb(229, 229, 229);
-const INK: egui::Color32 = egui::Color32::from_rgb(23, 23, 23);
-const MUTED: egui::Color32 = egui::Color32::from_rgb(115, 115, 115);
+// OpenUI tokens via dashboard::th_* (light default, dark toggle; overlay stays dark)
 const ACCENT: egui::Color32 = egui::Color32::from_rgb(79, 70, 229);
-const BLACK: egui::Color32 = egui::Color32::from_rgb(23, 23, 23);
 const EMBER: egui::Color32 = egui::Color32::from_rgb(255, 110, 40);
 const GOOD: egui::Color32 = egui::Color32::from_rgb(7, 148, 85);
 const BAD: egui::Color32 = egui::Color32::from_rgb(220, 38, 38);
@@ -322,31 +316,32 @@ impl eframe::App for App {
             style.spacing.window_margin = egui::Margin::same(20);
             style.animation_time = 0.18;
         });
-        let mut visuals = egui::Visuals::light();
-        visuals.panel_fill = BG;
-        visuals.window_fill = SURFACE;
-        visuals.extreme_bg_color = BG;
-        visuals.faint_bg_color = egui::Color32::from_rgb(248, 248, 252);
-        visuals.override_text_color = Some(INK);
+        dashboard::set_dark(self.dash.dark);
+        let mut visuals = if self.dash.dark { egui::Visuals::dark() } else { egui::Visuals::light() };
+        visuals.panel_fill = dashboard::th_bg();
+        visuals.window_fill = dashboard::th_surface();
+        visuals.extreme_bg_color = dashboard::th_bg();
+        visuals.faint_bg_color = dashboard::th_chart_bg();
+        visuals.override_text_color = Some(dashboard::th_ink());
         visuals.hyperlink_color = ACCENT;
         visuals.window_corner_radius = egui::CornerRadius::same(16);
-        visuals.window_stroke = egui::Stroke::new(1.0_f32, BORDER);
+        visuals.window_stroke = egui::Stroke::new(1.0_f32, dashboard::th_border());
         visuals.window_shadow = egui::Shadow { offset: [0, 8], blur: 24, spread: 0,
-            color: egui::Color32::from_rgba_unmultiplied(16, 24, 40, 28) };
+            color: dashboard::th_shadow() };
         visuals.popup_shadow = visuals.window_shadow;
-        visuals.widgets.inactive.bg_fill = SURFACE;
-        visuals.widgets.inactive.weak_bg_fill = SURFACE;
-        visuals.widgets.inactive.bg_stroke = egui::Stroke::new(1.0_f32, BORDER);
-        visuals.widgets.inactive.fg_stroke = egui::Stroke::new(1.0_f32, INK);
-        visuals.widgets.hovered.bg_fill = egui::Color32::from_rgb(245, 245, 250);
-        visuals.widgets.hovered.weak_bg_fill = egui::Color32::from_rgb(245, 245, 250);
+        visuals.widgets.inactive.bg_fill = dashboard::th_surface();
+        visuals.widgets.inactive.weak_bg_fill = dashboard::th_surface();
+        visuals.widgets.inactive.bg_stroke = egui::Stroke::new(1.0_f32, dashboard::th_border());
+        visuals.widgets.inactive.fg_stroke = egui::Stroke::new(1.0_f32, dashboard::th_ink());
+        visuals.widgets.hovered.bg_fill = dashboard::th_hover();
+        visuals.widgets.hovered.weak_bg_fill = dashboard::th_hover();
         visuals.widgets.hovered.bg_stroke = egui::Stroke::new(1.0_f32, ACCENT);
-        visuals.widgets.hovered.fg_stroke = egui::Stroke::new(1.0_f32, INK);
+        visuals.widgets.hovered.fg_stroke = egui::Stroke::new(1.0_f32, dashboard::th_ink());
         visuals.widgets.hovered.expansion = 1.0;
-        visuals.widgets.active.bg_fill = BLACK;
-        visuals.widgets.active.weak_bg_fill = BLACK;
-        visuals.widgets.active.bg_stroke = egui::Stroke::new(1.0_f32, BLACK);
-        visuals.widgets.active.fg_stroke = egui::Stroke::new(1.0_f32, egui::Color32::WHITE);
+        visuals.widgets.active.bg_fill = dashboard::th_ink();
+        visuals.widgets.active.weak_bg_fill = dashboard::th_ink();
+        visuals.widgets.active.bg_stroke = egui::Stroke::new(1.0_f32, dashboard::th_ink());
+        visuals.widgets.active.fg_stroke = egui::Stroke::new(1.0_f32, dashboard::th_on_ink());
         for w in [&mut visuals.widgets.inactive, &mut visuals.widgets.hovered, &mut visuals.widgets.active, &mut visuals.widgets.noninteractive] {
             w.corner_radius = egui::CornerRadius::same(999.min(255) as u8);
         }
@@ -354,19 +349,19 @@ impl eframe::App for App {
         ctx.set_visuals(visuals);
 
         egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(BG).inner_margin(egui::Margin::same(28)))
+            .frame(egui::Frame::new().fill(dashboard::th_bg()).inner_margin(egui::Margin::same(28)))
             .show(ctx, |ui| {
                 // Slim top bar: setup is one-time, collapses after live start.
-                egui::Frame::new().fill(SURFACE).corner_radius(16).stroke(egui::Stroke::new(1.0_f32, BORDER)).shadow(egui::Shadow { offset: [0, 2], blur: 12, spread: 0, color: egui::Color32::from_rgba_unmultiplied(16, 24, 40, 14) })
+                egui::Frame::new().fill(dashboard::th_surface()).corner_radius(16).stroke(egui::Stroke::new(1.0_f32, dashboard::th_border())).shadow(egui::Shadow { offset: [0, 2], blur: 12, spread: 0, color: dashboard::th_shadow() })
                     .inner_margin(egui::Margin::symmetric(16, 10)).show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        ui.label(egui::RichText::new("DPSPULSE").size(18.0).strong().color(INK));
-                        if self.running { pill(ui, "● LIVE", GOOD); } else { pill(ui, "STOPPED", MUTED); }
+                        ui.label(egui::RichText::new("DPSPULSE").size(18.0).strong().color(dashboard::th_ink()));
+                        if self.running { pill(ui, "● LIVE", GOOD); } else { pill(ui, "STOPPED", dashboard::th_muted()); }
                         if let Some(c) = &self.choice {
-                            ui.label(egui::RichText::new(truncate_middle(&c.label(), 52)).size(12.0).color(MUTED));
+                            ui.label(egui::RichText::new(truncate_middle(&c.label(), 52)).size(12.0).color(dashboard::th_muted()));
                         }
                         if let Some(sh) = &self.shared {
-                            ui.label(egui::RichText::new(format!("{} lines · {:.0}/sec", sh.lines_total.load(Ordering::SeqCst), sh.lines_per_sec())).size(12.0).color(MUTED));
+                            ui.label(egui::RichText::new(format!("{} lines · {:.0}/sec", sh.lines_total.load(Ordering::SeqCst), sh.lines_per_sec())).size(12.0).color(dashboard::th_muted()));
                         }
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if ui.button("⚙ Settings").clicked() { self.show_setup = !self.show_setup; }
@@ -376,7 +371,7 @@ impl eframe::App for App {
                                     if let Some(sh) = &self.shared { sh.reset_session(); }
                                 }
                                 if ui.add(egui::Button::new(egui::RichText::new("■ Stop").strong().color(egui::Color32::WHITE)).fill(BAD).corner_radius(255)).clicked() { self.stop_live(); }
-                            } else if ui.add(egui::Button::new(egui::RichText::new("▶ Start Live").strong().color(egui::Color32::WHITE)).fill(BLACK).corner_radius(255)).clicked() { self.start(); }
+                            } else if ui.add(egui::Button::new(egui::RichText::new("▶ Start Live").strong().color(dashboard::th_on_ink())).fill(dashboard::th_ink()).corner_radius(255)).clicked() { self.start(); }
                         });
                     });
                 });
@@ -385,11 +380,11 @@ impl eframe::App for App {
                 ui.add_space(14.0);
                 if self.show_setup {
                 // Folder
-                egui::Frame::new().fill(SURFACE).corner_radius(16).stroke(egui::Stroke::new(1.0_f32, BORDER)).shadow(egui::Shadow { offset: [0, 2], blur: 12, spread: 0, color: egui::Color32::from_rgba_unmultiplied(16, 24, 40, 14) })
+                egui::Frame::new().fill(dashboard::th_surface()).corner_radius(16).stroke(egui::Stroke::new(1.0_f32, dashboard::th_border())).shadow(egui::Shadow { offset: [0, 2], blur: 12, spread: 0, color: dashboard::th_shadow() })
                     .inner_margin(egui::Margin::same(12)).show(ui, |ui| {
                     ui.label(egui::RichText::new("1 · Record live combat").size(13.0).strong());
                     ui.label(egui::RichText::new("Recommended: choose the folder Neverwinter\\Live\\logs\\GameClient. DPSPULSE watches it — type /combatlog 1 in game and the NEW log is recorded live from its first line. Or choose one log file to tail it live.")
-                        .size(11.0).color(MUTED));
+                        .size(11.0).color(dashboard::th_muted()));
                     ui.add_space(6.0);
                     match &self.choice {
                         Some(c) => { wrap_label(ui, egui::RichText::new(truncate_middle(&c.label(), 88)).size(12.0).color(GOOD)); }
@@ -397,20 +392,20 @@ impl eframe::App for App {
                     }
                     ui.add_space(6.0);
                     ui.horizontal(|ui| {
-                        if ui.add(egui::Button::new(egui::RichText::new("Choose Log Folder… (live)").strong().color(egui::Color32::WHITE)).fill(BLACK).corner_radius(255)).clicked() { self.pick_folder(); }
+                        if ui.add(egui::Button::new(egui::RichText::new("Choose Log Folder… (live)").strong().color(dashboard::th_on_ink())).fill(dashboard::th_ink()).corner_radius(255)).clicked() { self.pick_folder(); }
                         if ui.button("📄  Choose Log File…").clicked() { self.pick_file(); }
                     });
                 });
                 ui.add_space(10.0);
 
                 // Live controls
-                egui::Frame::new().fill(SURFACE).corner_radius(16).stroke(egui::Stroke::new(1.0_f32, BORDER)).shadow(egui::Shadow { offset: [0, 2], blur: 12, spread: 0, color: egui::Color32::from_rgba_unmultiplied(16, 24, 40, 14) })
+                egui::Frame::new().fill(dashboard::th_surface()).corner_radius(16).stroke(egui::Stroke::new(1.0_f32, dashboard::th_border())).shadow(egui::Shadow { offset: [0, 2], blur: 12, spread: 0, color: dashboard::th_shadow() })
                     .inner_margin(egui::Margin::same(12)).show(ui, |ui| {
                     ui.label(egui::RichText::new("2 · Live sync (local only, no backend, no internet needed)").size(13.0).strong());
                     ui.add_space(6.0);
                     ui.horizontal(|ui| {
                         if !self.running {
-                            if ui.add(egui::Button::new(egui::RichText::new("▶  Start Live").strong().color(egui::Color32::WHITE)).fill(BLACK).corner_radius(255)).clicked() { self.start(); }
+                            if ui.add(egui::Button::new(egui::RichText::new("▶  Start Live").strong().color(dashboard::th_on_ink())).fill(dashboard::th_ink()).corner_radius(255)).clicked() { self.start(); }
                         } else if ui.add(egui::Button::new(egui::RichText::new("■  Stop").strong().color(egui::Color32::WHITE)).fill(BAD).corner_radius(255)).clicked() { self.stop_live(); }
                         if self.running && ui.button("↺  Reset session").clicked() {
                             if let Some(sh) = &self.shared { sh.reset_session(); sh.set_status("Session reset — recording live from now"); }
@@ -418,11 +413,11 @@ impl eframe::App for App {
                         }
                         ui.checkbox(&mut self.show_overlay, "Show Overlay");
                         ui.checkbox(&mut self.include_existing, "Include existing log (off = live from now, starts at 0)");
-                        ui.label(egui::RichText::new(format!("Pairing code: {}", self.code)).size(12.0).color(MUTED));
+                        ui.label(egui::RichText::new(format!("Pairing code: {}", self.code)).size(12.0).color(dashboard::th_muted()));
                     });
                     ui.add_space(6.0);
                     ui.horizontal(|ui| {
-                        ui.label(egui::RichText::new("Your character (overlay highlight):").size(11.0).color(MUTED));
+                        ui.label(egui::RichText::new("Your character (overlay highlight):").size(11.0).color(dashboard::th_muted()));
                         ui.add(egui::TextEdit::singleline(&mut self.self_name).desired_width(160.0));
                     });
                     ui.add_space(8.0);
@@ -451,25 +446,25 @@ impl eframe::App for App {
 
                 // Error banner (never silent)
                 if let Some(err) = self.error.clone() {
-                    egui::Frame::new().fill(egui::Color32::from_rgb(254, 242, 242)).corner_radius(16)
+                    egui::Frame::new().fill(if self.dash.dark { egui::Color32::from_rgb(45, 18, 18) } else { egui::Color32::from_rgb(254, 242, 242) }).corner_radius(16)
                         .stroke(egui::Stroke::new(1.0_f32, BAD)).inner_margin(egui::Margin::same(12))
                         .show(ui, |ui| {
-                            ui.label(egui::RichText::new("⚠ Something needs attention").size(13.0).strong().color(INK));
-                            ui.label(egui::RichText::new(err).size(12.0).color(INK));
-                            ui.label(egui::RichText::new("Details: dpspulse.log next to DPSPULSE.exe").size(11.0).color(MUTED));
+                            ui.label(egui::RichText::new("⚠ Something needs attention").size(13.0).strong().color(dashboard::th_ink()));
+                            ui.label(egui::RichText::new(err).size(12.0).color(dashboard::th_ink()));
+                            ui.label(egui::RichText::new("Details: dpspulse.log next to DPSPULSE.exe").size(11.0).color(dashboard::th_muted()));
                         });
                     ui.add_space(10.0);
                 }
 
                 // Status
-                egui::Frame::new().fill(SURFACE).corner_radius(16).stroke(egui::Stroke::new(1.0_f32, BORDER)).shadow(egui::Shadow { offset: [0, 2], blur: 12, spread: 0, color: egui::Color32::from_rgba_unmultiplied(16, 24, 40, 14) })
+                egui::Frame::new().fill(dashboard::th_surface()).corner_radius(16).stroke(egui::Stroke::new(1.0_f32, dashboard::th_border())).shadow(egui::Shadow { offset: [0, 2], blur: 12, spread: 0, color: dashboard::th_shadow() })
                     .inner_margin(egui::Margin::same(12)).show(ui, |ui| {
                     ui.label(egui::RichText::new("Status").size(13.0).strong());
                     if let Some(sh) = &self.shared {
                         let log = sh.log_file.lock().unwrap().clone();
                         wrap_label(ui, egui::RichText::new(format!(
                             "Log file: {}", if log.is_empty() { "waiting for combatlog_*.log (/combatlog 1 in game)".into() } else { truncate_middle(&log, 80) }))
-                            .size(12.0).color(MUTED));
+                            .size(12.0).color(dashboard::th_muted()));
                         ui.label(egui::RichText::new(sh.status()).size(12.0).color(GOOD).strong());
                         let last = sh.last_line_unix.load(Ordering::SeqCst);
                         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
@@ -479,16 +474,16 @@ impl eframe::App for App {
                         ui.label(egui::RichText::new(format!(
                             "Lines read: {}   ·   {:.0} lines/sec   ·   Last line: {}   ·   Web clients: {}",
                             sh.lines_total.load(Ordering::SeqCst), sh.lines_per_sec(), last_txt, sh.clients.load(Ordering::SeqCst)))
-                            .size(12.0).color(MUTED));
+                            .size(12.0).color(dashboard::th_muted()));
                     } else {
-                        ui.label(egui::RichText::new("Not started yet.").size(12.0).color(MUTED));
+                        ui.label(egui::RichText::new("Not started yet.").size(12.0).color(dashboard::th_muted()));
                     }
                     ui.add_space(6.0);
                     if ui.button(if self.show_log { "Hide status log" } else { "Show status log" }).clicked() { self.show_log = !self.show_log; }
                     if self.show_log {
                     egui::ScrollArea::vertical().max_height(130.0).stick_to_bottom(true).show(ui, |ui| {
                         for line in &self.status_log {
-                            wrap_label(ui, egui::RichText::new(truncate_middle(line, 110)).size(11.0).color(MUTED));
+                            wrap_label(ui, egui::RichText::new(truncate_middle(line, 110)).size(11.0).color(dashboard::th_muted()));
                         }
                     });
                     }
@@ -507,7 +502,7 @@ impl eframe::App for App {
                 self.snap = snap;
                 ui.add_space(8.0);
                 ui.label(egui::RichText::new("Keep this window open while playing. Local mode needs no internet. Nothing is uploaded.")
-                    .size(11.0).color(MUTED));
+                    .size(11.0).color(dashboard::th_muted()));
             });
 
         // Integrated overlay viewport (same process/data, no second exe)
@@ -546,9 +541,9 @@ impl eframe::App for App {
                                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                     match m.state {
                                         nw_overlay::OverlayState::Live => pill(ui, "LIVE", GOOD),
-                                        _ => pill(ui, "IDLE", MUTED),
+                                        _ => pill(ui, "IDLE", egui::Color32::from_rgb(163, 163, 170)),
                                     }
-                                    ui.label(egui::RichText::new(nw_overlay::fmt_timer(m.elapsed_s)).size(12.0).color(MUTED));
+                                    ui.label(egui::RichText::new(nw_overlay::fmt_timer(m.elapsed_s)).size(12.0).color(egui::Color32::from_rgb(163, 163, 170)));
                                 });
                             });
                             if m.artifact_call && m.state == nw_overlay::OverlayState::Live {
@@ -561,22 +556,22 @@ impl eframe::App for App {
                             }
                             ui.add_space(8.0);
                             if m.rows.is_empty() {
-                                ui.label(egui::RichText::new("Waiting for combat…\nIn game: /combatlog 1, then fight.").size(11.0).color(MUTED));
+                                ui.label(egui::RichText::new("Waiting for combat…\nIn game: /combatlog 1, then fight.").size(11.0).color(egui::Color32::from_rgb(163, 163, 170)));
                             }
                             for r in &m.rows {
                                 let name_color = if r.is_self { EMBER } else { egui::Color32::WHITE }; // dark overlay panel
                                 ui.horizontal(|ui| {
-                                    ui.label(egui::RichText::new(format!("{}", r.rank)).size(11.0).color(MUTED));
+                                    ui.label(egui::RichText::new(format!("{}", r.rank)).size(11.0).color(egui::Color32::from_rgb(163, 163, 170)));
                                     ui.label(egui::RichText::new(if r.is_self { format!("{} (YOU)", r.name) } else { r.name.clone() })
                                         .size(12.0).color(name_color));
                                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                        ui.label(egui::RichText::new(nw_overlay::fmt_short(r.damage)).size(11.0).color(MUTED));
+                                        ui.label(egui::RichText::new(nw_overlay::fmt_short(r.damage)).size(11.0).color(egui::Color32::from_rgb(163, 163, 170)));
                                         ui.label(egui::RichText::new(nw_overlay::fmt_short(r.combat_dps)).size(12.0).strong().color(egui::Color32::WHITE));
                                     });
                                 });
                                 let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 4.0), egui::Sense::hover());
                                 let p = ui.painter();
-                                p.rect_filled(rect, 2.0, BORDER);
+                                p.rect_filled(rect, 2.0, egui::Color32::from_rgb(64, 64, 64));
                                 let mut fill = rect;
                                 fill.set_width(rect.width() * r.share_of_top.clamp(0.0, 1.0) as f32);
                                 p.rect_filled(fill, 2.0, if r.is_self { EMBER } else { ACCENT });
@@ -584,9 +579,9 @@ impl eframe::App for App {
                             }
                             ui.separator();
                             ui.horizontal(|ui| {
-                                ui.label(egui::RichText::new(format!("Party {}", nw_overlay::fmt_short(m.party_dps))).size(11.0).color(MUTED));
+                                ui.label(egui::RichText::new(format!("Party {}", nw_overlay::fmt_short(m.party_dps))).size(11.0).color(egui::Color32::from_rgb(163, 163, 170)));
                                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                    ui.label(egui::RichText::new(format!("Pair: {code}")).size(11.0).color(MUTED));
+                                    ui.label(egui::RichText::new(format!("Pair: {code}")).size(11.0).color(egui::Color32::from_rgb(163, 163, 170)));
                                 });
                             });
                         });
