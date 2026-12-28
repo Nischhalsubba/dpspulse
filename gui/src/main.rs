@@ -292,6 +292,10 @@ struct App {
     want_bundle: Arc<AtomicBool>,
     styled_dark: Option<bool>,
     foreground_spawned: bool,
+    show_help: bool,
+    tour_step: Option<usize>,
+    remembered: bool,
+    paused: bool,
 }
 
 impl App {
@@ -317,7 +321,8 @@ impl App {
             frame_seen, config_rx: Some(config_rx), config_loaded: false,
             font_rx: Some(font_rx), snap_rx: None, start_rx: None,
             want_bundle: Arc::new(AtomicBool::new(false)), styled_dark: None,
-            foreground_spawned: false,
+            foreground_spawned: false, show_help: false, tour_step: None,
+            remembered: false, paused: false,
         }
     }
     fn log(&mut self, msg: &str) {
@@ -509,7 +514,8 @@ impl eframe::App for App {
                 self.start_mode = mode;
                 match choice {
                     Some(c) => {
-                        self.log(&format!("Auto-started from your remembered choice: {}. No need to click Start. History = old log parsed now; Live = new combat from now.", c.label()));
+                        self.remembered = true;
+                        self.log(&format!("Welcome back — using the log source YOU chose last time: {}. That is why recording is already on. Pause or Change it any time in the top bar.", c.label()));
                         self.session_history = mode != StartMode::LiveFromNow;
                         { let c2=c.clone(); std::thread::spawn(move || save_config(&c2, mode)); }
                         self.choice = Some(c); self.show_setup = false;
@@ -667,14 +673,15 @@ impl eframe::App for App {
                             ui.label(egui::RichText::new(format!("{} lines · {:.0}/sec", sh.lines_total.load(Ordering::SeqCst), sh.lines_per_sec())).size(12.0).color(dashboard::th_muted()));
                         }
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.button("? Help").on_hover_text("What everything means + guided tour").clicked() { self.show_help = true; }
                             if ui.button("⚙ Settings").clicked() { self.show_setup = !self.show_setup; }
                             ui.checkbox(&mut self.show_overlay, "Overlay");
                             if self.running {
                                 if ui.button("↺ Reset").clicked() {
                                     if let Some(sh) = &self.shared { sh.reset_session(); }
                                 }
-                                if ui.add(egui::Button::new(egui::RichText::new("■ Stop").strong().color(egui::Color32::WHITE)).fill(BAD).corner_radius(255)).clicked() { self.stop_live(); }
-                            } else if ui.add(egui::Button::new(egui::RichText::new("▶ Start Live").strong().color(dashboard::th_on_ink())).fill(dashboard::th_ink()).corner_radius(255)).clicked() { self.start(); }
+                                if ui.button("⏸ Pause").on_hover_text("Pause recording. Data already parsed stays. Resume any time.").clicked() { self.paused = true; self.stop_live(); }
+                            } else if ui.add(egui::Button::new(egui::RichText::new(if self.paused { "▶ Resume" } else { "▶ Start Live" }).strong().color(dashboard::th_on_ink())).fill(dashboard::th_ink()).corner_radius(255)).clicked() { self.paused = false; self.start(); }
                         });
                     });
                 });
@@ -683,29 +690,55 @@ impl eframe::App for App {
                 egui::Frame::new().fill(dashboard::th_chart_bg()).corner_radius(12)
                     .inner_margin(egui::Margin::symmetric(14, 8)).show(ui, |ui| {
                     let lines = self.shared.as_ref().map(|sh| sh.lines_total.load(Ordering::SeqCst)).unwrap_or(0);
-                    let msg = if self.choice.is_none() {
+                    let msg = if self.paused {
+                        "⏸ Paused by you — not recording new lines. Parsed data below stays. Press Resume (top right) to record again.".to_string()
+                    } else if self.choice.is_none() {
                         "First run: choose the GameClient folder below once. After that DPSPULSE starts by itself — old fights in History, new combat in Live.".to_string()
                     } else if self.running && lines == 0 {
                         "Already running automatically from your remembered folder — nothing to click. Waiting for new combat: in game type /combatlog 1, then fight. Old fights are in History; use Open Past Log for any older file.".to_string()
                     } else if self.running {
-                        "Running automatically. History = past log already parsed. Live = new combat recorded from when DPSPULSE opened. Switch tabs any time; both keep working.".to_string()
+                        format!("● Recording from {} — the source you chose{}.  🕘 Past Log = fights already in that log.  ● Live = new combat from now. Both keep working; switch any time.",
+                            self.choice.as_ref().map(|c| truncate_middle(&c.label(), 64)).unwrap_or_default(),
+                            if self.remembered { " last time (remembered on this PC)" } else { "" })
                     } else {
                         "Stopped. Press Start Live, or Open Past Log to parse an old fight immediately.".to_string()
                     };
                     wrap_label(ui, egui::RichText::new(msg).size(13.0).color(dashboard::th_ink()));
                 });
                 ui.add_space(10.0);
+                if self.config_loaded && self.choice.is_none() {
+                    egui::Frame::new().fill(dashboard::th_surface()).corner_radius(16)
+                        .stroke(egui::Stroke::new(2.0_f32, ACCENT))
+                        .inner_margin(egui::Margin::same(20)).show(ui, |ui| {
+                        ui.label(egui::RichText::new("Welcome to DPSPULSE — 3 steps, one time only").size(20.0).strong().color(dashboard::th_ink()));
+                        ui.add_space(10.0);
+                        ui.label(egui::RichText::new("Step 1 · Where is your combat log?").size(16.0).strong().color(dashboard::th_ink()));
+                        ui.label(egui::RichText::new("In Neverwinter type  /combatlog 1  once. The game writes logs into  Neverwinter\\Live\\logs\\GameClient . Pick that folder and DPSPULSE remembers it on this PC — that is the only reason it can start by itself next time. Nothing is uploaded.").size(14.0).color(dashboard::th_muted()));
+                        ui.add_space(8.0);
+                        ui.horizontal_wrapped(|ui| {
+                            if ui.add(egui::Button::new(egui::RichText::new("📁 Choose GameClient Folder…").strong().color(dashboard::th_on_ink())).fill(ACCENT).corner_radius(255))
+                                .on_hover_text("Recommended for live tracking. DPSPULSE watches this folder for each new log.").clicked() { self.pick_folder(); }
+                            if ui.button("📂 Just open one past log…")
+                                .on_hover_text("Parse one old combatlog_*.log now, no folder needed.").clicked() { self.open_past_log(); }
+                        });
+                        ui.add_space(12.0);
+                        ui.label(egui::RichText::new("Step 2 · Live or Past?  You get both:  🕘 Past Log = fights already in the log ·  ● Live = new combat from now.").size(14.0).color(dashboard::th_ink()));
+                        ui.add_space(6.0);
+                        ui.label(egui::RichText::new("Step 3 · Dashboard.  🏠 Home first, then Players → click a player → Encounters / Compare / Rotation. Diagnostics is advanced — ignore it day-to-day. Press ? Help any time.").size(14.0).color(dashboard::th_ink()));
+                    });
+                    ui.add_space(12.0);
+                }
                 // Session tabs: Live recording vs History (old parse).
                 ui.horizontal_wrapped(|ui| {
                     let live_n = self.snap.as_ref().map(|s| s.encounters.len()).unwrap_or(0);
                     let hist_n = self.snap_history.as_ref().map(|s| s.encounters.len()).unwrap_or(0);
                     if ui.add(egui::Button::new(egui::RichText::new(
-                            format!("● Live ({live_n} fights)")).strong()
+                            format!("● Live — new combat ({live_n} fights)")).strong()
                             .color(if !self.session_history { dashboard::th_on_ink() } else { dashboard::th_ink() }))
                             .fill(if !self.session_history { dashboard::th_ink() } else { dashboard::th_surface() })
                             .corner_radius(255)).clicked() { self.session_history = false; }
                     if ui.add(egui::Button::new(egui::RichText::new(
-                            format!("🕘 History ({hist_n} fights)")).strong()
+                            format!("🕘 Past Log — old fights ({hist_n})")).strong()
                             .color(if self.session_history { dashboard::th_on_ink() } else { dashboard::th_ink() }))
                             .fill(if self.session_history { dashboard::th_ink() } else { dashboard::th_surface() })
                             .corner_radius(255)).clicked() { self.session_history = true; }
@@ -868,6 +901,53 @@ impl eframe::App for App {
                     .size(12.5).color(dashboard::th_muted()));
             });
 
+        if self.show_help {
+            egui::Window::new("? Help — where is everything?")
+                .collapsible(false).resizable(true).default_width(560.0)
+                .show(ctx, |ui| {
+                    for (t, d) in [
+                        ("Why is it already running?", "Because you picked a log folder/file before and DPSPULSE remembered it on this PC (shown in the status bar). Pause top-right, or Settings → choose a different folder. First run never auto-starts."),
+                        ("● Live vs 🕘 Past Log", "Past Log = fights already written in the log, parsed instantly. Live = new combat recorded from now. Opening a past log never stops live recording."),
+                        ("🏠 Home", "Start here: party totals, top players, latest fight."),
+                        ("Players", "Everyone ranked by damage/DPS. Click a player for powers, healing, shielding, deaths, timing."),
+                        ("Encounters", "Each fight. Tick fights to filter every other page to those fights."),
+                        ("Compare / Party Rotation", "Compare = players side by side. Rotation = when each power was cast."),
+                        ("Diagnostics · Advanced", "Parse health, unknown powers, exports. Safe to ignore."),
+                        ("Numbers", "DPS = damage ÷ whole fight time. Combat DPS = damage ÷ time that player was in combat. Crit/CA % = share of hits."),
+                    ] {
+                        ui.label(egui::RichText::new(t).size(15.0).strong().color(dashboard::th_ink()));
+                        ui.label(egui::RichText::new(d).size(14.0).color(dashboard::th_muted()));
+                        ui.add_space(8.0);
+                    }
+                    ui.horizontal(|ui| {
+                        if ui.button("▶ Start guided tour").clicked() { self.tour_step = Some(0); self.show_help = false; }
+                        if ui.button("Close").clicked() { self.show_help = false; }
+                    });
+                });
+        }
+        if let Some(step) = self.tour_step {
+            const TOUR: [(&str, &str); 5] = [
+                ("1/5 · Source bar (top)", "Shows exactly which folder/file DPSPULSE is reading, and Pause/Resume. No mystery auto-run."),
+                ("2/5 · Live vs Past Log", "Past Log = old fights parsed now. Live = new combat. Switch freely; both keep working."),
+                ("3/5 · 🏠 Home → Players", "Home is the overview. Players ranks everyone — click a name for the full breakdown."),
+                ("4/5 · Encounters", "Pick fights here to filter Players/Compare to just those fights (e.g. one boss pull)."),
+                ("5/5 · Compare, Rotation, Diagnostics", "Compare players, see cast timelines, or open Diagnostics (advanced) for parse health."),
+            ];
+            egui::Window::new("Guided tour").collapsible(false).resizable(false)
+                .anchor(egui::Align2::CENTER_BOTTOM, egui::vec2(0.0, -24.0))
+                .show(ctx, |ui| {
+                    ui.label(egui::RichText::new(TOUR[step].0).size(16.0).strong().color(dashboard::th_ink()));
+                    ui.label(egui::RichText::new(TOUR[step].1).size(14.0).color(dashboard::th_muted()));
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        if step > 0 && ui.button("← Back").clicked() { self.tour_step = Some(step - 1); }
+                        if step + 1 < TOUR.len() {
+                            if ui.button("Next →").clicked() { self.tour_step = Some(step + 1); }
+                        } else if ui.button("Finish ✓").clicked() { self.tour_step = None; }
+                        if ui.button("Skip tour").clicked() { self.tour_step = None; }
+                    });
+                });
+        }
         // Integrated overlay viewport (same process/data, no second exe)
         if self.show_overlay {
             let shared = self.shared.clone();

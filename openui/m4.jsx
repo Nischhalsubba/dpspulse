@@ -64,6 +64,9 @@ const HOST_CSS = `
 .dps-row:hover img{transform:scale(1.08)}
 .dps-row img{transition:transform .18s ease}
 .dps-th{cursor:pointer;user-select:none}.dps-th:hover{color:#6155e8!important}
+.dps-crumb{background:none;border:none;cursor:pointer;font-family:Inter,sans-serif;font-size:13px;padding:2px 4px;border-radius:6px}
+.dps-crumb:hover{color:#6155e8!important;text-decoration:underline}
+.dps-help-pop{animation:dpsFadeUp .22s cubic-bezier(.22,1,.36,1) both}
 .dps-live-dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:#16b76f;animation:dpsPulse 1.6s ease-in-out infinite}
 @media (prefers-reduced-motion:reduce){.dps-stream>*,.dps-pill,.dps-card,.dps-row img{animation:none!important;transition:none!important}}
 `;
@@ -491,7 +494,7 @@ function App() {
   const [fewer, setFewer] = React.useState(() => lsGet("fewer", false));
   const [moreTabs, setMoreTabs] = React.useState(false); // +4 more expansion (native)
   const [leftNav, setLeftNav] = React.useState(() => lsGet("leftNav", true));
-  const [navOpen, setNavOpen] = React.useState({ players: true, encounters: true, diagnostics: false, settings: false });
+  const [navOpen, setNavOpen] = React.useState({ home: true, players: true, encounters: true, compare: true, diagnostics: false, settings: false });
   const [view, setView] = React.useState("party");           // party | compare | player | rotation | pet
   const [petKey, setPetKey] = React.useState(null);
   const [splitPets, setSplitPets] = React.useState(false);
@@ -539,6 +542,9 @@ function App() {
   const [drillPower, setDrillPower] = React.useState(null);
   const [tlChip, setTlChip] = React.useState("All");
   const [compareActSort, setCompareActSort] = React.useState("time");
+  const [helpId, setHelpId] = React.useState(null);   // ? help popup id
+  const [tourStep, setTourStep] = React.useState(null); // guided tour overlay step | null
+  const tourAutoRef = React.useRef(false);
   React.useEffect(() => { lsSet("mode", mode); }, [mode]);
   React.useEffect(() => { lsSet("fewer", fewer); }, [fewer]);
   React.useEffect(() => { lsSet("leftNav", leftNav); }, [leftNav]);
@@ -603,6 +609,11 @@ function App() {
     }
   }, []);
 
+  React.useEffect(() => { // first dashboard ever -> guided tour (once, dismissible)
+    if (snap && !tourAutoRef.current && !lsGet("tourSeen", false)) {
+      tourAutoRef.current = true; setTourStep(0);
+    }
+  }, [snap]);
   const data = React.useMemo(() => (snap ? normalize(snap) : null), [snap]);
   const players = data ? data.players : [];
   const encounters = data ? data.encounters : [];
@@ -639,6 +650,61 @@ function App() {
   );
   const label13 = text => <span style={{ fontSize: 13, color: muted, fontWeight: 600, letterSpacing: "0.01em" }}>{text}</span>;
   const note = text => <div style={{ fontSize: 13, color: muted, margin: "10px 0", lineHeight: 1.65 }}>{text}</div>;
+  // ? help: click toggles a small popup (title + plain-language body)
+  const helpBtn = (id, title, body) => (
+    <span key={"help-" + id} style={{ position: "relative", display: "inline-flex" }}>
+      <button className="dps-pill" aria-label={"Help: " + title} title={"Help: " + title}
+        onClick={() => setHelpId(helpId === id ? null : id)}
+        style={{ width: 22, height: 22, borderRadius: "50%", border: "1px solid " + line,
+          background: helpId === id ? accent : surface, color: helpId === id ? "#fff" : muted,
+          cursor: "pointer", fontFamily: "Inter, sans-serif", fontSize: 12, fontWeight: 700,
+          lineHeight: 1, padding: 0 }}>?</button>
+      {helpId === id && (
+        <span className="dps-help-pop" role="tooltip" style={{ position: "absolute", top: 28, left: 0, zIndex: 60,
+          width: 300, maxWidth: "80vw", background: surface, color: ink, border: "1px solid " + line,
+          borderRadius: 14, padding: "14px 16px", boxShadow: "0 12px 36px -10px rgba(0,0,0,.28)",
+          fontSize: 13, lineHeight: 1.6, textAlign: "left", fontWeight: 400 }}>
+          <b style={{ display: "block", fontSize: 14, marginBottom: 4 }}>{title}</b>{body}
+          <button className="dps-pill" onClick={() => setHelpId(null)}
+            style={{ display: "block", marginTop: 10, background: accent, color: "#fff", border: "none",
+              borderRadius: 999, padding: "5px 14px", cursor: "pointer", fontFamily: "Inter, sans-serif",
+              fontSize: 12, fontWeight: 600 }}>Got it</button>
+        </span>)}
+    </span>
+  );
+  const emptyState = (icon, title, body, action) => (
+    <div style={{ border: "1.5px dashed " + line, borderRadius: 16, padding: "28px 24px",
+      margin: "16px 0", textAlign: "center", background: dark ? "#101013" : "#fbfbfc" }}>
+      <div style={{ fontSize: 28 }}>{icon}</div>
+      <div style={{ fontSize: 16, fontWeight: 700, marginTop: 6 }}>{title}</div>
+      <div style={{ fontSize: 13, color: muted, margin: "6px auto 0", maxWidth: 520, lineHeight: 1.65 }}>{body}</div>
+      {action && <div style={{ marginTop: 14, display: "flex", gap: 8, justifyContent: "center", flexWrap: "wrap" }}>{action}</div>}
+    </div>
+  );
+  // 3-step flow: 1 choose/upload -> 2 Live or Past Log -> 3 dashboard
+  const flowSteps = active => {
+    const steps = [
+      ["1", "Choose / upload a log", "Pick a combat .log file, or start the companion for live."],
+      ["2", "Live or Past Log", "🔴 Live = streaming now · 🕘 Past Log = a finished fight you upload."],
+      ["3", "Dashboard", "Home overview first, then Players, Encounters, Compare, Rotation."],
+    ];
+    return (
+      <div style={{ display: "flex", gap: 8, flexWrap: "wrap", margin: "14px 0 4px" }} aria-label="How DPSPULSE works">
+        {steps.map(([num, title, body], i) => (
+          <div key={num} style={{ flex: "1 1 200px", display: "flex", gap: 10, alignItems: "flex-start",
+            border: "1px solid " + (active === i + 1 ? accent : line), borderRadius: 14, padding: "12px 14px",
+            background: active === i + 1 ? (dark ? "rgba(123,114,242,.12)" : "rgba(97,85,232,.06)") : surface,
+            opacity: active > i + 1 ? 0.75 : 1 }}>
+            <span style={{ width: 26, height: 26, flex: "0 0 26px", borderRadius: "50%", display: "inline-flex",
+              alignItems: "center", justifyContent: "center", fontSize: 13, fontWeight: 700,
+              background: active >= i + 1 ? accent : (dark ? "#26262e" : "#ececf1"),
+              color: active >= i + 1 ? "#fff" : muted }}>{active > i + 1 ? "✓" : num}</span>
+            <span><b style={{ fontSize: 14, display: "block" }}>{title}</b>
+              {active < 3 && <span style={{ fontSize: 12, color: muted, lineHeight: 1.55 }}>{body}</span>}</span>
+          </div>))}
+      </div>
+    );
+  };
   const toggleIn = (list, setList, v) => setList(list.includes(v) ? list.filter(x => x !== v) : [...list, v]);
   const copy = (text, what) => {
     if (navigator.clipboard) navigator.clipboard.writeText(text).then(() => setCopied(what));
@@ -1463,6 +1529,8 @@ function App() {
           compareSel.length < 2 && <span key="hint" style={{ fontSize: 12, color: muted }}>tick 2+ players to compare</span>,
         ])}
         {bar([label13("Open player / tick to compare"),
+          helpBtn("players", "Players — drill in",
+            "Click a player (or their row) for the full attack breakdown: every power with icon, hits, damage, crit and Combat Advantage. Tick 2+ checkboxes to compare. DPS includes idle time; Combat DPS only counts time in encounters."),
           ...rows.map(r => (
             <span key={r.key} style={{ display: "inline-flex", gap: 4, alignItems: "center" }}>
               {!r.pet && <input type="checkbox" checked={compareSel.includes(r.key)}
@@ -1608,6 +1676,8 @@ function App() {
   const rotationControls = () => {
     return bar([
           label13("Party Rotation · SHOW"),
+          helpBtn("rotation", "Party Rotation lanes",
+            "One lane per player, one icon per cast (bigger = more damage). 🔵 ring = Combat Advantage, 🟡 = Crit, ⚪ = Deflected. Green bands / purple glow = approx debuff windows (debuffs are not in the log, so this is a multiplier estimate). Drag to pan, scroll to zoom."),
           ...ROT_CATS.map(c => pill(c, rotCats.includes(c), () => toggleIn(rotCats, setRotCats, c), { key: "rot-" + c })),
           label13("Zoom"),
           pill("−", false, () => setZoom(Math.max(100, Math.round(zoom / 1.5))), { key: "z-" }),
@@ -1668,7 +1738,9 @@ function App() {
         {bar([pill("← Players", false, () => setView("party"), { key: "back" }),
           pill("Pets Included" + (comparePets ? " ✓" : ""), comparePets, () => setComparePets(!comparePets), { key: "pets" }),
           blackBtn("Export CSV", () => download("dpspulse-compare.csv", compareCsv(), "text/csv"), { key: "csv" }),
-          label13(sel.map(p => p.name).join(" vs "))])}
+          label13(sel.map(p => p.name).join(" vs ")),
+          helpBtn("compare", "Compare players",
+            "Same fight, side by side: DPS timeline, category totals, every activation, top powers, per-encounter splits. Focus chips rescope everyone to one boss pull; Pets Included folds companions into owners.")])}
         {focusChips(compareFocus, setCompareFocus)}
         {bar([label13("Compare"),
           ...["DPS Timeline", "Category Totals", "Activations", "Powers", "Per-Encounter"].map(t =>
@@ -1698,6 +1770,8 @@ function App() {
       <div>
         {bar([pill("← Players", false, () => setView("party"), { key: "back" }),
           label13(base.name + (base.handle ? " @" + base.handle : "") + " · " + base.class),
+          helpBtn("player", "Player detail",
+            "Overview = top powers + headline stats. Timeline & Powers = DPS graph and cast drilldown to raw hits. Damage Out = full attack breakdown. Healing / Taken / Shielding / Timing / Positioning / Deaths cover the rest. Focus chips rescope to one boss."),
           pill("Pets Included" + (petsIncluded ? " ✓" : ""), petsIncluded, () => setPetsIncluded(!petsIncluded),
             { key: "pets", title: "Off = pet powers filtered out (approx)" }),
           blackBtn("Open in Simulator (copy powers)", () => copy(JSON.stringify({
@@ -1786,6 +1860,8 @@ function App() {
         encFilter.length > 0 && pill("Clear filter", false, () => setEncFilter([]), { key: "cf" }),
       ])}
       {bar([label13("Segment by"),
+        helpBtn("encounters", "Encounters & segments",
+          "A segment is a slice of the log: each encounter, boss pulls only, fixed 1m/5m/15m windows, or the whole session — handy for 24h logs. Check fights and Filter/Combine to rescope the whole parser to just those pulls."),
         ...[["encounter", "Encounter (5s gap)"], ["boss", "Boss pull"], ["1m", "Time 1m"], ["5m", "Time 5m"], ["15m", "Time 15m"], ["session", "Session"]]
           .map(([k, l]) => pill(l, segMode === k, () => setSegMode(k), { key: "seg-" + k })),
         <span key="segn" style={{ fontSize: 12, color: muted }}>24h /combatlog 1: every fight segmented, idle gaps shown, click segment to filter</span>,
@@ -1997,7 +2073,7 @@ function App() {
   // Pet detail (split-pets rows clickable, native parity)
   function petDetail() {
     const pt = data.pets.find(x => x.owner + "|" + x.name === petKey);
-    if (!pt) return note("Pet not in this snapshot.");
+    if (!pt) return emptyState("🐾", "Pet not in this snapshot", "This companion has no per-pet rows (older companion or pets folded into owner). Turn on Split Pets in Players if pet rows exist.", pill("← Players", false, () => setView("party"), { key: "pet-empty-back" }));
     const rows = [...A(pt.powers)].sort((a, b) => b.damage - a.damage);
     return (
       <div>
@@ -2045,7 +2121,9 @@ function App() {
           </span>,
           pill("Clear filter", false, () => setEncFilter([]), { key: "enc-clearf" }),
         ])}
-        {!visible.length && note("No fights match — clear the fight-type / mob filter.")}
+        {!visible.length && emptyState("🔥", encounters.length ? "No fights match this filter" : "No encounters yet",
+          encounters.length ? "Try Fight type = All, or clear the mob search." : "Fights appear here once combat starts (Live) or a log with combat is uploaded (Past Log).",
+          encounters.length ? pill("Clear filters", false, () => { setEncClass("All"); setMobQuery(""); }, { key: "enc-clearall" }) : null)}
         {ordered.map(([gname, list]) => (
           <div key={gname} className="dps-card" style={{ border: "1px solid " + line, borderRadius: 16,
             background: surface, padding: "16px 20px", marginBottom: 16 }}>
@@ -2130,7 +2208,7 @@ function App() {
       </div>;
     })}</div>;
   }
-  const activeTab = fewer && !moreTabs && (tab === "diagnostics" || tab === "dashboard") ? "players" : tab;
+  const activeTab = fewer && !moreTabs && tab === "diagnostics" ? "dashboard" : tab; // Home always reachable
   // Left-nav accordion (NW Hub alternative to top tabs, native parity)
   const navItem = (label, active, onClick, key) => (
     <button key={key || label} onClick={onClick} className="dps-pill"
@@ -2149,24 +2227,85 @@ function App() {
       </button>
       {navOpen[id] && <div style={{ display: "grid", gap: 2 }}>{items}</div>}
     </div>);
+  const goHome = () => { setTab("dashboard"); setView("party"); };
+  const crumbs = () => {
+    const base = view === "player" ? detailBase() : null;
+    const pt = view === "pet" ? data.pets.find(x => x.owner + "|" + x.name === petKey) : null;
+    const trail = [["🏠 Home", goHome]];
+    if (activeTab === "players") {
+      trail.push(["Players", () => { setTab("players"); setView("party"); }]);
+      if (view === "player" && base) trail.push([base.name, () => openPlayer(pkey(base))], [playerTab, null]);
+      if (view === "pet" && pt) trail.push(["🐾 " + pt.name, null]);
+      if (view === "compare") trail.push(["Compare", null]);
+      if (view === "rotation") trail.push(["Rotation", null]);
+    } else if (activeTab === "encounters") trail.push(["Encounters", null]);
+    else if (activeTab === "diagnostics") trail.push(["Diagnostics · Advanced", null]);
+    else trail.push(["Overview", null]);
+    return (
+      <nav aria-label="Breadcrumb" style={{ display: "flex", gap: 2, alignItems: "center", flexWrap: "wrap", marginTop: 10 }}>
+        <span style={{ fontSize: 12, fontWeight: 700, color: sessionMode === "live" ? "#16b76f" : muted, marginRight: 6 }}>
+          {sessionMode === "live" ? "🔴 Live" : "🕘 Past Log"}</span>
+        {trail.map(([label, go], i) => (
+          <span key={i} style={{ display: "inline-flex", alignItems: "center", gap: 2 }}>
+            {i > 0 && <span style={{ color: muted, fontSize: 12 }}>›</span>}
+            {go && i < trail.length - 1
+              ? <button className="dps-crumb" onClick={go} style={{ color: muted }}>{label}</button>
+              : <span style={{ fontSize: 13, fontWeight: i === trail.length - 1 ? 700 : 500,
+                  color: i === trail.length - 1 ? ink : muted, padding: "2px 4px" }}>{label}</span>}
+          </span>))}
+      </nav>
+    );
+  };
+  const TOUR = [
+    ["🏠 Home · Overview", "Start here. Party damage, combat time, top Combat DPS, leaderboard, party DPS graph and recent fights — the whole run at a glance.", () => goHome()],
+    ["🔴 Live vs 🕘 Past Log", "Live streams from the companion while you play. Past Log is a finished .log you upload — parsed in your browser, never sent anywhere. Switching keeps both.", () => goHome()],
+    ["👥 Players — click to drill in", "Every player ranked. Click a row for their full attack breakdown, timeline, healing, damage taken and deaths. Tick 2+ players to compare them.", () => { setTab("players"); setView("party"); }],
+    ["🔥 Encounters", "Every fight segmented — boss pulls, 1m/5m/15m windows or the whole session. Check fights to filter the whole parser to just those pulls.", () => setTab("encounters")],
+    ["⚖️ Compare & 🔁 Rotation", "Compare players side by side (timeline, categories, every cast). Rotation shows each player's casts as icon lanes — drag to pan, scroll to zoom, green bands are approx debuff windows.", () => { setTab("players"); setView("compare"); }],
+    ["🛠 Diagnostics · Advanced", "Parse health, dropped lines, unknown powers and exports (JSON / CSV / improvement bundle). You rarely need it — it is here when numbers look wrong.", () => setTab("diagnostics")],
+  ];
+  const closeTour = () => { setTourStep(null); lsSet("tourSeen", true); };
+  const tourOverlay = () => tourStep === null ? null : (
+    <div role="dialog" aria-label="Guided tour" style={{ position: "fixed", inset: 0, zIndex: 90,
+      background: "rgba(10,10,16,.45)", display: "flex", alignItems: "flex-end", justifyContent: "center", padding: 20 }}
+      onClick={closeTour}>
+      <div className="dps-help-pop" onClick={e => e.stopPropagation()}
+        style={{ width: 520, maxWidth: "94vw", background: surface, color: ink, border: "1px solid " + line,
+          borderRadius: 20, padding: "22px 24px", boxShadow: "0 24px 60px -16px rgba(0,0,0,.45)" }}>
+        <div style={{ fontSize: 12, fontWeight: 700, letterSpacing: "0.08em", textTransform: "uppercase", color: accent }}>
+          Guided tour · {tourStep + 1} / {TOUR.length}</div>
+        <div style={{ fontSize: 20, fontWeight: 700, marginTop: 6 }}>{TOUR[tourStep][0]}</div>
+        <div style={{ fontSize: 14, color: muted, lineHeight: 1.65, marginTop: 8 }}>{TOUR[tourStep][1]}</div>
+        <div style={{ display: "flex", gap: 6, marginTop: 16 }}>
+          {TOUR.map((_, i) => <span key={i} style={{ height: 5, flex: 1, borderRadius: 999,
+            background: i <= tourStep ? accent : (dark ? "#2a2a33" : "#e6e6ee") }} />)}
+        </div>
+        <div style={{ display: "flex", gap: 8, marginTop: 18, flexWrap: "wrap" }}>
+          {pill("Skip tour", false, closeTour, { key: "tour-skip" })}
+          <span style={{ flex: 1 }} />
+          {tourStep > 0 && pill("← Back", false, () => { const s = tourStep - 1; setTourStep(s); if (snap) TOUR[s][2](); }, { key: "tour-back" })}
+          {tourStep < TOUR.length - 1
+            ? blackBtn("Next →", () => { const s = tourStep + 1; setTourStep(s); if (snap) TOUR[s][2](); }, { key: "tour-next" })
+            : blackBtn("Done — show my dashboard", () => { closeTour(); goHome(); }, { key: "tour-done" })}
+        </div>
+      </div>
+    </div>
+  );
   const leftNavEl = () => (
     <aside style={{ width: 232, flex: "0 0 232px", borderRight: "1px solid " + line,
       padding: "28px 14px", position: "sticky", top: 0, height: "100vh", overflowY: "auto",
       background: dark ? "#101013" : "#fbfbfc" }}>
       <div style={{ fontSize: 20, fontWeight: 700, letterSpacing: "-0.03em", padding: "0 12px" }}>DPSPULSE</div>
       <div style={{ fontSize: 12, color: muted, padding: "2px 12px 12px" }}>
-        {sessionMode === "live" ? "🔴 Live recording" : "🕘 History"} · {players.length} players · {encounters.length} fights
+        {sessionMode === "live" ? "🔴 Live recording" : "🕘 Past Log"} · {players.length} players · {encounters.length} fights
       </div>
-      {navSection("overview", "Overview", [
-        navItem("Dashboard", activeTab === "dashboard", () => setTab("dashboard")),
+      {navSection("home", "Home", [
+        navItem("🏠 Home · Overview", activeTab === "dashboard", goHome),
+        navItem("? Guided tour", false, () => setTourStep(0), "nav-tour"),
       ])}
       {navSection("players", "Players (" + players.length + ")", [
-        navItem("Party Overview", activeTab === "players" && view === "party",
+        navItem("All players — click to drill in", activeTab === "players" && view === "party",
           () => { setTab("players"); setView("party"); }),
-        navItem("Compare Players", activeTab === "players" && view === "compare",
-          () => { setTab("players"); setView("compare"); }),
-        navItem("Party Rotation", activeTab === "players" && view === "rotation",
-          () => { setTab("players"); setView("rotation"); }),
         ...[...players].sort((a, b) => b.damage - a.damage).slice(0, 10).map(pl =>
           navItem(pl.name + " · " + fmtC(pl.damage), view === "player" && detailKey === pkey(pl),
             () => openPlayer(pkey(pl)), "nav-" + pkey(pl))),
@@ -2181,7 +2320,13 @@ function App() {
         ...(encFilter.length ? [navItem("Clear encounter filter (" + encFilter.length + ")", false,
           () => setEncFilter([]), "nav-clearf")] : []),
       ])}
-      {navSection("diagnostics", "Diagnostics", [
+      {navSection("compare", "Compare & Rotation", [
+        navItem("⚖️ Compare Players", activeTab === "players" && view === "compare",
+          () => { setTab("players"); setView("compare"); }),
+        navItem("🔁 Party Rotation", activeTab === "players" && view === "rotation",
+          () => { setTab("players"); setView("rotation"); }),
+      ])}
+      {navSection("diagnostics", "Diagnostics · Advanced", [
         navItem("Parse stats & accordions", activeTab === "diagnostics", () => setTab("diagnostics")),
         navItem("Export JSON", false, exportJson, "nav-xj"),
         navItem("Improvement bundle", false, exportBundle, "nav-xb"),
@@ -2193,7 +2338,7 @@ function App() {
         navItem("Hide left nav", false, () => setLeftNav(false), "nav-hide"),
       ])}
       <div style={{ fontSize: 11, color: muted, padding: "14px 12px", lineHeight: 1.6 }}>
-        Top tabs stay available; this rail is the NW Hub left-nav alternative. Settings persist on this device.
+        Home first, then Players → Encounters → Compare/Rotation. Diagnostics is Advanced. Settings persist on this device.
       </div>
     </aside>
   );
@@ -2223,73 +2368,115 @@ function App() {
             sessionMode === "live", () => setSessionMode("live"),
             { key: "sess-live", disabled: !liveSnap && !liveUrl,
               title: liveUrl ? "Companion live stream" : "Live needs the companion (dpspulse.vercel.app/?live=…)" })}
-          {pill("🕘 History" + (historySnap ? " (" + A(O(historySnap.detail).encounters).length + " fights)" : ""),
+          {pill("🕘 Past Log" + (historySnap ? " (" + A(O(historySnap.detail).encounters).length + " fights)" : ""),
             sessionMode === "history", () => setSessionMode("history"),
-            { key: "sess-hist", title: "Uploaded log parse — preserved while Live streams" })}
+            { key: "sess-hist", title: "Uploaded finished log — preserved while Live streams" })}
+          {helpBtn("live-vs-past", "Live or Past Log?",
+            "🔴 Live streams from the DPSPULSE companion while you play — numbers update as you fight. 🕘 Past Log is a finished combat .log you upload; it is parsed in your browser and never leaves this device. You can keep both and switch freely.")}
+          {pill("? Tour", false, () => setTourStep(0), { key: "tour", title: "Guided tour of DPSPULSE" })}
           {pill("☰ Left nav" + (leftNav ? " ✓" : ""), leftNav, () => setLeftNav(!leftNav), { key: "leftnav" })}
           {pill(dark ? "☀ Light" : "🌙 Dark", false, () => setMode(dark ? "light" : "dark"), { key: "mode" })}
         </div>
         <div style={{ fontSize: 13, color: muted, padding: "8px 0 4px" }}>{status}</div>
 
         {!snap && !liveUrl && (
-          <div style={{ border: "1.5px dashed " + (drag ? ink : line), borderRadius: 16, padding: "24px",
-            margin: "16px 0", textAlign: "center", background: drag ? (dark ? "#16161d" : "#fafafa") : paper }}>
-            <div style={{ fontSize: 16, fontWeight: 600 }}>Drop your .log here</div>
-            <div style={{ fontSize: 13, color: muted, margin: "8px 0 16px" }}>
-              Parsed in your browser — your file never leaves this device. No upload, no server.
+          <div>
+            {flowSteps(pct !== null ? 2 : 1)}
+            <div style={{ display: "flex", gap: 12, flexWrap: "wrap", marginTop: 12 }}>
+              <div style={{ flex: "1 1 320px", border: "1.5px dashed " + (drag ? accent : line), borderRadius: 16,
+                padding: "24px", textAlign: "center", background: drag ? (dark ? "#16161d" : "#fafaff") : paper }}>
+                <div style={{ fontSize: 26 }}>🕘</div>
+                <div style={{ fontSize: 17, fontWeight: 700, marginTop: 4 }}>Past Log — analyse a finished fight</div>
+                <div style={{ fontSize: 13, color: muted, margin: "8px 0 16px", lineHeight: 1.65 }}>
+                  Drop your combat <code>.log</code> here, or choose it below.<br />
+                  Parsed in your browser — your file never leaves this device. No upload, no server.
+                </div>
+                {blackBtn("Choose combat log", () => fileRef.current.click(), { key: "choose" })}
+                <input ref={fileRef} type="file" accept=".log,.txt" style={{ display: "none" }}
+                  onChange={e => onFile(e.target.files[0])} />
+                {pct !== null && (
+                  <span style={{ marginLeft: 12, fontSize: 13 }}>
+                    Parsing… {pct}%{" "}
+                    {pill("Cancel", false, () => { workerRef.current && workerRef.current.terminate(); setPct(null); setStatus("Parse cancelled."); }, { key: "cancel" })}
+                  </span>
+                )}
+                <div style={{ fontSize: 12, color: muted, marginTop: 16, lineHeight: 1.6 }}>
+                  How to get a log: type <code>/combatlog 1</code> in game chat, play, then <code>/combatlog 0</code>.<br />
+                  File: <code>Neverwinter/Live/logs/GameClient/combatlog_YYYY-MM-DD_HH-MM-SS.log</code>
+                </div>
+              </div>
+              <div style={{ flex: "1 1 320px", border: "1px solid " + line, borderRadius: 16,
+                padding: "24px", textAlign: "center", background: surface }}>
+                <div style={{ fontSize: 26 }}>🔴</div>
+                <div style={{ fontSize: 17, fontWeight: 700, marginTop: 4 }}>Live — watch numbers as you fight</div>
+                <div style={{ fontSize: 13, color: muted, margin: "8px 0 16px", lineHeight: 1.65 }}>
+                  Run the DPSPULSE companion on your PC, then open the live link it shows you.
+                  This page then streams your current fight in real time.
+                </div>
+                {pill("Live needs the companion app", false, () => setHelpId("live-vs-past"),
+                  { key: "live-how", title: "How Live works" })}
+                <div style={{ fontSize: 12, color: muted, marginTop: 16, lineHeight: 1.6 }}>
+                  No companion yet? A Past Log gives you the exact same dashboard — start there.
+                </div>
+              </div>
             </div>
-            {blackBtn("Choose combat log", () => fileRef.current.click(), { key: "choose" })}
-            <input ref={fileRef} type="file" accept=".log,.txt" style={{ display: "none" }}
-              onChange={e => onFile(e.target.files[0])} />
-            {pct !== null && (
-              <span style={{ marginLeft: 12, fontSize: 13 }}>
-                Parsing… {pct}%{" "}
-                {pill("Cancel", false, () => { workerRef.current && workerRef.current.terminate(); setPct(null); setStatus("Parse cancelled."); }, { key: "cancel" })}
-              </span>
-            )}
-            <div style={{ fontSize: 12, color: muted, marginTop: 16, lineHeight: 1.6 }}>
-              How to get a log: type <code>/combatlog 1</code> in game chat, play, then <code>/combatlog 0</code>.
-              File: <code>Neverwinter/Live/logs/GameClient/combatlog_YYYY-MM-DD_HH-MM-SS.log</code>
-            </div>
+            {emptyState("🏠", "Your dashboard is empty — for now",
+              "Upload a Past Log (or connect Live) and Home fills in first: party damage, leaderboard, DPS graph and recent fights. Then drill into Players, Encounters, Compare and Rotation.",
+              pill("? Take the 30-second tour", false, () => setTourStep(0), { key: "empty-tour" }))}
           </div>
         )}
-        {!snap && liveUrl && note("Waiting for the DPSPULSE companion… keep companion.exe running and allow Local Network if asked.")}
+        {!snap && liveUrl && <div>{flowSteps(2)}
+          {emptyState("🔴", "Waiting for the DPSPULSE companion…",
+            "Keep companion.exe running and allow Local Network if your browser asks. As soon as combat lines arrive, your Home dashboard appears here automatically.",
+            pill("? Take the 30-second tour", false, () => setTourStep(0), { key: "live-tour" }))}</div>}
         {snap && pct !== null && note("Parsing… " + pct + "%")}
 
         {snap && (
           <div>
+            {crumbs()}
+            {flowSteps(3)}
             {bar([
-              (!fewer || moreTabs) && pill("Dashboard", activeTab === "dashboard",
-                () => { setTab("dashboard"); }, { key: "t-dash" }),
+              pill("🏠 Home", activeTab === "dashboard", goHome, { key: "t-dash", title: "Home · Overview — start here" }),
               pill("Players (" + players.length + ")", activeTab === "players" && view === "party",
                 () => { setTab("players"); setView("party"); }, { key: "t-players" }),
-              (!fewer || moreTabs) && pill("Compare", activeTab === "players" && view === "compare",
-                () => { setTab("players"); setView("compare"); }, { key: "t-compare" }),
-              (!fewer || moreTabs) && pill("Rotation", activeTab === "players" && view === "rotation",
-                () => { setTab("players"); setView("rotation"); }, { key: "t-rot" }),
               pill("Encounters (" + encounters.length + ")", activeTab === "encounters",
                 () => setTab("encounters"), { key: "t-enc" }),
-              (!fewer || moreTabs) && pill("Diagnostics", activeTab === "diagnostics",
+              (!fewer || moreTabs) && pill("⚖️ Compare", activeTab === "players" && view === "compare",
+                () => { setTab("players"); setView("compare"); }, { key: "t-compare" }),
+              (!fewer || moreTabs) && pill("🔁 Rotation", activeTab === "players" && view === "rotation",
+                () => { setTab("players"); setView("rotation"); }, { key: "t-rot" }),
+
+              (!fewer || moreTabs) && pill("Diagnostics · Advanced", activeTab === "diagnostics",
                 () => setTab("diagnostics"), { key: "t-diag" }),
-              fewer && pill(moreTabs ? "Show fewer" : "+4 more", moreTabs, () => setMoreTabs(!moreTabs),
-                { key: "t-more", title: "Dashboard, Compare, Rotation, Diagnostics" }),
+              fewer && pill(moreTabs ? "Show fewer" : "+3 more", moreTabs, () => setMoreTabs(!moreTabs),
+                { key: "t-more", title: "Compare, Rotation, Diagnostics · Advanced (Home, Players, Encounters always shown)" }),
               pill("Fewer tabs" + (fewer ? " ✓" : ""), fewer, () => { setFewer(!fewer); setMoreTabs(false); },
-                { key: "t-fewer", title: "Top: Players/Encounters (+4 more) · Detail: Overview/Timeline/Damage Out/Deaths (+6 more)" }),
+                { key: "t-fewer", title: "Top: Home/Players/Encounters (+3 more) · Detail: Overview/Timeline/Damage Out/Deaths (+6 more)" }),
               !liveUrl && pill("Choose another log", false, () => fileRef.current.click(), { key: "t-choose" }),
               <input key="file" ref={fileRef} type="file" accept=".log,.txt" style={{ display: "none" }}
                 onChange={e => onFile(e.target.files[0])} />,
             ])}
-            {!data.hasDetail && note("Waiting for combat data — full Players / Encounters / Diagnostics / Compare / Rotation views appear as lines arrive. In game: /combatlog 1")}
+            {!data.hasDetail && emptyState("⏳", "Waiting for combat data…",
+              "Connected, but no fight lines yet. In game type /combatlog 1 and start fighting — Players, Encounters, Compare and Rotation fill in as lines arrive.")}
+            {data.hasDetail && !players.length && emptyState("👥", "No players in this log yet",
+              "The log parsed, but no player damage was found. Check you picked a combatlog file (not chat), or keep fighting in Live mode.",
+              pill("Choose another log", false, () => fileRef.current.click(), { key: "empty-choose" }))}
             {activeTab === "players" && view === "party" && partyControls()}
             {activeTab === "players" && view === "compare" && compareControls()}
             {activeTab === "players" && view === "player" && playerControls()}
             {activeTab === "players" && view === "rotation" && (
               <div style={{ maxWidth: "1240px", margin: "0 auto" }}>{rotationControls()}</div>)}
             {activeTab === "players" && view === "compare" && compareSel.length < 2 &&
-              note("Tick 2+ players in Party Overview to compare — or pick from the left nav.")}
+              emptyState("⚖️", "Pick 2+ players to compare",
+                "Tick the checkbox next to two or more players below, then hit Compare. You get DPS timeline, category totals, every cast, and per-encounter splits side by side.",
+                helpBtn("compare-empty", "What does Compare show?",
+                  "Summary stats, DPS over time, damage by category, an activation-by-activation cast list, top powers and per-encounter damage — for exactly the players you ticked."))}
             {activeTab === "players" && view === "compare" && compareSel.length < 2 && partyControls()}
             {activeTab === "encounters" && encountersControls()}
             {activeTab === "diagnostics" && bar([
+              label13("Diagnostics · Advanced"),
+              helpBtn("diagnostics", "Diagnostics · Advanced",
+                "For when numbers look wrong: parse health, dropped-line samples, unknown powers, entity list. Exports: JSON, players CSV, or the improvement bundle to send with a bug report. Normal analysis never needs this tab."),
               blackBtn("Export JSON", exportJson, { key: "xj" }),
               blackBtn("Download improvement bundle", exportBundle, { key: "xb" }),
               blackBtn("Copy JSON", () => copy(JSON.stringify({ parse_health: data.parse_health,
@@ -2309,6 +2496,18 @@ function App() {
         )}
       </div>
 
+      {snap && activeTab === "dashboard" && (
+        <div style={{ maxWidth: "1240px", margin: "0 auto", padding: "0 40px" }}>
+          {bar([label13("🏠 Home · Overview — start here, then drill in"),
+            helpBtn("home", "Home · Overview",
+              "The whole run at a glance: party damage, combat time, top Combat DPS, leaderboard, party DPS graph, top powers and recent fights. Combat DPS = damage ÷ encounter time (idle excluded); DPS includes idle. Click Players or Encounters to drill in."),
+            pill("👥 Players →", false, () => { setTab("players"); setView("party"); }, { key: "home-players" }),
+            pill("🔥 Encounters →", false, () => setTab("encounters"), { key: "home-enc" }),
+            pill("⚖️ Compare →", false, () => { setTab("players"); setView("compare"); }, { key: "home-cmp" }),
+            pill("🔁 Rotation →", false, () => { setTab("players"); setView("rotation"); }, { key: "home-rot" }),
+          ])}
+        </div>
+      )}
       {snap && activeTab === "dashboard" && dashRenderer(dashboardLang(), "dashboard")}
       {snap && activeTab === "players" && view === "party" && partyIconTable()}
       {snap && activeTab === "players" && view === "party" && dashRenderer(partyLang(), "party")}
@@ -2321,6 +2520,11 @@ function App() {
       )}
       {snap && activeTab === "players" && view === "rotation" && data.hasDetail && (
         <div><RotationLanes />{dashRenderer(rotationLang(), "rotation-page")}</div>
+      )}
+      {snap && activeTab === "players" && view === "rotation" && !data.hasDetail && (
+        <div style={{ maxWidth: "1240px", margin: "0 auto", padding: "0 40px" }}>
+          {emptyState("🔁", "No rotation data yet", "Cast-by-cast lanes need detailed combat lines. They appear automatically once fighting starts (Live) or a full Past Log is parsed.")}
+        </div>
       )}
       {snap && activeTab === "players" && view === "compare" && compareSel.length >= 2 && compareIconTables()}
       {snap && activeTab === "players" && view === "compare" && compareSel.length >= 2 &&
@@ -2351,6 +2555,7 @@ function App() {
       </div>
       </div>
       </div>
+      {tourOverlay()}
     </div>
   );
 }

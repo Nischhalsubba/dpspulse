@@ -168,19 +168,19 @@ impl CompareSubtab {
 /// the 7 hidden NW Hub tabs are Diagnostics + Healing/Damage Taken/
 /// Shielding/Timing/Positioning/Other in player detail (see detail_more).
 pub fn visible_top_tabs(fewer: bool, expanded: bool) -> Vec<Tab> {
-    if fewer && !expanded { vec![Tab::Players, Tab::Encounters] }
-    else { vec![Tab::Players, Tab::Compare, Tab::Rotation,
-                Tab::Encounters, Tab::Diagnostics, Tab::Dashboard] }
+    if fewer && !expanded { vec![Tab::Dashboard, Tab::Players, Tab::Encounters] }
+    else { vec![Tab::Dashboard, Tab::Players, Tab::Encounters, Tab::Compare,
+                Tab::Rotation, Tab::Diagnostics] }
 }
 pub fn hidden_tab_count(fewer: bool, expanded: bool) -> usize {
-    if fewer && !expanded { 4 } else { 0 }
+    if fewer && !expanded { 3 } else { 0 }
 }
 impl Default for DashState {
-    fn default() -> Self { Self { tab: Tab::Players, segment: SegmentMode::Encounter,
+    fn default() -> Self { Self { tab: Tab::Dashboard, segment: SegmentMode::Encounter,
         selected_player: None, split_pets: false, textures: HashMap::new(), icon_decodes_this_frame: 0,
         compare: HashSet::new(),
         show_cats: ["Encounter", "Daily", "Artifact", "Mount", "Belt"].into_iter().collect(),
-        rot_zoom: 1.0, anim_start: Instant::now(), last_tab: Tab::Players,
+        rot_zoom: 1.0, anim_start: Instant::now(), last_tab: Tab::Dashboard,
         had_data: false, card_idx: 0, tweens: HashMap::new(),
         last_frame: Instant::now(), dt: 0.016, export_msg: None,
         sort_key: "Damage", sort_asc: false, pets_included: true,
@@ -1405,8 +1405,8 @@ pub fn tab_bar(ui: &mut egui::Ui, st: &mut DashState, snap: Option<&Snap>) {
         Tab::Compare => "Compare".to_string(),
         Tab::Rotation => "Party Rotation".to_string(),
         Tab::Encounters => format!("Encounters ({ne})"),
-        Tab::Diagnostics => "Diagnostics".to_string(),
-        Tab::Dashboard => "Dashboard".to_string(),
+        Tab::Diagnostics => "Diagnostics · Advanced".to_string(),
+        Tab::Dashboard => "🏠 Home".to_string(),
     };
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 10.0;
@@ -1423,7 +1423,7 @@ pub fn tab_bar(ui: &mut egui::Ui, st: &mut DashState, snap: Option<&Snap>) {
                 Tab::Rotation => "Every cast on a timeline, one row per player. (Ctrl+3)",
                 Tab::Encounters => "Each fight. Check fights to filter everything else. Ctrl+click combines, Shift+click splits. (Ctrl+4)",
                 Tab::Diagnostics => "Parse health: dropped lines, unknown powers, pets, class detection. (Ctrl+5)",
-                Tab::Dashboard => "Live overview. (Ctrl+6)",
+                Tab::Dashboard => "Start here: party overview, top players, latest fight. (Ctrl+1)",
             };
             if ui.add(btn).on_hover_text(tip).clicked() {
                 st.tab = tab;
@@ -1532,7 +1532,7 @@ pub fn nav_model(snap: &Snap, st: &DashState) -> Vec<NavGroup> {
         NavItem { label, action, selected };
     let mut groups = vec![
         NavGroup { title: "Parse", items: vec![
-            item("Dashboard".into(), NavAction::Tab(Tab::Dashboard), st.tab == Tab::Dashboard),
+            item("🏠 Home".into(), NavAction::Tab(Tab::Dashboard), st.tab == Tab::Dashboard),
             item(format!("Players ({})", snap.players.len()), NavAction::Tab(Tab::Players),
                  st.tab == Tab::Players && st.selected_player.is_none()),
             item("Compare Players".into(), NavAction::Tab(Tab::Compare), st.tab == Tab::Compare),
@@ -1650,13 +1650,33 @@ pub fn show(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap, live_status: &st
             .iter().position(|k| i.key_pressed(*k))
     });
     if let Some(i) = tab_key {
-        st.tab = [Tab::Players, Tab::Compare, Tab::Rotation,
-                  Tab::Encounters, Tab::Diagnostics, Tab::Dashboard][i];
+        st.tab = [Tab::Dashboard, Tab::Players, Tab::Encounters,
+                  Tab::Compare, Tab::Rotation, Tab::Diagnostics][i];
         if st.tab != Tab::Players { st.selected_player = None; st.selected_pet = None; }
     }
     st.card_idx = 0;
     st.icon_decodes_this_frame = 0;
     ui.spacing_mut().item_spacing = egui::vec2(12.0, 8.0);
+    { // Breadcrumb + one-line "where am I / what is this" on every page.
+        let (crumb, desc) = match st.tab {
+            Tab::Dashboard => ("Home".to_string(), "Start here. Party totals, top damage, latest fight — then click a player or a fight to drill in."),
+            Tab::Players => (match &st.selected_player {
+                Some(n) => format!("Home  ›  Players  ›  {}", n.split('|').next().unwrap_or(n)),
+                None => "Home  ›  Players".to_string() },
+                "Everyone ranked. Click a player row for their powers, healing, deaths and rotation."),
+            Tab::Encounters => ("Home  ›  Encounters".into(), "Every fight (boss / medium / trash). Tick fights to filter Players & Compare to just those fights."),
+            Tab::Compare => ("Home  ›  Compare".into(), "Tick 2+ players to compare DPS, powers, categories and per-fight results side by side."),
+            Tab::Rotation => ("Home  ›  Party Rotation".into(), "When each power was cast, one lane per player. Use SHOW chips to reveal at-wills etc."),
+            Tab::Diagnostics => ("Home  ›  Diagnostics · Advanced".into(), "Parse health for power users: dropped lines, unknown powers, pets, exports. You can ignore this day-to-day."),
+        };
+        ui.horizontal_wrapped(|ui| {
+            ui.label(egui::RichText::new(crumb).size(13.0).strong().color(th_muted()));
+            ui.label(egui::RichText::new("?").size(13.0).strong().color(ACCENT))
+                .on_hover_text(desc);
+        });
+        ui.label(egui::RichText::new(desc).size(13.0).color(th_muted()));
+        ui.add_space(8.0);
+    }
     if let Some(msg) = st.export_msg.clone() {
         ui.horizontal(|ui| {
             ui.label(egui::RichText::new(msg).size(12.0).color(GOOD).strong());
@@ -4293,8 +4313,8 @@ mod tests {
     fn fewer_tabs_hides_and_expands() {
         assert_eq!(visible_top_tabs(false, false).len(), 6);
         assert_eq!(visible_top_tabs(true, false),
-                   vec![Tab::Players, Tab::Encounters]);
-        assert_eq!(hidden_tab_count(true, false), 4);
+                   vec![Tab::Dashboard, Tab::Players, Tab::Encounters]);
+        assert_eq!(hidden_tab_count(true, false), 3);
         assert_eq!(visible_top_tabs(true, true).len(), 6);
         assert_eq!(hidden_tab_count(true, true), 0);
     }
