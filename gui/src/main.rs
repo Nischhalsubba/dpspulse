@@ -1,7 +1,7 @@
 //! DPSPULSE GUI — single exe, Windows subsystem (NO console/cmd flash).
 //! Embedded companion: tailer + localhost WS/dashboard server in-process threads.
 //! Folder picker (native dialog), remembered config, Start/Stop live,
-//! Open Local Dashboard / Open Web Sync, integrated overlay viewport.
+//! Dashboard is native in-exe. Browser opens ONLY on explicit Open Web Sync click.
 
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
@@ -85,7 +85,6 @@ fn write_log(msg: &str) {
         }
     }
 }
-pub fn local_url(port: u16) -> String { format!("http://127.0.0.1:{port}/") }
 pub fn web_url(port: u16, code: &str) -> String {
     format!("https://dpspulse.vercel.app/?live=ws://127.0.0.1:{port}/?code={code}")
 }
@@ -111,14 +110,15 @@ pub fn decode_b64(s: &str) -> Vec<u8> {
 fn wrap_label(ui: &mut egui::Ui, text: egui::RichText) {
     ui.add(egui::Label::new(text).wrap());
 }
-/// Single instance: if another DPSPULSE already serves dashboard, return its port.
+/// Single instance: if another DPSPULSE is running, ask ITS WINDOW to focus
+/// and return its port. Never opens a browser / local dashboard URL.
 fn existing_instance_port() -> Option<u16> {
     use std::io::{Read, Write};
     for port in PORT..=PORT+20 {
         if let Ok(mut s) = std::net::TcpStream::connect_timeout(
             &format!("127.0.0.1:{port}").parse().ok()?, Duration::from_millis(150)) {
             let _ = s.set_read_timeout(Some(Duration::from_millis(300)));
-            if s.write_all(b"GET /dpspulse-ping HTTP/1.0\r\n\r\n").is_ok() {
+            if s.write_all(b"GET /dpspulse-focus HTTP/1.0\r\n\r\n").is_ok() {
                 let mut b = [0u8; 512];
                 if let Ok(n) = s.read(&mut b) {
                     if String::from_utf8_lossy(&b[..n]).contains("\"DPSPULSE\"") { return Some(port); }
@@ -138,6 +138,24 @@ fn open_browser(url: &str) -> Result<(), String> {
     let r = std::process::Command::new("xdg-open").arg(url).spawn();
     r.map(|_| ()).map_err(|e| format!("Could not open browser ({e}). Open manually: {url}"))
 }
+
+/// Bring the already-running DPSPULSE window to front (Windows), no browser.
+#[cfg(target_os = "windows")]
+fn focus_existing_window() {
+    #[link(name = "user32")]
+    extern "system" {
+        fn FindWindowW(class: *const u16, title: *const u16) -> *mut std::ffi::c_void;
+        fn ShowWindow(hwnd: *mut std::ffi::c_void, cmd: i32) -> i32;
+        fn SetForegroundWindow(hwnd: *mut std::ffi::c_void) -> i32;
+    }
+    let title: Vec<u16> = "DPSPULSE — Live combat, exact numbers".encode_utf16().chain([0]).collect();
+    unsafe {
+        let hwnd = FindWindowW(std::ptr::null(), title.as_ptr());
+        if !hwnd.is_null() { ShowWindow(hwnd, 9); SetForegroundWindow(hwnd); } // SW_RESTORE
+    }
+}
+#[cfg(not(target_os = "windows"))]
+fn focus_existing_window() {}
 
 // ---------- app ----------
 struct App {
@@ -233,12 +251,12 @@ impl App {
         match serve_ws(cfg, sh, stop) {
             Ok(port) => {
                 self.port = port;
-                if port != PORT { self.log(&format!("Port {PORT} was busy — dashboard moved to {port} automatically")); }
+                if port != PORT { self.log(&format!("Port {PORT} was busy — sync server moved to {port} automatically")); }
                 self.log(&format!("Live sync STARTED on 127.0.0.1:{port}, pairing code {}", self.code));
-                self.log(&format!("Local dashboard: {}", local_url(port)));
+                self.log("Dashboard is in this window. Browser opens only if you click Open Web Sync.");
             }
             Err(e) => self.log(&format!(
-                "Recording live ✓ (dashboard unavailable: ports {PORT}–{} busy, {e}). Overlay + recording still work; close other DPSPULSE windows and restart for dashboard.", PORT+20)),
+                "Recording live ✓ (web sync unavailable: ports {PORT}–{} busy, {e}). Native dashboard + overlay + recording still work.", PORT+20)),
         }
     }
     fn stop_live(&mut self) {
@@ -289,6 +307,14 @@ fn pill(ui: &mut egui::Ui, text: &str, fill: egui::Color32) {
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _f: &mut eframe::Frame) {
         ctx.request_repaint_after(Duration::from_millis(500));
+        // Second launch asked us to focus: raise THIS exe window, no browser.
+        if let Some(sh) = &self.shared {
+            if sh.focus_requested.swap(false, Ordering::SeqCst) {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            }
+        }
         if self.snap_at.elapsed() > Duration::from_millis(500) || self.snap.is_none() {
             self.snap_at = std::time::Instant::now();
             self.snap = Some(match &self.shared {
@@ -422,15 +448,6 @@ impl eframe::App for App {
                     });
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
-                        if ui.button("Browser dashboard (optional)").clicked() {
-                            if !self.running { self.start(); }
-                            if self.running {
-                                match open_browser(&local_url(self.port)) {
-                                    Ok(()) => self.log("Opened local dashboard in browser"),
-                                    Err(e) => self.fail(e),
-                                }
-                            }
-                        }
                         if ui.button("Open Web Sync (dpspulse.vercel.app) ↗").clicked() {
                             if !self.running { self.start(); }
                             if self.running {
@@ -612,8 +629,8 @@ fn main() {
     // Single instance: second launch opens existing dashboard, exits quietly.
     if !std::env::args().any(|a| a=="--allow-second") {
         if let Some(port) = existing_instance_port() {
-            write_log(&format!("DPSPULSE already running on port {port} — opening its dashboard, exiting"));
-            let _ = open_browser(&local_url(port));
+            write_log(&format!("DPSPULSE already running on port {port} — focusing its window (no browser), exiting"));
+            focus_existing_window();
             return;
         }
     }
@@ -650,7 +667,6 @@ mod tests {
     }
     #[test]
     fn urls() {
-        assert_eq!(local_url(17321), "http://127.0.0.1:17321/");
         assert!(web_url(17321, "123456").contains("code=123456"));
     }
     #[test]

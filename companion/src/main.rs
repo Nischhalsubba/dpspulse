@@ -83,19 +83,6 @@ fn pick_folder() -> Option<PathBuf> {
     #[cfg(not(target_os = "windows"))]
     { None }
 }
-fn open_browser(url: &str) {
-    // rundll32 avoids cmd.exe splitting the URL at '&' (old bug: ?live=...&code= broke)
-    #[cfg(target_os = "windows")]
-    { match std::process::Command::new("rundll32").args(["url.dll,FileProtocolHandler", url]).spawn() {
-        Ok(c) => log(&format!("browser open spawned pid={} url={url}", c.id())),
-        Err(e) => log(&format!("browser open FAILED {e} — open manually: {url}")),
-      } }
-    #[cfg(target_os = "macos")]
-    { let _ = std::process::Command::new("open").arg(url).spawn(); }
-    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
-    { let _ = std::process::Command::new("xdg-open").arg(url).spawn(); }
-}
-
 fn run() {
     let args: Vec<String> = std::env::args().collect();
     let get = |flag: &str| args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1)).cloned();
@@ -158,7 +145,6 @@ fn run() {
             return;
         }
     };
-    let live_url = format!("http://127.0.0.1:{}/", bound);
     let web_url = format!("https://dpspulse.vercel.app/?live=ws://127.0.0.1:{}/?code={}", bound, code);
 
     // 3) Tail / replay
@@ -194,12 +180,8 @@ fn run() {
 
     // 5) Open web paired
     println!("\n✓ Live sync ready. Pairing code: {code}");
-    println!("  Local dashboard: {live_url}");
-    println!("  DPSPULSE Web (optional sync): {web_url}");
-    if !has("--no-open") {
-        println!("✓ Opening local dashboard...");
-        open_browser(&live_url);
-    }
+    println!("  Dashboard: inside DPSPULSE.exe (no browser auto-open)");
+    println!("  DPSPULSE Web (only if you choose sync): {web_url}");
     println!("\nKeep this window open while playing. Close it to stop DPSPULSE.");
     println!("Status updates every 5 seconds:\n");
 
@@ -212,7 +194,7 @@ fn run() {
         println!("[status] web clients connected: {clients} | log lines read: {lines} | log: {}",
             if log.is_empty() { "waiting for combatlog_*.log (/combatlog 1 in game)".into() } else { log });
         if clients == 0 {
-            println!("         No web client yet — open: {live_url}");
+            println!("         No web client yet — browser opens only via Open Web Sync in DPSPULSE.exe");
         }
     }
 }

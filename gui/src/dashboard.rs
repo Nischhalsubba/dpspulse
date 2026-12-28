@@ -3075,7 +3075,7 @@ fn diagnostics(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap) {
             }
         });
         ui.add_space(12.0);
-        muted(ui, "DPSPULSE native Rust dashboard. Icons: Official Neverwinter Wiki game art (Cryptic/Gearbox), unofficial fan tool. Browser dashboard remains optional secondary (Open Web Sync).".into());
+        muted(ui, "DPSPULSE native Rust dashboard. Icons: Official Neverwinter Wiki game art (Cryptic/Gearbox), unofficial fan tool. Browser opens only when you click Open Web Sync.".into());
     });
 }
 

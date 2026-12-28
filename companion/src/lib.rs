@@ -21,12 +21,13 @@ pub struct Shared {
     pub lines_total: AtomicU64,
     pub status: Mutex<String>,
     pub last_line_unix: AtomicU64,
+    pub focus_requested: AtomicBool, // second launch asks exe window to focus (never opens browser)
 }
 impl Shared {
     pub fn new() -> Arc<Self> {
         Arc::new(Self { agg: Mutex::new(Aggregator::new()), seq: AtomicU64::new(0),
             lines_recent: Mutex::new(Vec::new()), log_file: Mutex::new(String::new()), clients: AtomicU64::new(0), lines_total: AtomicU64::new(0),
-            status: Mutex::new("Waiting for new log — type /combatlog 1 in game".into()), last_line_unix: AtomicU64::new(0) })
+            status: Mutex::new("Waiting for new log — type /combatlog 1 in game".into()), last_line_unix: AtomicU64::new(0), focus_requested: AtomicBool::new(false) })
     }
     pub fn feed(&self, line: &str) {
         self.lines_total.fetch_add(1, Ordering::SeqCst);
@@ -424,7 +425,10 @@ fn handle_client(mut s: TcpStream, cfg: &WsConfig, sh: &Shared, stop: &AtomicBoo
         // Local dashboard = SAME full NW Hub clone as dpspulse.vercel.app,
         // embedded in the exe (offline). /basic = simplified fallback, labelled.
         let port = s.local_addr().map(|a| a.port()).unwrap_or(17321);
-        let (ctype, body): (&str, String) = if path.starts_with("/dpspulse-ping") {
+        let (ctype, body): (&str, String) = if path.starts_with("/dpspulse-focus") {
+            sh.focus_requested.store(true, Ordering::SeqCst);
+            ("application/json", format!(r#"{{"app":"DPSPULSE","focus":true,"port":{port}}}"#))
+        } else if path.starts_with("/dpspulse-ping") {
             ("application/json", format!(r#"{{"app":"DPSPULSE","port":{port}}}"#))
         } else if path.starts_with("/app.js") {
             ("text/javascript; charset=utf-8", CLONE_JS.to_string())
