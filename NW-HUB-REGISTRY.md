@@ -224,3 +224,49 @@ Previous grouped registry: native 32 built / 8 partial / 0 missing of 40.
 Partial rows are labelled in the UI wherever the approximation is shown.
 X rows can never become B from log data alone (debuffs, cooldowns, role,
 item level, boss HP% are not recorded); approximations are labelled.
+
+## Web/OpenUI recount (2026-12-28, same 152-element basis)
+
+Web caught up to native/spec in openui/m4.jsx: left-nav accordion
+(toggle, persisted), fewer-tabs (+4 more top / +6 more detail),
+Compare/Rotation top tabs, Live/History session modes (separate
+snapshots preserved), exact focus rescope incl. healing/taken/shielding
+from timestamped events (whole-parse fallback only on older snapshots),
+Compare Activations bar-per-cast + Per-Skill dropdown, rotation icon
+lanes (drag-pan, wheel/Ctrl-zoom, Shift-pan, cast tooltip with
+This cast/Window/Raw/Below-window, settings gear, Proc/Pet/Unknown/DoT
+chips, approx debuff bands/glow labelled, 350-icon/lane cap labelled),
+Timeline chips All/Activated/Class/Procs/Pets, heatmap top-15 x 5s
+(widened+labelled on whole-log), usage click -> raw-hits drilldown,
+Timing ported windowed model (offset/in-window), Deaths incoming
+timeline + incoming-30s-before, Encounters grouped by fight type or
+mob name + mob search + expandable mob breakdown + Kill/Wipe detected,
+Diagnostics 9 accordions (incl. Entities) + enriched bundle, split-pet
+rows -> pet detail, dark/light + settings persisted (light default,
+native parity; NW Hub dark-default is the deviation).
+
+| Surface | Built | Partial | Missing | Impossible-exact (X) | Total |
+|---|---:|---:|---:|---:|---:|
+| Native exe (egui) | 119 | 21 | 2 | 10 | 152 |
+| Web (OpenUI) | 118 | 21 | 3 | 10 | 152 |
+
+Web missing (3): left-nav player-detail section tree, Damage Out
+sim-id tooltip, PNG/share
+(NW Hub has none either). Web partials mirror native partials plus:
+dark-default deviation, detail "+6 more" (7th hidden tab is top-level
+Diagnostics), category click-filter via chips not bar segments,
+activations full scroll list via usage/drilldown, Positioning CA by
+category, Compare clear-selection via unticking. X rows identical to
+native (debuffs/cooldowns/role/item level/boss HP/Kill-Wipe field not
+in log; approximations labelled).
+Verified web: golden log upload-parse in browser 155,198/22, 17
+players, 37 encounters; screenshots design-web-{dashboard,players,
+detail,rotation,timeline,encounters,diagnostics,compare,dark}.png.
+Bundle identical web/companion (build-web.sh).
+Sweep 2 (same day): debuff settings p10/mean baseline, party/player/
+power/target scope, glow-threshold slider; Timing CD efficiency with
+editable assumed cooldown; Positioning editable CA multiplier;
+Encounters Ctrl/Cmd toggle + Shift range + Combine/Split segment;
+Diagnostics class-evidence + icon-fallback accordions, Copy JSON,
+Players CSV; Simulator powers CSV + handoff steps; rotation SHOW
+defaults Encounters/Dailies/Artifacts/Mount/Belt.

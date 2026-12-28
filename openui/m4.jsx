@@ -208,7 +208,7 @@ const tagLang = (title, tags) =>
   "root = Stack([t, tg])\nt = TextContent(" + q(title) + ", \"large-heavy\")\ntg = TagBlock(" + strs(tags) + ")";
 
 // ---------- categories ----------
-const ROT_CATS = ["At-Wills", "Encounters", "Dailies", "Artifacts", "Mount", "Belt", "DoT"];
+const ROT_CATS = ["At-Wills", "Encounters", "Dailies", "Artifacts", "Mount", "Belt", "DoT", "Proc", "Pet", "Unknown"];
 function catKey(c) {
   const x = s(c).toLowerCase();
   if (/at.?will/.test(x)) return "At-Wills";
@@ -220,12 +220,50 @@ function catKey(c) {
   if (x.includes("dot") || x.includes("over time")) return "DoT";
   if (x.includes("pet") || x.includes("companion") || x.includes("summon")) return "Pet";
   if (x.includes("proc")) return "Proc";
+  if (x.includes("unknown")) return "Unknown";
   return s(c) || "Unknown";
 }
 const encLabel = e =>
   "#" + n(e.id) + " " + (s(e.name) || "Encounter") + (n(e.extra) ? " +" + n(e.extra) : "") +
   (s(e.class).toLowerCase() === "boss" ? " 🔥" : "");
 const isBoss = e => s(e.class).toLowerCase() === "boss";
+const outcomeLabel = e => ({ KillDetected: "✅ Kill (detected)", WipeDetected: "💀 Wipe (detected)",
+  Kill: "✅ Kill", Wipe: "💀 Wipe" }[s(e.outcome)] || "");
+// Approx debuff windows (port of core debuff_windows_approx): debuffs are
+// NOT in the log; 5s buckets whose avg multiplier >= 1.25x overall mean,
+// adjacent merged. Always labelled approx in UI.
+function debuffWindowsApprox(acts, opts) {
+  const o = opts || {};
+  const buckets = new Map(); let td = 0, tb = 0; const mults = [];
+  A(acts).forEach(a => { if (a.base > 0) { const i = Math.floor(a.t_rel / 5);
+    const b = buckets.get(i) || [0, 0]; b[0] += a.damage; b[1] += a.base; buckets.set(i, b);
+    td += a.damage; tb += a.base; mults.push(a.damage / a.base); } });
+  if (!tb) return [];
+  // Baseline: weighted mean (default) or p10 = 10th-percentile cast
+  // multiplier (NW Hub-style low baseline; debuffs still not in log).
+  let baseline = td / tb;
+  if (o.baseline === "p10" && mults.length) {
+    const sorted = [...mults].sort((a, b) => a - b);
+    baseline = sorted[Math.min(sorted.length - 1, Math.floor(0.10 * sorted.length))];
+  }
+  const th = (o.threshold || 1.25) * baseline;
+  const hot = [...buckets.entries()].filter(([, b]) => b[1] > 0 && b[0] / b[1] >= th)
+    .map(([i]) => i).sort((a, b) => a - b);
+  const out = [];
+  hot.forEach(i => { const st = i * 5, last = out[out.length - 1];
+    if (last && Math.abs(st - last[1]) < 1e-9) last[1] = st + 5; else out.push([st, st + 5]); });
+  return out;
+}
+const inWindow = (t, wins) => wins.some(([a, b]) => t >= a && t <= b);
+function nearestWindowOffset(t, wins) {
+  let best = null;
+  wins.forEach(([a, b]) => { const off = t >= a && t <= b ? 0 : t < a ? t - a : t - b;
+    if (Math.abs(off) <= 15 && (best === null || Math.abs(off) < Math.abs(best))) best = off; });
+  return best;
+}
+const lsGet = (k, d) => { try { const v = localStorage.getItem("dpspulse-" + k);
+  return v === null ? d : JSON.parse(v); } catch { return d; } };
+const lsSet = (k, v) => { try { localStorage.setItem("dpspulse-" + k, JSON.stringify(v)); } catch {} };
 
 // downsample a per-bucket series to <= maxPts points (average), with time labels
 function downsample(values, bucketS, maxPts, startS) {
@@ -268,7 +306,17 @@ function normPlayer(p, detail) {
     activations: A(p.activations).map(a => ({
       t_rel: n(a.t_rel), power: s(a.power), category: s(a.category) || "Unknown",
       damage: n(a.damage), base: n(a.base), crit: !!a.crit, flank: !!a.flank, deflected: !!a.deflected,
+      hits: n(a.hits) || 1, dot: !!a.dot,
     })),
+    incoming_timeline: A(p.incoming_timeline).map(n),
+    raw_hits: A(p.raw_hits).map(h => ({ t_rel: n(h.t_rel), power: s(h.power), target: s(h.target),
+      damage: n(h.damage), base: n(h.base), crit: !!h.crit, flank: !!h.flank, deflected: !!h.deflected })),
+    heal_events: A(p.heal_events).map(e => ({ t_rel: n(e.t_rel), power: s(e.power), amount: n(e.amount) })),
+    shield_events: A(p.shield_events).map(e => ({ t_rel: n(e.t_rel), power: s(e.power), amount: n(e.amount) })),
+    taken_events: A(p.taken_events).map(e => ({ t_rel: n(e.t_rel), source: s(e.source),
+      power: s(e.power), type: s(e.type), amount: n(e.amount) })),
+    rescope_exact: p.rescope_exact !== false,
+    dropped_events: O(p.dropped_events),
   };
 }
 function normalize(snap) {
@@ -278,6 +326,9 @@ function normalize(snap) {
   const players = (hasDetail ? A(d.players) : A(snap.players)).map(p => normPlayer(p, hasDetail));
   let encounters = A(hasDetail ? d.encounters : snap.encounters).map(e => ({
     id: n(e.id), name: s(e.name), extra: n(e.extra), class: s(e.class) || "—",
+    outcome: s(e.outcome), player_deaths: n(e.player_deaths), boss_killed: !!e.boss_killed,
+    targets: A(e.targets).map(t => ({ name: s(t.name), internal: s(t.internal),
+      damage: n(t.damage), hits: n(t.hits), boss: !!t.boss })),
     start_rel: n(e.start_rel), duration_s: n(e.duration_s), damage: n(e.damage), dps: n(e.dps),
     players: A(e.players).map(p => ({
       name: s(p.name), damage: n(p.damage), hits: n(p.hits), crits: n(p.crits), flanks: n(p.flanks),
@@ -297,7 +348,11 @@ function normalize(snap) {
   return {
     hasDetail, players, encounters,
     pets: A(d.pets).map(p => ({ owner: s(p.owner), name: s(p.name), damage: n(p.damage), hits: n(p.hits),
-      crit_rate: n(p.crit_rate), ca_rate: n(p.ca_rate), duration_s: n(p.duration_s) })),
+      crit_rate: n(p.crit_rate), ca_rate: n(p.ca_rate), duration_s: n(p.duration_s), max_hit: n(p.max_hit),
+      powers: A(p.powers).map(w => ({ name: s(w.name), category: s(w.category) || "Pet", pet: true,
+        damage: n(w.damage), hits: n(w.hits), crit_rate: n(w.crit_rate), ca_rate: n(w.ca_rate),
+        avg: n(w.avg) || div(n(w.damage), n(w.hits)), max: n(w.max), base: n(w.base) })) })),
+    entities: O(d.entities),
     span_s: n(d.span_s), combat_time_s: n(d.combat_time_s) || n(snap.combat_time_s),
     idle_s: n(d.idle_s), bucket_s: n(d.bucket_s) || 5,
     types: O(d.types), flags: O(d.flags),
@@ -321,11 +376,40 @@ function scopedPlayer(base, enc, petsIncluded) {
       duration_s: enc.duration_s, in_combat_s: enc.duration_s,
       healing: ep ? ep.healing : 0, deaths: ep ? ep.deaths : 0, encounters: ep ? 1 : 0,
       max_hit: Math.max(0, ...powers.map(w => w.max), 0), max_hit_power: s(maxP.name),
-      powers, healing_powers: [], taken_by_source: [], taken_by_type: [], shielding_powers: [],
+      powers,
       death_log: base.death_log.filter(dl => dl.encounter === s(enc.id) || dl.encounter === encLabel(enc) ||
         (dl.encounter && enc.name && (enc.name.startsWith(dl.encounter) || dl.encounter.startsWith(enc.name)))),
       activations: base.activations.filter(a => a.t_rel >= enc.start_rel && a.t_rel <= enc.start_rel + enc.duration_s),
+      raw_hits: A(base.raw_hits).filter(h => h.t_rel >= enc.start_rel && h.t_rel <= enc.start_rel + enc.duration_s),
       _focus: enc };
+    { const acts = p.activations.filter(a => a.base > 0);
+      if (acts.length) p.avg_mult = sum(acts, a => a.damage) / sum(acts, a => a.base); }
+    // Exact focus rescope of healing/taken/shielding from timestamped
+    // events (older snapshots without events keep whole-parse rows).
+    { const inW = e => e.t_rel >= enc.start_rel && e.t_rel <= enc.start_rel + enc.duration_s;
+      const aggAmt = evs => { const m = new Map();
+        evs.filter(inW).forEach(e => { const r = m.get(e.power) ||
+          { name: e.power, amount: 0, hits: 0, max: 0 };
+          r.amount += e.amount; r.hits++; r.max = Math.max(r.max, e.amount); m.set(e.power, r); });
+        return [...m.values()]; };
+      if (A(base.heal_events).length) { p.healing_powers = aggAmt(base.heal_events);
+        p.healing = sum(p.healing_powers, w => w.amount); }
+      if (A(base.shield_events).length) { p.shielding_powers = aggAmt(base.shield_events);
+        p.shielded = sum(p.shielding_powers, w => w.amount); }
+      if (A(base.taken_events).length) {
+        const bySrc = new Map(), byType = new Map();
+        base.taken_events.filter(inW).forEach(e => {
+          const k = e.source + "|" + e.power;
+          const r = bySrc.get(k) || { source: e.source, power: e.power, hits: 0, damage: 0, max: 0 };
+          r.hits++; r.damage += e.amount; r.max = Math.max(r.max, e.amount); bySrc.set(k, r);
+          const t = byType.get(e.type) || { type: e.type, hits: 0, damage: 0, max: 0 };
+          t.hits++; t.damage += e.amount; t.max = Math.max(t.max, e.amount); byType.set(e.type, t);
+        });
+        p.taken_by_source = [...bySrc.values()]; p.taken_by_type = [...byType.values()];
+        p.incoming = sum(p.taken_by_source, w => w.damage);
+      }
+      p._breakdownWholeParse = !(A(base.heal_events).length || A(base.taken_events).length);
+    }
     p.dps = div(p.damage, p.duration_s); p.combat_dps = p.dps;
   } else p = { ...base, _focus: null };
   if (!petsIncluded && p.powers.some(w => w.pet)) {
@@ -392,15 +476,24 @@ const CORE_TABS = ["Overview", "Timeline & Powers", "Damage Out", "Deaths"];
 const EXTRA_TABS = ["Healing", "Damage Taken", "Shielding", "Timing", "Positioning", "Other"];
 
 function App() {
-  const [snap, setSnap] = React.useState(null);
+  // Live vs History session modes (native parity): live companion stream
+  // and uploaded-file parse are kept separately; switching loses neither.
+  const [liveSnap, setLiveSnap] = React.useState(null);
+  const [historySnap, setHistorySnap] = React.useState(null);
+  const [sessionMode, setSessionMode] = React.useState(liveUrl ? "live" : "history");
+  const snap = sessionMode === "live" ? (liveSnap || historySnap) : (historySnap || liveSnap);
   const [fileName, setFileName] = React.useState("");
   const [status, setStatus] = React.useState(liveUrl ? "Connecting live…" : "Drop a combat log to parse it locally.");
   const [pct, setPct] = React.useState(null);
   const [drag, setDrag] = React.useState(false);
-  const [mode, setMode] = React.useState("light");
+  const [mode, setMode] = React.useState(() => lsGet("mode", "light")); // native default light; choice persists
   const [tab, setTab] = React.useState("dashboard");         // dashboard | players | encounters | diagnostics
-  const [fewer, setFewer] = React.useState(false);
-  const [view, setView] = React.useState("party");           // party | compare | player
+  const [fewer, setFewer] = React.useState(() => lsGet("fewer", false));
+  const [moreTabs, setMoreTabs] = React.useState(false); // +4 more expansion (native)
+  const [leftNav, setLeftNav] = React.useState(() => lsGet("leftNav", true));
+  const [navOpen, setNavOpen] = React.useState({ players: true, encounters: true, diagnostics: false, settings: false });
+  const [view, setView] = React.useState("party");           // party | compare | player | rotation | pet
+  const [petKey, setPetKey] = React.useState(null);
   const [splitPets, setSplitPets] = React.useState(false);
   const [sort, setSort] = React.useState({ key: "damage", dir: -1 });
   const [compareSel, setCompareSel] = React.useState([]);
@@ -424,10 +517,38 @@ function App() {
   const [tlCats, setTlCats] = React.useState(["All"]);
   const [tlMode, setTlMode] = React.useState("dps"); // dps | buff (CA/Crit cast rate)
   const [timingEnc, setTimingEnc] = React.useState(false);
-  const [rotCats, setRotCats] = React.useState(ROT_CATS.filter(c => c !== "At-Wills"));
+  const [rotCats, setRotCats] = React.useState(() => lsGet("rotCats", ["Encounters", "Dailies", "Artifacts", "Mount", "Belt"]));
+  const [rotShowDebuff, setRotShowDebuff] = React.useState(() => lsGet("rotDebuff", true));
+  const [debuffBaseline, setDebuffBaseline] = React.useState(() => lsGet("debuffBaseline", "p10"));
+  const [debuffScope, setDebuffScope] = React.useState(() => lsGet("debuffScope", "party")); // party|player|power|target
+  const [debuffThreshold, setDebuffThreshold] = React.useState(() => lsGet("debuffThreshold", 1.25));
+  const [debuffPower, setDebuffPower] = React.useState("");
+  const [debuffTarget, setDebuffTarget] = React.useState("");
+  const [caMult, setCaMult] = React.useState(() => lsGet("caMult", 1.15));
+  const [assumedCd, setAssumedCd] = React.useState(() => lsGet("assumedCd", 12));
+  const [combinedLabel, setCombinedLabel] = React.useState("");
+  const debuffOpts = { baseline: debuffBaseline, threshold: debuffThreshold };
+  const [rotSettings, setRotSettings] = React.useState(false);
+  const [rotHover, setRotHover] = React.useState(null);
   const [zoom, setZoom] = React.useState(100);
   const [rotStart, setRotStart] = React.useState(0);
   const [copied, setCopied] = React.useState("");
+  const [mobQuery, setMobQuery] = React.useState("");
+  const [encGroup, setEncGroup] = React.useState("class"); // class | mob
+  const [expandedEnc, setExpandedEnc] = React.useState(null);
+  const [drillPower, setDrillPower] = React.useState(null);
+  const [tlChip, setTlChip] = React.useState("All");
+  const [compareActSort, setCompareActSort] = React.useState("time");
+  React.useEffect(() => { lsSet("mode", mode); }, [mode]);
+  React.useEffect(() => { lsSet("fewer", fewer); }, [fewer]);
+  React.useEffect(() => { lsSet("leftNav", leftNav); }, [leftNav]);
+  React.useEffect(() => { lsSet("rotCats", rotCats); }, [rotCats]);
+  React.useEffect(() => { lsSet("rotDebuff", rotShowDebuff); }, [rotShowDebuff]);
+  React.useEffect(() => { lsSet("debuffBaseline", debuffBaseline); }, [debuffBaseline]);
+  React.useEffect(() => { lsSet("debuffScope", debuffScope); }, [debuffScope]);
+  React.useEffect(() => { lsSet("debuffThreshold", debuffThreshold); }, [debuffThreshold]);
+  React.useEffect(() => { lsSet("caMult", caMult); }, [caMult]);
+  React.useEffect(() => { lsSet("assumedCd", assumedCd); }, [assumedCd]);
   const workerRef = React.useRef(null);
   const fileRef = React.useRef(null);
   const dark = mode === "dark";
@@ -448,7 +569,7 @@ function App() {
       const m = ev.data;
       if (m.type === "progress") setPct(m.pct);
       else if (m.type === "done") {
-        setSnap(m.snap); setPct(null); setFileName(name); resetViews();
+        setHistorySnap(m.snap); setSessionMode("history"); setPct(null); setFileName(name); resetViews();
         setStatus("Done · " + name + " · " + m.snap.parse_health.parsed.toLocaleString() + " parsed, " +
           m.snap.parse_health.dropped + " dropped · parsed in your browser, file never leaves this device.");
       } else if (m.type === "error") { setPct(null); setStatus("Parse failed: " + m.message); }
@@ -466,14 +587,14 @@ function App() {
         setStatus(tries ? "Reconnecting to DPSPULSE companion…" : "Connecting to DPSPULSE companion…");
         ws = new WebSocket(liveUrl);
         ws.onopen = () => { tries = 0; setStatus("● Connected · Syncing live — keep companion window open"); };
-        ws.onmessage = e => { const m = JSON.parse(e.data); if (m.type === "snapshot") { setSnap(m); setStatus("● Connected · Synced live · " + (m.live_status || "") + " · " + (m.parse_health?.parsed || 0).toLocaleString() + " lines parsed"); } };
+        ws.onmessage = e => { const m = JSON.parse(e.data); if (m.type === "snapshot") { setLiveSnap(m); setStatus("● Connected · Synced live · " + (m.live_status || "") + " · " + (m.parse_health?.parsed || 0).toLocaleString() + " lines parsed"); } };
         ws.onerror = () => { try { ws.close(); } catch {} };
         ws.onclose = () => { if (!closed) { tries++; setStatus("○ Companion disconnected — retrying automatically… (is companion.exe running? Allow Local Network if asked)"); timer = setTimeout(connect, Math.min(5000, 500 * tries)); } };
       };
       connect();
       return () => { closed = true; clearTimeout(timer); if (ws) ws.close(); };
     }
-    if (params.get("demo")) { fetch("/snap.json").then(r=>r.json()).then(m=>{setSnap(m);setFileName("demo log");setStatus("Demo · real log snapshot");}); return; }
+    if (params.get("demo")) { fetch("/snap.json").then(r=>r.json()).then(m=>{setHistorySnap(m);setSessionMode("history");setFileName("demo log");setStatus("Demo · real log snapshot");}); return; }
     const src = params.get("src");
     if (src) {
       setStatus("Fetching " + src + " …");
@@ -524,7 +645,8 @@ function App() {
     else setCopied("");
   };
 
-  const openPlayer = key => { setDetailKey(key); setView("player"); setPlayerTab("Overview"); setPlayerFocus(null); setDmgCat("All"); };
+  const openPlayer = key => { setDetailKey(key); setView("player"); setTab("players"); setPlayerTab("Overview"); setPlayerFocus(null); setDmgCat("All"); setDrillPower(null); };
+  const openPet = pt => { setPetKey(pt.owner + "|" + pt.name); setView("pet"); setTab("players"); };
   const focusChips = (focus, setFocus) => bar([
     label13("Focus"),
     pill("All", focus == null, () => setFocus(null), { key: "all" }),
@@ -655,7 +777,7 @@ function App() {
     const start = Math.min(rotStart, Math.max(0, span - vis)), end = start + vis;
     const BINS = 60, binS = vis > 0 ? vis / BINS : 1;
     const lanes = players.map(p => {
-      const acts = p.activations.filter(a => rotCats.includes(catKey(a.category)) && a.t_rel >= start && a.t_rel < end);
+      const acts = p.activations.filter(a => rotCatMatch(a) && a.t_rel >= start && a.t_rel < end);
       const bins = new Array(BINS).fill(0);
       acts.forEach(a => { const i = Math.min(BINS - 1, Math.floor((a.t_rel - start) / binS)); bins[i] += a.damage; });
       const top = [...acts].sort((a, b) => b.damage - a.damage)[0];
@@ -669,9 +791,9 @@ function App() {
       kpis([kpi("Activations shown", totalActs, FN, fmtClock(start) + " – " + fmtClock(end) + " of " + fmtDur(span)),
         kpi("Zoom", zoom + "%", null, "window " + fmtDur(vis)),
         kpi("Categories", rotCats.length + " / " + ROT_CATS.length, null, rotCats.join(", ") || "none — 0 activations")]),
-      row([card("Lanes — activation damage per player", [
+      row([card("Lane damage shape (binned)", [
         smallMultiples(labels, lanes.map(l => series(l.p.name, l.bins)), 2)],
-        "full", "OpenUI lane approximation of NW Hub rotation · bigger = more damage · " + fmtClock(start) + "–" + fmtClock(end))]),
+        "full", "binned shape under the icon lanes above · " + fmtClock(start) + "–" + fmtClock(end))]),
       row([card("Lane summary", [tbl([
         { label: "Player", values: lanes.map(l => l.p.name), kind: "primary" },
         { label: "Activations", values: lanes.map(l => l.acts.length), kind: "number", fmt: FN, total: "sum" },
@@ -681,7 +803,7 @@ function App() {
         { label: "⚪ Deflected", values: lanes.map(l => l.defl), kind: "number", fmt: FN },
         { label: "Biggest cast", values: lanes.map(l => l.top) },
       ], Math.max(lanes.length, 1), true)], "full")]),
-    ], "Legend: 🔵 Combat Advantage · 🟡 Crit · ⚪ Deflected (pale) · debuff glow/window not in snapshot data");
+    ], "Legend: 🔵 Combat Advantage ring · 🟡 Crit ring · ⚪ Deflected (pale) · 🟣 debuff glow (approx) · 🟩 debuff window band (approx — debuffs are not in the log) · bigger icon = more damage");
   }
 
   // ---------- compare ----------
@@ -791,7 +913,9 @@ function App() {
         kpi("Combat DPS", p.combat_dps, FC, "damage / encounter time"),
         kpi("Duration", p.duration_s, FD, "in-combat " + fmtDur(p.in_combat_s)),
         kpi("Hits", p.hits, FN), kpi("Deaths", p.deaths, FN, p.deaths ? "🔴 see Deaths tab" : "flawless")]),
-    ], (enc ? "Focus: " + encLabel(enc) + " — all tabs rescoped" : "Whole log") +
+    ], (enc ? "Focus: " + encLabel(enc) + " — all tabs rescoped" +
+        (base.rescope_exact ? " (exact)" : " (approx past caps: raw " + n(base.dropped_events.raw_hits) +
+          " / activations " + n(base.dropped_events.activations) + " / amount " + n(base.dropped_events.amount) + " dropped)") : "Whole log") +
       " · Pets " + (petsIncluded ? "included" : "excluded (approx: pet powers filtered)"));
     const S = [head];
 
@@ -819,21 +943,27 @@ function App() {
         ? p.timeline.slice(Math.floor(enc.start_rel / data.bucket_s), Math.ceil((enc.start_rel + enc.duration_s) / data.bucket_s))
         : p.timeline;
       const ds = downsample(slice, data.bucket_s, 160, enc ? enc.start_rel : 0);
-      const acts = p.activations.filter(a => tlCats.includes("All") || tlCats.includes(catKey(a.category)) ||
-        (tlCats.includes("Pets") && catKey(a.category) === "Pet"));
+      const acts = p.activations.filter(a =>
+        tlChip === "Activated" ? (!a.dot && catKey(a.category) !== "Proc" && catKey(a.category) !== "Pet")
+        : tlChip === "Class" ? ["At-Wills", "Encounters", "Dailies"].includes(catKey(a.category))
+        : tlChip === "Procs" ? (catKey(a.category) === "Proc" || a.dot)
+        : tlChip === "Pets" ? catKey(a.category) === "Pet" : true);
       const usage = new Map();
       acts.forEach(a => {
         const u = usage.get(a.power) || { power: a.power, cat: catKey(a.category), casts: 0, damage: 0 };
         u.casts++; u.damage += a.damage; usage.set(a.power, u);
       });
       const usageRows = [...usage.values()].sort((a, b) => b.casts - a.casts).slice(0, 30);
-      // heatmap approx: top 15 powers x 12 time windows, activation counts
+      // heatmap: top 15 powers x 5s buckets (bucket widened only when the
+      // window would exceed 48 columns, and labelled with its true width)
       const heatPowers = [...usage.values()].sort((a, b) => b.damage - a.damage).slice(0, 15);
-      const W = 12, t0 = enc ? enc.start_rel : 0, t1 = enc ? enc.start_rel + enc.duration_s : Math.max(span, 1);
+      const t0 = enc ? enc.start_rel : 0, t1 = enc ? enc.start_rel + enc.duration_s : Math.max(span, 1);
+      const bucketW = Math.max(5, Math.ceil((t1 - t0) / 48 / 5) * 5);
+      const W = Math.max(1, Math.ceil((t1 - t0) / bucketW));
       const heatVals = [];
       heatPowers.forEach(u => {
         for (let i = 0; i < W; i++) {
-          const a0 = t0 + (t1 - t0) * i / W, a1 = t0 + (t1 - t0) * (i + 1) / W;
+          const a0 = t0 + i * bucketW, a1 = a0 + bucketW;
           heatVals.push(acts.filter(a => a.power === u.power && a.t_rel >= a0 && a.t_rel < a1).length);
         }
       });
@@ -846,7 +976,7 @@ function App() {
           crit.push(inW.length ? 100 * inW.filter(a => a.crit).length / inW.length : 0); }
         return { labels, ca, crit }; })();
       S.push(section("Timeline & Powers", [
-        kpis([kpi("Activations", acts.length, FN, "categorized casts shown"),
+        kpis([kpi("Activations", acts.length, FN, tlChip + " casts shown · click power below for raw hits"),
           kpi("All activations", p.activations.length, FN), kpi("Hits (raw events)", p.hits, FN),
           kpi("Peak bucket DPS", Math.max(0, ...slice), FC, data.bucket_s + "s buckets")]),
         row([card(tlMode === "buff" ? "Buff timeline — CA / Crit cast rate (approx)" : "DPS timeline",
@@ -862,10 +992,10 @@ function App() {
           { label: "Damage", values: usageRows.map(u => u.damage), kind: "bar", fmt: FC, total: "sum" },
           { label: "Avg interval", values: usageRows.map(u => div(p.duration_s, u.casts)), kind: "number", fmt: FD },
         ], Math.max(usageRows.length, 1), true)], "full")]),
-        row([card("Rotation heatmap (approx)", [
+        row([card("Rotation heatmap — top 15 powers × " + bucketW + "s buckets", [
           heatmap(heatPowers.map(u => u.power),
-            Array.from({ length: W }, (_, i) => fmtClock(t0 + (t1 - t0) * i / W)), heatVals)],
-          "full", "activations per time window · top 15 powers")]),
+            Array.from({ length: W }, (_, i) => fmtClock(t0 + i * bucketW)), heatVals)],
+          "full", "activations per " + bucketW + "s bucket" + (bucketW > 5 ? " (5s buckets widened to fit; focus an encounter for true 5s)" : "") + " · click a power below for raw hits")]),
         row([card("Biggest casts (raw drilldown approx)", [tbl([
           { label: "Time", values: recent.map(a => fmtClock(a.t_rel)) },
           { label: "Power", values: recent.map(a => a.power), kind: "primary" },
@@ -903,7 +1033,7 @@ function App() {
           kpi("Healing powers", rows.length, FN), kpi("Deaths", p.deaths, FN)]),
         row([card("Top healing powers", [bars(rows.slice(0, 10).map(w => w.name),
           [series("Healing", rows.slice(0, 10).map(w => w.amount))], "horizontal")], "full",
-          enc ? "per-power healing not rescoped by focus in snapshot" : "")]),
+          enc ? p._breakdownWholeParse ? "⚠ Focus: per-power healing whole-parse (older snapshot)" : "Focus-rescoped exactly from timestamped heal events" : "")]),
         row([card("Healing powers", [tbl([
           { label: "Power", values: rows.map(w => w.name), kind: "primary" },
           { label: "Amount", values: rows.map(w => w.amount), kind: "bar", fmt: FC, total: "sum" },
@@ -923,7 +1053,7 @@ function App() {
           kpi("Shielded share", p.incoming ? 100 * p.shielded / p.incoming : 0, FP, "of taken (approx)"),
           kpi("Deaths", p.deaths, FN)]),
         row([card("Top sources", [bars(srcTop.map(x => x[0]), [series("Taken", srcTop.map(x => x[1]))], "horizontal")], "full",
-          enc ? "taken breakdown not rescoped by focus in snapshot" : "")]),
+          enc ? p._breakdownWholeParse ? "⚠ Focus: taken breakdown whole-parse (older snapshot)" : "Focus-rescoped exactly from timestamped taken events" : "")]),
         row([card(takenMode === "source" ? "By source" : "By type", [takenMode === "source" ? tbl([
           { label: "Source", values: bySrc.map(w => w.source), kind: "primary" },
           { label: "Power", values: bySrc.map(w => w.power) },
@@ -946,7 +1076,8 @@ function App() {
           kpi("Shielded share", p.incoming ? 100 * p.shielded / p.incoming : 0, FP, "approx"),
           kpi("Shield powers", rows.length, FN)]),
         row([card("Top shielding powers", [bars(rows.slice(0, 10).map(w => w.name),
-          [series("Shielded", rows.slice(0, 10).map(w => w.amount))], "horizontal")], "full")]),
+          [series("Shielded", rows.slice(0, 10).map(w => w.amount))], "horizontal")], "full",
+          enc ? (p._breakdownWholeParse ? "⚠ Focus: shielding whole-parse (older snapshot)" : "Focus-rescoped exactly from timestamped shield events") : "")]),
         row([card("Shielding powers", [tbl([
           { label: "Power", values: rows.map(w => w.name), kind: "primary" },
           { label: "Amount", values: rows.map(w => w.amount), kind: "bar", fmt: FC, total: "sum" },
@@ -956,55 +1087,73 @@ function App() {
         ], Math.max(rows.length, 1), true)], "full")]),
       ]));
     } else if (tab === "Timing") {
-      // Approx: potential = base x best observed multiplier for that power.
-      const acts = p.activations.filter(a => timingEnc || catKey(a.category) !== "Encounters");
-      const best = new Map();
-      acts.forEach(a => { if (a.base > 0) best.set(a.power, Math.max(best.get(a.power) || 0, a.damage / a.base)); });
+      // Port of native timing_rows_windowed: approx debuff windows from
+      // party multipliers, ±15s nearest-window offset, potential re-priced
+      // at best in-window multiplier. Approx — debuffs not in log.
+      const wins = debuffWindowsApprox(players.flatMap(pl => pl.activations), debuffOpts);
+      const actsAll = p.activations.filter(a => timingEnc || catKey(a.category) !== "Encounters");
       const byPower = new Map();
-      acts.forEach(a => {
-        const pot = a.base > 0 ? a.base * (best.get(a.power) || 1) : a.damage;
-        const r = byPower.get(a.power) || { power: a.power, cat: catKey(a.category), casts: 0,
-          first: a.t_rel, damage: 0, potential: 0, multSum: 0, multN: 0 };
-        r.casts++; r.damage += a.damage; r.potential += Math.max(pot, a.damage);
-        r.first = Math.min(r.first, a.t_rel);
-        if (a.base > 0) { r.multSum += a.damage / a.base; r.multN++; }
-        byPower.set(a.power, r);
-      });
-      const rows = [...byPower.values()].sort((a, b) => (b.potential - b.damage) - (a.potential - a.damage));
+      actsAll.forEach(a => { byPower.set(a.power, [...(byPower.get(a.power) || []), a]); });
+      const rows = [...byPower.entries()].map(([power, list]) => {
+        const acts = [...list].sort((a, b) => a.t_rel - b.t_rel);
+        let dmg = 0, base = 0, best = 0, bestIn = 0, offSum = 0, offN = 0, inWin = 0;
+        acts.forEach(a => { dmg += a.damage; base += a.base;
+          if (a.base > 0) best = Math.max(best, a.damage / a.base);
+          const off = nearestWindowOffset(a.t_rel, wins);
+          if (off !== null) { offSum += off; offN++;
+            if (off === 0) { inWin++; if (a.base > 0) bestIn = Math.max(bestIn, a.damage / a.base); } } });
+        const price = bestIn > 0 ? bestIn : best;
+        const potential = price > 0 ? base * price : dmg;
+        return { power, cat: catKey(acts[0].category), casts: acts.length,
+          interval: acts.length > 1 ? (acts[acts.length - 1].t_rel - acts[0].t_rel) / (acts.length - 1) : 0,
+          mult: base > 0 ? dmg / base : 0, best: price,
+          offset: offN ? offSum / offN : null, inWin,
+          damage: dmg, potential, missed: Math.max(0, potential - dmg) };
+      }).sort((a, b) => b.missed - a.missed);
       const actual = sum(rows, r => r.damage), potential = sum(rows, r => r.potential);
-      S.push(section("Timing (approx)", [
+      S.push(section("Timing (approx ±15s windows)", [
         kpis([kpi("Efficiency", potential ? 100 * actual / potential : 0, FP, "actual / potential"),
           kpi("Actual", actual, FC), kpi("Potential", potential, FC),
           kpi("Missed", Math.max(0, potential - actual), FC),
-          kpi("Casts scored", acts.length, FN, timingEnc ? "incl. Encounters" : "Encounter powers excluded")]),
-        row([card("Per-power timing", [tbl([
+          kpi("Casts scored", actsAll.length, FN, timingEnc ? "incl. Encounter powers" : "Encounter powers excluded"),
+          kpi("Approx windows", wins.length, FN, "debuffs not in log")]),
+        row([card("Per-power timing — sorted by missed", [tbl([
           { label: "Power", values: rows.map(r => r.power), kind: "primary" },
           { label: "Category", values: rows.map(r => r.cat), kind: "chip" },
-          { label: "First cast", values: rows.map(r => fmtClock(r.first)) },
+          { label: "Time (avg interval)", values: rows.map(r => r.interval ? r.interval.toFixed(1) + "s" : "—") },
           { label: "Casts", values: rows.map(r => r.casts), kind: "number", fmt: FN, total: "sum" },
-          { label: "Mult", values: rows.map(r => div(r.multSum, r.multN)), kind: "number", fmt: FM },
-          { label: "Best mult", values: rows.map(r => best.get(r.power) || 0), kind: "number", fmt: FM },
+          { label: "Mult", values: rows.map(r => r.mult), kind: "number", fmt: FM },
+          { label: "Best", values: rows.map(r => r.best), kind: "number", fmt: FM },
+          { label: "Offset", values: rows.map(r => r.offset === null ? "—" : (r.offset > 0 ? "+" : "") + r.offset.toFixed(1) + "s") },
+          { label: "In window", values: rows.map(r => r.casts ? 100 * r.inWin / r.casts : 0), kind: "number", fmt: FP },
+          { label: "CD efficiency (approx)", values: rows.map(r => {
+              const expected = assumedCd > 0 ? p.in_combat_s / assumedCd : 0;
+              return expected ? Math.min(100, 100 * r.casts / expected) : 0; }), kind: "number", fmt: FP },
           { label: "Damage", values: rows.map(r => r.damage), kind: "bar", fmt: FC, total: "sum" },
           { label: "Potential", values: rows.map(r => r.potential), kind: "number", fmt: FC, total: "sum" },
-          { label: "Missed", values: rows.map(r => Math.max(0, r.potential - r.damage)), kind: "number", fmt: FC, total: "sum" },
+          { label: "Missed", values: rows.map(r => r.missed), kind: "number", fmt: FC, total: "sum" },
         ], Math.max(rows.length, 1), true)], "full",
-          "Approximation from activation base damage (flank/crit vs best observed multiplier) — not NW Hub's ±15s debuff-window model")]),
+          "Offset = mean signed distance to nearest approx debuff window within ±15s (0 = inside). CD efficiency = casts vs in-combat/" +
+          assumedCd + "s assumed cooldown (cooldowns not in log — edit in controls). Potential/missed approx, not NW Hub model.")]),
       ]));
     } else if (tab === "Positioning") {
       const caDamage = sum(p.powers, w => w.damage * w.ca_rate);
-      const worst = [...p.powers].filter(w => w.hits > 20).sort((a, b) => a.ca_rate - b.ca_rate).slice(0, 20);
+      const worst = [...p.powers].filter(w => w.hits > 20).sort((a, b) => a.ca_rate - b.ca_rate).slice(0, 40);
       S.push(section("Positioning — Combat Advantage", [
         kpis([kpi("CA rate", 100 * p.ca_rate, FP, "of counted hits"),
           kpi("Flank hits (approx)", p.ca_rate * p.hits, FN),
           kpi("CA damage (approx)", caDamage, FC, fmtShare(caDamage, total) + " of damage"),
           kpi("Non-CA damage (approx)", Math.max(0, total - caDamage), FC),
-          kpi("Crit rate", 100 * p.crit_rate, FP)]),
+          kpi("Crit rate", 100 * p.crit_rate, FP),
+          kpi("CA gain at " + caMult.toFixed(2) + "× (approx)",
+            caMult > 1 ? caDamage * (1 - 1 / caMult) : 0, FC,
+            "damage attributable to CA multiplier; edit in controls")]),
         row([card("CA vs non-CA damage (approx)", [
           donut(["With CA", "Without CA"], [caDamage, Math.max(0, total - caDamage)], "Damage")], "half"),
           card("Notes", [keyVals([["CA-eligible basis", "powers with CA data"],
             ["Pet powers", petsIncluded ? "included" : "excluded"],
             ["Avg Mult", p.avg_mult, FM], ["Class", p.class]])], "half")]),
-        row([card("Lowest CA powers (>20 hits)", [tbl([
+        row([card("CA by power — lowest first (>20 hits, up to 40)", [tbl([
           { label: "Power", values: worst.map(w => (w.pet ? "🐾 " : "") + w.name), kind: "primary" },
           { label: "Damage", values: worst.map(w => w.damage), kind: "bar", fmt: FC },
           { label: "Hits", values: worst.map(w => w.hits), kind: "number", fmt: FN },
@@ -1024,6 +1173,11 @@ function App() {
           ["Powers used", p.powers.length, FN],
           ["Pet powers", p.powers.filter(w => w.pet).length, FN],
           ["Activations", p.activations.length, FN],
+          ["Raw hits in snapshot", A(p.raw_hits).length, FN],
+          ["Top target (raw hits)", (() => { const m = new Map();
+            A(p.raw_hits).forEach(h => m.set(h.target, (m.get(h.target) || 0) + h.damage));
+            const t = [...m.entries()].sort((a, b) => b[1] - a[1])[0];
+            return t ? t[0] + " · " + fmtC(t[1]) : "—"; })()],
         ])], "half"),
           card("Category totals", [tbl([
             { label: "Category", values: cats.map(c => c.cat), kind: "primary" },
@@ -1041,15 +1195,28 @@ function App() {
           kpi("Last death", log.length ? fmtClock(log[log.length - 1].t_rel) : "—", null)]),
         row([card("Deaths by encounter", [bars([...perEnc.keys()],
           [series("Deaths", [...perEnc.values()])], "horizontal")], "half"),
-          card("Incoming deaths timeline (cumulative)", [timeSeries(
+          card("Cumulative deaths", [timeSeries(
             log.length ? log.map(d => fmtClock(d.t_rel)) : ["0:00"],
             [series("Deaths", log.length ? log.map((d, i) => i + 1) : [0])], "area")], "half",
             "each step = one death · killer in log below")]),
+        row([card("Incoming damage timeline", [(() => {
+          const inc = enc ? p.incoming_timeline.slice(Math.floor(enc.start_rel / data.bucket_s),
+            Math.ceil((enc.start_rel + enc.duration_s) / data.bucket_s)) : p.incoming_timeline;
+          const ds2 = downsample(inc, data.bucket_s, 160, enc ? enc.start_rel : 0);
+          return timeSeries(ds2.labels, [series("Incoming DPS", ds2.values)], "area");
+        })()], "full", p.incoming_timeline.length
+          ? "damage taken per " + data.bucket_s + "s bucket · deaths at " + log.map(d => fmtClock(d.t_rel)).join(", ")
+          : "incoming timeline not in this snapshot (older companion) — cumulative deaths above")]),
         row([card("Death log", [tbl([
           { label: "#", values: log.map((d, i) => i + 1), kind: "number", fmt: FN },
           { label: "Time", values: log.map(d => fmtClock(d.t_rel) + " (" + fmtDur(d.t_rel) + ")") },
-          { label: "Encounter", values: log.map(d => d.encounter || "—"), kind: "primary" },
+          { label: "Encounter", values: log.map(d => { const e = encounters.find(x => String(x.id) === String(d.encounter));
+              return e ? encLabel(e) + (outcomeLabel(e) ? " · " + outcomeLabel(e) : "") : (d.encounter || "—"); }), kind: "primary" },
           { label: "Killer", values: log.map(d => d.killer || "—") },
+          { label: "Incoming 30s before (approx)", values: log.map(d => {
+              const a = Math.max(0, Math.floor((d.t_rel - 30) / data.bucket_s));
+              const b = Math.ceil(d.t_rel / data.bucket_s);
+              return sum(p.incoming_timeline.slice(a, b)) * data.bucket_s; }), kind: "number", fmt: FC },
         ], Math.max(log.length, 1), false)], "full",
           log.length ? "" : "no death log in snapshot (live mode or flawless)")]),
       ]));
@@ -1105,7 +1272,7 @@ function App() {
     const cards = list.map(e => {
       const top = [...e.players].sort((a, b) => b.damage - a.damage)[0];
       return card(encLabel(e), [keyVals([
-        ["Class", (isBoss(e) ? "🔥 " : "") + e.class],
+        ["Class", (isBoss(e) ? "🔥 " : "") + e.class + (outcomeLabel(e) ? " · " + outcomeLabel(e) : "")],
         ["Duration", e.duration_s, FD],
         ["Damage", e.damage, FC],
         ["DPS", e.dps || div(e.damage, e.duration_s), FC],
@@ -1211,14 +1378,26 @@ function App() {
           { label: "Pet", values: data.pet_attribution.map(u => "🐾 " + u.pet) },
           { label: "Damage", values: data.pet_attribution.map(u => u.damage), numeric: true },
           { label: "Hits", values: data.pet_attribution.map(u => u.hits), numeric: true }]) },
-      { id: "classes", title: "Class detection (" + players.length + " players)",
+      { id: "classes", title: "Class detection (" + players.length + " players, inferred from powers)",
         content: uiTable([{ label: "Player", values: players.map(p => p.name + (p.handle ? " @" + p.handle : "")) },
-          { label: "Class", values: players.map(p => p.class) }]) },
+          { label: "Class", values: players.map(p => p.class) },
+          { label: "Evidence (top powers)", values: players.map(p =>
+            [...p.powers].sort((a, b) => b.damage - a.damage).slice(0, 3).map(w => w.name).join(", ") || "—") }]) },
+      { id: "fallbacks", title: "Icon / power-DB fallbacks (" +
+          [...new Set(players.flatMap(p => p.powers.filter(w => !powerIconSrc(w.name)).map(w => w.name)))].length + " powers, initials tile)",
+        content: uiTable([{ label: "Power (no wiki icon)", values:
+            [...new Set(players.flatMap(p => p.powers.filter(w => !powerIconSrc(w.name)).map(w => w.name)))].sort() },
+          { label: "Category", values: [...new Set(players.flatMap(p => p.powers.filter(w => !powerIconSrc(w.name)).map(w => w.name)))].sort()
+            .map(name => { const w = players.flatMap(p => p.powers).find(x => x.name === name);
+              return w ? catKey(w.category) : "Unknown"; }) }]) },
       { id: "encounters", title: "Encounter summary (" + encounters.length + ")",
         content: uiTable([{ label: "Encounter", values: encounters.map(encLabel) },
           { label: "Class", values: encounters.map(e => e.class) },
           { label: "Duration", values: encounters.map(e => fmtDur(e.duration_s)) },
           { label: "Damage", values: encounters.map(e => Math.round(e.damage)), numeric: true }]) },
+      { id: "entities", title: "Entities — counted hits per target (" + Object.keys(O(data.entities)).length + ")",
+        content: uiTable([{ label: "Target", values: Object.entries(O(data.entities)).sort((a, b) => b[1] - a[1]).slice(0, 100).map(x => x[0]) },
+          { label: "Hits", values: Object.entries(O(data.entities)).sort((a, b) => b[1] - a[1]).slice(0, 100).map(x => x[1]), numeric: true }]) },
       { id: "parse", title: "Parse health",
         content: uiTable([{ label: "Field", values: ["Parsed", "Dropped", "Span", "Combat", "Idle", "Bucket"] },
           { label: "Value", values: [fmtN(data.parse_health.parsed), fmtN(data.parse_health.dropped),
@@ -1235,8 +1414,14 @@ function App() {
       span_s: span, combat_time_s: data.combat_time_s, idle_s: data.idle_s,
       dropped_samples: data.dropped_samples, unknown_powers: data.unknown_powers,
       types: data.types, flags: data.flags, pet_attribution: data.pet_attribution,
+      entities: data.entities,
       encounters: encounters.map(e => ({ id: e.id, name: e.name, extra: e.extra, class: e.class,
-        duration_s: e.duration_s, damage: e.damage })),
+        outcome: e.outcome, player_deaths: e.player_deaths, boss_killed: e.boss_killed,
+        targets: e.targets, duration_s: e.duration_s, damage: e.damage })),
+      detail: snap.detail || null,
+      registry_note: "Debuff windows/glow are a multiplier approximation (debuffs not in log); " +
+        "Kill/Wipe detected inference; combat_dps = damage / player in-combat encounter time. " +
+        "Contains player names/handles from the log — check before sharing.",
       note: "Single-JSON improvement bundle (no zip dependency)." }, null, 2), "application/json");
 
   // ---------- render ----------
@@ -1262,9 +1447,9 @@ function App() {
       <div>
         {encFilter.length > 0 && bar([
           <span key="b" style={{ fontSize: 13, fontWeight: 600, color: "#e8590c" }}>
-            🔶 Filtered to {encFilter.map(id => { const e = encounters.find(x => x.id === id); return e ? encLabel(e) : "#" + id; }).join(", ")}
+            🔶 {combinedLabel || ("Filtered to " + encFilter.map(id => { const e = encounters.find(x => x.id === id); return e ? encLabel(e) : "#" + id; }).join(", "))}
           </span>,
-          pill("Clear filter", false, () => setEncFilter([]), { key: "clearf" }),
+          pill("Clear filter", false, () => { setEncFilter([]); setCombinedLabel(""); }, { key: "clearf" }),
         ])}
         {bar([
           pill("Split Pets" + (splitPets ? " ✓" : ""), splitPets, () => setSplitPets(!splitPets),
@@ -1292,6 +1477,134 @@ function App() {
     );
   };
 
+  const rotCatMatch = a => rotCats.includes(catKey(a.category)) || (a.dot && rotCats.includes("DoT"));
+  // Real icon lanes: drag-pan, wheel zoom, Ctrl-wheel zoom, Shift-wheel
+  // pan, cast tooltip, approx debuff bands/glow. Icon cap per lane keeps
+  // DOM bounded on raid logs; zoom in to see every cast.
+  function RotationLanes() {
+    const vis = span > 0 ? span / (zoom / 100) : 0;
+    const start = Math.min(rotStart, Math.max(0, span - vis)), end = start + vis;
+    const allActs = players.flatMap(pl => pl.activations);
+    const scopedActs = debuffScope === "power" && debuffPower
+        ? allActs.filter(a => a.power === debuffPower)
+      : debuffScope === "target" && debuffTarget
+        ? players.flatMap(pl => A(pl.raw_hits)).filter(h => h.target === debuffTarget)
+      : allActs;
+    const wins = rotShowDebuff && debuffScope !== "player"
+      ? debuffWindowsApprox(scopedActs, debuffOpts) : [];
+    const winsFor = pl => !rotShowDebuff ? []
+      : debuffScope === "player" ? debuffWindowsApprox(pl.activations, debuffOpts) : wins;
+    const dragRef = React.useRef(null);
+    const maxDmg = Math.max(1, ...players.flatMap(pl => pl.activations
+      .filter(a => a.t_rel >= start && a.t_rel < end).map(a => a.damage)), 1);
+    const lanes = players.map(pl => {
+      const acts = pl.activations.filter(a => rotCatMatch(a) && a.t_rel >= start && a.t_rel < end);
+      const CAP = 350;
+      const shown = acts.length > CAP ? [...acts].sort((a, b) => b.damage - a.damage).slice(0, CAP) : acts;
+      return { pl, acts, shown, capped: acts.length > CAP };
+    }).filter(l => l.acts.length || zoom === 100);
+    const totalShown = sum(lanes, l => l.acts.length);
+    const xPct = t => vis > 0 ? 100 * (t - start) / vis : 0;
+    const onWheel = e => {
+      const rect = e.currentTarget.getBoundingClientRect();
+      const frac = Math.min(1, Math.max(0, (e.clientX - rect.left - 150) / Math.max(1, rect.width - 150)));
+      if (e.shiftKey) { setRotStart(Math.min(Math.max(0, span - vis),
+        start + (e.deltaY > 0 ? vis * 0.15 : -vis * 0.15))); return; }
+      const nz = Math.min(1600, Math.max(100, Math.round(zoom * (e.deltaY < 0 ? 1.25 : 0.8))));
+      const nvis = span / (nz / 100), center = start + frac * vis;
+      setZoom(nz); setRotStart(Math.min(Math.max(0, span - nvis), Math.max(0, center - frac * nvis)));
+    };
+    return (
+      <div style={{ maxWidth: "1240px", margin: "16px auto 0", padding: "0 40px" }}>
+        <div className="dps-card" style={{ border: "1px solid " + line, borderRadius: 16,
+          background: surface, padding: "18px 20px", overflow: "hidden" }}>
+          <div style={{ display: "flex", gap: 12, alignItems: "baseline", flexWrap: "wrap" }}>
+            <span style={{ fontWeight: 700, fontSize: 16 }}>Party Rotation — icon lanes</span>
+            <span style={{ fontSize: 12, color: muted }}>
+              {fmtN(totalShown)} activations · {fmtClock(start)}–{fmtClock(end)} · drag to pan · wheel / Ctrl-wheel zoom · Shift-wheel scroll
+              {rotCats.length === 0 ? " · 0 activations (all SHOW chips off — approx debuff bands remain)" : ""}
+            </span>
+          </div>
+          <div style={{ position: "relative", marginTop: 12, cursor: "grab", touchAction: "none" }}
+            onWheel={onWheel}
+            onPointerDown={e => { dragRef.current = { x: e.clientX, start }; e.currentTarget.setPointerCapture(e.pointerId); }}
+            onPointerMove={e => { const d = dragRef.current; if (!d) return;
+              const w = e.currentTarget.getBoundingClientRect().width - 150;
+              setRotStart(Math.min(Math.max(0, span - vis), Math.max(0, d.start - (e.clientX - d.x) / Math.max(1, w) * vis))); }}
+            onPointerUp={() => { dragRef.current = null; }}
+            onPointerLeave={() => { dragRef.current = null; setRotHover(null); }}>
+            {wins.filter(([a, b]) => b >= start && a <= end).map(([a, b], i) => (
+              <div key={"w" + i} title="Approx debuff window (multiplier heuristic — debuffs not in log)"
+                style={{ position: "absolute", top: 0, bottom: 0,
+                  left: "calc(150px + (100% - 150px) * " + Math.max(0, xPct(a)) / 100 + ")",
+                  width: "calc((100% - 150px) * " + Math.max(0.2, xPct(Math.min(b, end)) - Math.max(0, xPct(a))) / 100 + ")",
+                  background: "rgba(22,183,111,0.13)", borderLeft: "1px solid rgba(22,183,111,0.35)",
+                  borderRight: "1px solid rgba(22,183,111,0.35)", pointerEvents: "none" }} />
+            ))}
+            {lanes.map(l => (
+              <div key={pkey(l.pl)} style={{ display: "flex", alignItems: "center", height: 44,
+                borderBottom: "1px solid " + line, position: "relative" }}>
+                <div style={{ width: 150, flex: "0 0 150px", display: "flex", gap: 8, alignItems: "center",
+                  overflow: "hidden", paddingRight: 8 }}>
+                  <ClassIcon cls={l.pl.class} size={22} />
+                  <span style={{ fontSize: 12, fontWeight: 600, whiteSpace: "nowrap", overflow: "hidden",
+                    textOverflow: "ellipsis" }}>{l.pl.name}</span>
+                  <span style={{ fontSize: 11, color: muted }}>{fmtN(l.acts.length)}{l.capped ? "+" : ""}</span>
+                </div>
+                <div style={{ position: "relative", flex: 1, height: "100%" }}>
+                  {debuffScope === "player" && winsFor(l.pl).filter(([a, b]) => b >= start && a <= end).map(([a, b], i) => (
+                    <div key={"pw" + i} title="Approx debuff window (per-player p10 baseline)"
+                      style={{ position: "absolute", top: 0, bottom: 0,
+                        left: Math.max(0, xPct(a)) + "%",
+                        width: Math.max(0.2, xPct(Math.min(b, end)) - Math.max(0, xPct(a))) + "%",
+                        background: "rgba(22,183,111,0.13)", pointerEvents: "none" }} />
+                  ))}
+                  {l.shown.map((a, i) => {
+                    const sz = Math.round(16 + 18 * Math.sqrt(a.damage / maxDmg));
+                    const ring = a.deflected ? "#d6d3d1" : a.crit ? "#eab308" : a.flank ? "#3b82f6" : "transparent";
+                    const glow = rotShowDebuff && inWindow(a.t_rel, winsFor(l.pl));
+                    return (
+                      <span key={i} onMouseEnter={() => setRotHover({ ...a, player: l.pl.name, glow })}
+                        onMouseLeave={() => setRotHover(null)}
+                        style={{ position: "absolute", left: "calc(" + xPct(a.t_rel) + "% - " + sz / 2 + "px)",
+                          top: "calc(50% - " + sz / 2 + "px)", width: sz, height: sz, borderRadius: 6,
+                          boxShadow: "0 0 0 2px " + ring + (glow ? ", 0 0 6px 1px rgba(168,85,247,0.55)" : ""),
+                          opacity: a.deflected ? 0.55 : 1, zIndex: glow ? 2 : 1 }}>
+                        <PowerIcon name={a.power} category={a.category} size={sz} />
+                      </span>);
+                  })}
+                </div>
+              </div>
+            ))}
+            {!lanes.length && <div style={{ padding: 16, color: muted, fontSize: 13 }}>
+              No activations in this window — widen zoom or enable SHOW chips.</div>}
+          </div>
+          <div style={{ display: "flex", justifyContent: "space-between", fontSize: 11, color: muted,
+            marginLeft: 150, marginTop: 6 }}>
+            {[0, 0.25, 0.5, 0.75, 1].map(f => <span key={f}>{fmtClock(start + f * vis)}</span>)}
+          </div>
+          {rotHover && (
+            <div style={{ marginTop: 10, border: "1px solid " + line, borderRadius: 12, padding: "10px 14px",
+              fontSize: 13, display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
+              <PowerIcon name={rotHover.power} category={rotHover.category} size={30} />
+              <b>{rotHover.power}</b><span style={{ color: muted }}>{rotHover.player} · {fmtClock(rotHover.t_rel)} · {catKey(rotHover.category)}{rotHover.dot ? " · DoT" : ""}</span>
+              <span>This cast <b>{fmtC(rotHover.damage)}</b></span>
+              <span>Raw actual/base <b>{fmtC(rotHover.damage)} / {fmtC(rotHover.base)}</b>
+                {rotHover.base ? " (" + (rotHover.damage / rotHover.base).toFixed(2) + "×)" : ""}</span>
+              <span>{rotHover.glow ? "🟣 Inside approx debuff window" : "Outside approx debuff window"}</span>
+              {[rotHover.flank && "🔵 CA", rotHover.crit && "🟡 Crit", rotHover.deflected && "⚪ Deflected"]
+                .filter(Boolean).map(x => <span key={x}>{x}</span>)}
+              {!rotHover.glow && rotHover.base > 0 && <span style={{ color: "#e8590c" }}>
+                ⚠ Below window — cast landed outside the approx debuff window</span>}
+            </div>
+          )}
+          {lanes.some(l => l.capped) && <div style={{ fontSize: 12, color: muted, marginTop: 8 }}>
+            Dense lanes show the 350 biggest casts in view — zoom in for every cast.</div>}
+        </div>
+      </div>
+    );
+  }
+
   const rotationControls = () => {
     return bar([
           label13("Party Rotation · SHOW"),
@@ -1304,10 +1617,45 @@ function App() {
           zoom > 100 && <input key="pan" type="range" min="0" max={Math.max(0, Math.round(span - span / (zoom / 100)))}
             value={Math.min(rotStart, Math.max(0, span - span / (zoom / 100)))}
             onChange={e => setRotStart(+e.target.value)} style={{ width: 160 }} title="Pan rotation window" />,
+          pill("⚙ Settings", rotSettings, () => setRotSettings(!rotSettings), { key: "rset" }),
+          rotSettings && pill("Approx debuff bands/glow" + (rotShowDebuff ? " ✓" : ""), rotShowDebuff,
+            () => setRotShowDebuff(!rotShowDebuff), { key: "rdeb", title: "Multiplier heuristic — debuffs are not in the log" }),
+          rotSettings && label13("Debuff baseline"),
+          rotSettings && pill("p10 baseline", debuffBaseline === "p10", () => setDebuffBaseline("p10"),
+            { key: "db-p10", title: "10th-percentile cast multiplier as baseline" }),
+          rotSettings && pill("Mean baseline", debuffBaseline === "mean", () => setDebuffBaseline("mean"), { key: "db-mean" }),
+          rotSettings && label13("Scope"),
+          ...(rotSettings ? [["party", "Party"], ["player", "Per player"], ["power", "Per power"], ["target", "Per target"]]
+            .map(([k, l]) => pill(l, debuffScope === k, () => setDebuffScope(k), { key: "db-scope-" + k })) : []),
+          rotSettings && debuffScope === "power" && (
+            <select key="db-power" value={debuffPower} onChange={e => setDebuffPower(e.target.value)}
+              style={{ fontFamily: "Inter, sans-serif", fontSize: 13, borderRadius: 999, padding: "6px 12px",
+                border: "1px solid " + line, background: surface, color: ink }}>
+              <option value="">Power: all</option>
+              {[...new Set(players.flatMap(pl => pl.activations.map(a => a.power)))].sort()
+                .map(pw => <option key={pw} value={pw}>{pw}</option>)}
+            </select>),
+          rotSettings && debuffScope === "target" && (
+            <select key="db-target" value={debuffTarget} onChange={e => setDebuffTarget(e.target.value)}
+              style={{ fontFamily: "Inter, sans-serif", fontSize: 13, borderRadius: 999, padding: "6px 12px",
+                border: "1px solid " + line, background: surface, color: ink }}>
+              <option value="">Target: all</option>
+              {Object.keys(O(data.entities)).sort().slice(0, 200)
+                .map(t => <option key={t} value={t}>{t}</option>)}
+            </select>),
+          rotSettings && <span key="db-th" style={{ fontSize: 12, color: muted }}>
+            Glow threshold {debuffThreshold.toFixed(2)}× baseline{" "}
+            <input type="range" min="1.05" max="2" step="0.05" value={debuffThreshold}
+              onChange={e => setDebuffThreshold(+e.target.value)} style={{ width: 110, verticalAlign: "middle" }} />
+          </span>,
+          rotSettings && pill("All SHOW on", false, () => setRotCats(ROT_CATS), { key: "rall" }),
+          rotSettings && pill("All SHOW off", false, () => setRotCats([]), { key: "rnone" }),
           <span key="legend" style={{ fontSize: 12, color: muted }}>
             <span style={{ color: "#3b82f6" }}>●</span> CA{" "}
             <span style={{ color: "#eab308" }}>●</span> Crit{" "}
-            <span style={{ color: "#d6d3d1" }}>●</span> Deflected
+            <span style={{ color: "#d6d3d1" }}>●</span> Deflected{" "}
+            <span style={{ color: "#a855f7" }}>●</span> Debuff glow (approx){" "}
+            <span style={{ color: "#16b76f" }}>▮</span> Debuff window (approx)
           </span>,
         ]);
   };
@@ -1357,8 +1705,10 @@ function App() {
             powers: p.powers.map(w => ({ name: w.name, category: catKey(w.category), pet: w.pet,
               hits: w.hits, damage: Math.round(w.damage), crit_rate: w.crit_rate, ca_rate: w.ca_rate })),
           }, null, 2), "Simulator powers"), { key: "sim" }),
-          copied === "Simulator powers" && <span key="simok" style={{ fontSize: 12, color: muted }}>Copied — paste into Simulator Power Matching import ✓</span>,
-          fewer && pill("+7 more", false, () => setFewer(false), { key: "more" })])}
+          blackBtn("Simulator powers CSV", () => copy(damageOutCsv(), "Simulator CSV"), { key: "simcsv" }),
+          copied && <span key="simok" style={{ fontSize: 12, color: muted }}>
+            Copied {copied} ✓ — Simulator handoff: open Simulator → Power Matching → Import → paste → match powers → run</span>,
+          fewer && pill("+6 more", false, () => setFewer(false), { key: "more", title: "Healing, Damage Taken, Shielding, Timing, Positioning, Other" })])}
         {focusChips(playerFocus, setPlayerFocus)}
         {bar(tabs.map(t => pill(t === "Deaths" ? "🔴 Deaths (" + p.deaths + ")" : t,
           playerTab === t, () => setPlayerTab(t), { key: "pt-" + t })))}
@@ -1389,17 +1739,26 @@ function App() {
         {playerTab === "Timeline & Powers" && bar([
           pill("DPS", tlMode === "dps", () => setTlMode("dps"), { key: "tlm-dps" }),
           pill("Buffs (CA/Crit)", tlMode === "buff", () => setTlMode("buff"), { key: "tlm-buff" }),
-          label13("Show"),
-          ...["All", "Activated", ...ROT_CATS, "Pet", "Proc", "Pets"].map(c =>
-            pill(c, tlCats.includes(c), () => {
-              if (c === "All") setTlCats(["All"]);
-              else if (c === "Activated") setTlCats(ROT_CATS);
-              else toggleIn(tlCats.filter(x => x !== "All"), setTlCats, c);
-            }, { key: "tl-" + c })),
+          label13("Activations"),
+          ...["All", "Activated", "Class", "Procs", "Pets"].map(c =>
+            pill(c, tlChip === c, () => setTlChip(c), { key: "tl-" + c })),
+        ])}
+        {playerTab === "Positioning" && bar([
+          label13("CA multiplier"),
+          <input key="cam" type="number" min="1" max="2" step="0.01" value={caMult}
+            onChange={e => setCaMult(Math.min(2, Math.max(1, +e.target.value || 1.15)))}
+            style={{ width: 76, fontFamily: "Inter, sans-serif", fontSize: 13, borderRadius: 999,
+              padding: "6px 10px", border: "1px solid " + line, background: surface, color: ink }} />,
+          <span key="camn" style={{ fontSize: 12, color: muted }}>× — CA damage share re-priced live (approx; true CA bonus not in log)</span>,
         ])}
         {playerTab === "Timing" && bar([
           pill("Include Encounter powers" + (timingEnc ? " ✓" : ""), timingEnc, () => setTimingEnc(!timingEnc), { key: "te" }),
-          <span key="tn" style={{ fontSize: 12, color: muted }}>approx — see note in table</span>,
+          <span key="tn" style={{ fontSize: 12, color: muted }}>approx — see note in table · assumed cooldown</span>,
+          <input key="cd" type="number" min="1" max="120" value={assumedCd}
+            onChange={e => setAssumedCd(Math.max(1, +e.target.value || 12))}
+            style={{ width: 64, fontFamily: "Inter, sans-serif", fontSize: 13, borderRadius: 999,
+              padding: "6px 10px", border: "1px solid " + line, background: surface, color: ink }} />,
+          <span key="cds" style={{ fontSize: 12, color: muted }}>s</span>,
         ])}
       </div>
     );
@@ -1413,8 +1772,17 @@ function App() {
         ...[["id", "#"], ["damage", "Damage"], ["duration", "Duration"], ["dps", "DPS"]].map(([k, l]) =>
           pill(l, encSort === k, () => setEncSort(k), { key: "es-" + k })),
         blackBtn("Filter party to checked (" + encChecked.length + ")",
-          () => { setEncFilter(encChecked); setTab("dashboard"); setView("party"); },
+          () => { setEncFilter(encChecked); setCombinedLabel(""); setTab("players"); setView("party"); },
           { key: "apply", disabled: !encChecked.length }),
+        pill("Combine checked", false, () => {
+            setEncFilter(encChecked);
+            setCombinedLabel("Combined segment: " + encChecked.length + " fights (" +
+              fmtDur(sum(encounters.filter(e => encChecked.includes(e.id)), e => e.duration_s)) + " combat, " +
+              fmtC(sum(encounters.filter(e => encChecked.includes(e.id)), e => e.damage)) + ")");
+            setTab("players"); setView("party");
+          }, { key: "combine", disabled: encChecked.length < 2, title: "Treat checked fights as one combined segment filter" }),
+        pill("Split / clear selection", false, () => { setEncChecked([]); setCombinedLabel(""); setEncFilter([]); },
+          { key: "split", title: "Split combined segment back to individual fights" }),
         encFilter.length > 0 && pill("Clear filter", false, () => setEncFilter([]), { key: "cf" }),
       ])}
       {bar([label13("Segment by"),
@@ -1422,24 +1790,23 @@ function App() {
           .map(([k, l]) => pill(l, segMode === k, () => setSegMode(k), { key: "seg-" + k })),
         <span key="segn" style={{ fontSize: 12, color: muted }}>24h /combatlog 1: every fight segmented, idle gaps shown, click segment to filter</span>,
       ])}
-      {bar(segments().map((g, i) => pill(
+      {segMode !== "encounter" && segMode !== "boss" && bar(segments().map((g, i) => pill(
         (g.boss ? "🔥 " : "") + g.label + " · " + fmtDur(g.duration_s) + " combat · " + fmtC(g.damage) +
           (g.idle_before_s > 5 ? " · idle " + fmtDur(g.idle_before_s) + " before" : ""),
         encFilter.length === g.ids.length && g.ids.every(id => encFilter.includes(id)),
         () => { setEncFilter(g.ids); setTab("dashboard"); setView("party"); },
         { key: "segm-" + i, title: "Filter party to this segment" })))}
-      {note("Click an encounter to filter the whole parser to it (banner + Clear on Players). Tick several, then “Filter party to checked” for multi-select. 🔥 = boss.")}
-      {bar(encounters.map(e => (
-        <span key={e.id} style={{ display: "inline-flex", gap: 4, alignItems: "center" }}>
-          <input type="checkbox" checked={encChecked.includes(e.id)}
-            onChange={() => toggleIn(encChecked, setEncChecked, e.id)}
-            title={"Select " + encLabel(e)} style={{ accentColor: "#6155e8", width: 16, height: 16 }} />
-          {pill(encLabel(e) + " · " + fmtDur(e.duration_s) + " · " + fmtC(e.damage),
-            encFilter.length === 1 && encFilter[0] === e.id,
-            () => { setEncFilter([e.id]); setTab("dashboard"); setView("party"); },
-            { key: "enc-" + e.id, title: e.class + " · DPS " + fmtC(e.dps || div(e.damage, e.duration_s)) })}
-        </span>
-      )))}
+      {bar([label13("Mob type"),
+        <input key="mobq" value={mobQuery} onChange={e => setMobQuery(e.target.value)}
+          placeholder="search boss / mob…" style={{ fontFamily: "Inter, sans-serif", fontSize: 13,
+            borderRadius: 999, padding: "7px 14px", border: "1px solid " + line,
+            background: surface, color: ink, width: 200 }} />,
+        mobQuery && pill("Clear mob", false, () => setMobQuery(""), { key: "mobclr" }),
+        label13("Group by"),
+        pill("Fight type", encGroup === "class", () => setEncGroup("class"), { key: "g-class" }),
+        pill("Mob / boss name", encGroup === "mob", () => setEncGroup("mob"), { key: "g-mob" }),
+      ])}
+      {note("Click a fight to expand its mob breakdown · Ctrl/Cmd-click toggles multi-select · Shift-click range-selects · Combine checked = one segment filter, Split clears it · 🔥 = boss · Kill/Wipe detected inference.")}
     </div>
   );
 
@@ -1524,17 +1891,224 @@ function App() {
     return iconTable("Players — click a row for full attack breakdown · click a header to sort",
       [{label:"#",sort:"damage"},{label:"Player",sort:"name"},{label:"Class",sort:"class"},
        {label:"Damage",sort:"damage"},{label:"DPS",sort:"dps"},{label:"Combat DPS",sort:"combat_dps"},
-       {label:"Hits",sort:"hits"},"Crit","CA",{label:"Duration",sort:"duration_s"}],
-      rows.map((r,i)=>(<tr key={r.key} className="dps-row" onClick={()=>{const k=r.pet?r.ownerKey:r.key; if(k)openPlayer(k);}}
+       {label:"Hits",sort:"hits"},"Crit","CA",{label:"Duration",sort:"duration_s"},"›"],
+      rows.map((r,i)=>(<tr key={r.key} className="dps-row" onClick={()=>{ if(r.pet){ const pt=data.pets.find(x=>x.owner===r.handle&&"🐾 "+x.name===r.name); if(pt)openPet(pt); } else openPlayer(r.key); }}
         style={{cursor:"pointer",background:i%2?(dark?"#121218":"#fafafa"):"transparent"}} title="Click to analyse">
         <td style={tdR}>{i+1}</td>
         <td style={tdL}><span style={{display:"inline-flex",gap:10,alignItems:"center"}}><ClassIcon cls={r.class} size={30}/>
           <span><span style={{fontWeight:600}}>{r.name}</span>{r.handle&&<span style={{display:"block",fontSize:11,color:muted}}>{r.pet?"→ ":"@"}{r.handle}</span>}</span></span></td>
         <td style={tdR}><span style={{border:"1px solid "+line,borderRadius:999,padding:"3px 10px"}}>{r.class}</span></td>
-        <td style={{...tdR,fontWeight:700}}>{fmtC(r.damage)}</td><td style={tdR}>{fmtC(r.dps)}</td>
-        <td style={tdR}>{fmtC(r.combat_dps)}</td><td style={tdR}>{fmtN(r.hits)}</td>
-        <td style={tdR}>{fmtPct(r.crit_rate)}</td><td style={tdR}>{fmtPct(r.ca_rate)}</td><td style={tdR}>{fmtDur(r.duration_s)}</td></tr>)),
+        <td style={{...tdR,fontWeight:700}}>{fmtC(r.damage)}</td>
+        <td style={tdR} title="DPS = damage / wall-clock duration (idle included)">{fmtC(r.dps)}</td>
+        <td style={tdR} title="Combat DPS = damage / sum of encounter durations active">{fmtC(r.combat_dps)}</td><td style={tdR}>{fmtN(r.hits)}</td>
+        <td style={tdR}>{fmtPct(r.crit_rate)}</td><td style={tdR}>{fmtPct(r.ca_rate)}</td><td style={tdR}>{fmtDur(r.duration_s)}</td><td style={{...tdR,color:muted}}>›</td></tr>)),
       ["","Total","",fmtC(sum(rows.filter(r=>!r.pet),r=>r.damage)),"","",fmtN(sum(rows.filter(r=>!r.pet),r=>r.hits)),"","",""]);
+  }
+
+  // Timeline drilldown: usage click -> activations -> raw hits (native parity)
+  function timelineDrill() {
+    const base = detailBase(); if (!base) return null;
+    const enc = encounters.find(e => e.id === playerFocus) || null;
+    const p = scopedPlayer(base, enc, petsIncluded);
+    const chipMatch = a => tlChip === "Activated" ? (!a.dot && catKey(a.category) !== "Proc" && catKey(a.category) !== "Pet")
+      : tlChip === "Class" ? ["At-Wills", "Encounters", "Dailies"].includes(catKey(a.category))
+      : tlChip === "Procs" ? (catKey(a.category) === "Proc" || a.dot)
+      : tlChip === "Pets" ? catKey(a.category) === "Pet" : true;
+    const acts = p.activations.filter(chipMatch);
+    const usage = new Map();
+    acts.forEach(a => { const u = usage.get(a.power) || { power: a.power, cat: catKey(a.category), casts: 0, hits: 0, damage: 0, first: a.t_rel, last: a.t_rel };
+      u.casts++; u.hits += a.hits; u.damage += a.damage;
+      u.first = Math.min(u.first, a.t_rel); u.last = Math.max(u.last, a.t_rel); usage.set(a.power, u); });
+    const usageRows = [...usage.values()].sort((a, b) => b.casts - a.casts);
+    const drillHits = drillPower ? A(p.raw_hits).filter(h => h.power === drillPower)
+      .sort((a, b) => b.t_rel - a.t_rel) : [];
+    const drillActs = drillPower ? acts.filter(a => a.power === drillPower)
+      .sort((a, b) => b.t_rel - a.t_rel) : [];
+    return (
+      <div>
+        {iconTable("Usage frequency — click a power for raw hits (" + fmtN(acts.length) + " " + tlChip + " activations)",
+          ["Power", "Category", "Casts", "Hits", "Damage", "Avg interval", "Casts/min"],
+          usageRows.slice(0, 40).map((u, i) => (
+            <tr key={u.power} className="dps-row" onClick={() => setDrillPower(drillPower === u.power ? null : u.power)}
+              style={{ cursor: "pointer", background: drillPower === u.power ? "rgba(97,85,232,.12)" : i % 2 ? (dark ? "#121218" : "#fafafa") : "transparent" }}>
+              <td style={tdL}>{powerCell({ name: u.power, category: u.cat })}</td>
+              <td style={tdR}>{u.cat}</td><td style={tdR}>{fmtN(u.casts)}</td><td style={tdR}>{fmtN(u.hits)}</td>
+              <td style={{ ...tdR, fontWeight: 700 }}>{fmtC(u.damage)}</td>
+              <td style={tdR}>{u.casts > 1 ? ((u.last - u.first) / (u.casts - 1)).toFixed(1) + "s" : "—"}</td>
+              <td style={tdR}>{(u.casts / Math.max(1, p.in_combat_s) * 60).toFixed(1)}</td></tr>)), null)}
+        {drillPower && iconTable("Raw hits — " + drillPower + " (" + fmtN(drillHits.length) + " in snapshot" +
+            (A(base.raw_hits).length ? ", last " + fmtN(A(base.raw_hits).length) + " hits/player cap" : " — raw hits not in this snapshot, activations below") + ")",
+          ["Time", "Target", "Damage", "Base", "Mult", "Flags"],
+          (drillHits.length ? drillHits.slice(0, 200) : drillActs.slice(0, 200)).map((h, i) => (
+            <tr key={i} className="dps-row"><td style={tdR}>{fmtClock(h.t_rel)}</td>
+              <td style={tdL}>{h.target || "— (activation)"}</td>
+              <td style={{ ...tdR, fontWeight: 700 }}>{fmtC(h.damage)}</td><td style={tdR}>{fmtC(h.base)}</td>
+              <td style={tdR}>{h.base ? (h.damage / h.base).toFixed(2) + "×" : "—"}</td>
+              <td style={tdR}>{[h.flank ? "🔵 CA" : "", h.crit ? "🟡 Crit" : "", h.deflected ? "⚪ Deflected" : ""].filter(Boolean).join(" ") || "—"}</td></tr>)), null)}
+        {drillPower && bar([pill("Clear drilldown", false, () => setDrillPower(null), { key: "clr-drill" })])}
+      </div>
+    );
+  }
+
+  // Compare Activations: bar per cast with icons (native parity)
+  function compareActBars() {
+    const sel = comparePlayers(); if (!sel.length) return null;
+    let acts = sel.flatMap(pl => pl.activations.map(a => ({ ...a, player: pl.name })))
+      .filter(a => compareActCat === "All" || catKey(a.category) === compareActCat ||
+        (compareActCat === "DoT" && a.dot))
+      .filter(a => compareActPower === "All" || a.power === compareActPower);
+    acts = compareActSort === "damage" ? [...acts].sort((a, b) => b.damage - a.damage)
+      : [...acts].sort((a, b) => a.t_rel - b.t_rel);
+    const shown = acts.slice(0, 120);
+    const max = Math.max(1, ...shown.map(a => a.damage));
+    return (
+      <div style={{ maxWidth: "1240px", margin: "16px auto 0", padding: "0 40px" }}>
+        <div className="dps-card" style={{ border: "1px solid " + line, borderRadius: 16, background: surface, padding: "18px 20px" }}>
+          <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+            <span style={{ fontWeight: 700, fontSize: 16 }}>Activations — bar per cast</span>
+            <span style={{ fontSize: 12, color: muted }}>{fmtN(acts.length)} casts{acts.length > shown.length ? " · showing " + shown.length : ""}</span>
+            <span style={{ flex: 1 }} />
+            {pill("By time", compareActSort === "time", () => setCompareActSort("time"), { key: "cas-t" })}
+            {pill("By damage", compareActSort === "damage", () => setCompareActSort("damage"), { key: "cas-d" })}
+          </div>
+          <div style={{ marginTop: 12, display: "grid", gap: 4, maxHeight: 520, overflowY: "auto" }}>
+            {shown.map((a, i) => (
+              <div key={i} className="dps-row" title={a.power + " · " + a.player + " · " + fmtClock(a.t_rel) +
+                  " · " + fmtN(a.damage) + (a.base ? " / base " + fmtN(a.base) : "")}
+                style={{ display: "flex", gap: 10, alignItems: "center", fontSize: 13, padding: "3px 6px", borderRadius: 8 }}>
+                <span style={{ width: 52, color: muted, fontVariantNumeric: "tabular-nums" }}>{fmtClock(a.t_rel)}</span>
+                <PowerIcon name={a.power} category={a.category} size={24} />
+                <span style={{ width: 210, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", fontWeight: 600 }}>{a.power}</span>
+                <span style={{ width: 130, color: muted, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{a.player}</span>
+                <span style={{ flex: 1, height: 14, background: dark ? "rgba(255,255,255,.06)" : "rgba(13,13,13,.05)", borderRadius: 999 }}>
+                  <span style={{ display: "block", height: "100%", width: Math.max(1, 100 * a.damage / max) + "%",
+                    background: CAT_COLOR[catKey(a.category)] || accent, borderRadius: 999 }} />
+                </span>
+                <span style={{ width: 70, textAlign: "right", fontWeight: 700, fontVariantNumeric: "tabular-nums" }}>{fmtC(a.damage)}</span>
+                <span style={{ width: 76, fontSize: 11 }}>{[a.flank ? "🔵" : "", a.crit ? "🟡" : "", a.deflected ? "⚪" : ""].join(" ")}</span>
+              </div>))}
+            {!shown.length && <div style={{ color: muted, fontSize: 13 }}>No casts match this category / power.</div>}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // Pet detail (split-pets rows clickable, native parity)
+  function petDetail() {
+    const pt = data.pets.find(x => x.owner + "|" + x.name === petKey);
+    if (!pt) return note("Pet not in this snapshot.");
+    const rows = [...A(pt.powers)].sort((a, b) => b.damage - a.damage);
+    return (
+      <div>
+        <div style={{ maxWidth: "1240px", margin: "0 auto", padding: "0 40px" }}>
+          {bar([pill("← Players", false, () => setView("party"), { key: "pet-back" }),
+            label13("🐾 " + pt.name + " → owner " + pt.owner)])}
+        </div>
+        {iconTable("🐾 " + pt.name + " — companion of " + pt.owner + " · " + fmtC(pt.damage) + " damage · " +
+            fmtC(div(pt.damage, pt.duration_s)) + " DPS · " + fmtN(pt.hits) + " hits · Crit " + fmtPct(pt.crit_rate) + " · CA " + fmtPct(pt.ca_rate),
+          ["Power", "Category", "Hits", "Damage", "%", "Avg", "Max", "Crit", "CA"],
+          rows.map((w, i) => (<tr key={i} className="dps-row"><td style={tdL}>{powerCell(w)}</td>
+            <td style={tdR}>{catKey(w.category)}</td><td style={tdR}>{fmtN(w.hits)}</td>
+            <td style={{ ...tdR, fontWeight: 700 }}>{fmtC(w.damage)}</td>
+            <td style={tdR}>{fmtShare(w.damage, pt.damage)}</td><td style={tdR}>{fmtC(w.avg)}</td>
+            <td style={tdR}>{fmtC(w.max)}</td><td style={tdR}>{fmtPct(w.crit_rate)}</td>
+            <td style={tdR}>{fmtPct(w.ca_rate)}</td></tr>)),
+          ["Total", "", fmtN(pt.hits), fmtC(pt.damage), "100.0%", "", fmtC(pt.max_hit), fmtPct(pt.crit_rate), fmtPct(pt.ca_rate)])}
+        {!rows.length && note("Per-power pet breakdown not in this snapshot (older companion).")}
+      </div>
+    );
+  }
+
+  // Encounters grouped host list: mob grouping/search/expand (native parity)
+  function encountersGrouped() {
+    const q = mobQuery.trim().toLowerCase();
+    const visible = encounters.filter(e =>
+      (encClass === "All" || s(e.class).toLowerCase() === encClass.toLowerCase()) &&
+      (!q || e.name.toLowerCase().includes(q) ||
+        A(e.targets).some(t => t.name.toLowerCase().includes(q))));
+    const groups = new Map();
+    visible.forEach(e => {
+      const k = encGroup === "mob" ? (e.name || "—") :
+        isBoss(e) ? "🔥 Boss fights" : s(e.class).toLowerCase() === "medium" ? "Medium fights" : "Trash / mob packs";
+      groups.set(k, [...(groups.get(k) || []), e]);
+    });
+    const ordered = [...groups.entries()].sort((a, b) =>
+      encGroup === "mob" ? sum(b[1], e => e.damage) - sum(a[1], e => e.damage)
+      : ["🔥 Boss fights", "Medium fights", "Trash / mob packs"].indexOf(a[0]) -
+        ["🔥 Boss fights", "Medium fights", "Trash / mob packs"].indexOf(b[0]));
+    return (
+      <div style={{ maxWidth: "1240px", margin: "16px auto 0", padding: "0 40px" }}>
+        {encFilter.length > 0 && bar([
+          <span key="b" style={{ fontSize: 13, fontWeight: 600, color: "#e8590c" }}>
+            🔶 Filtered to {encFilter.map(id => { const e = encounters.find(x => x.id === id); return e ? encLabel(e) : "#" + id; }).join(", ")}
+          </span>,
+          pill("Clear filter", false, () => setEncFilter([]), { key: "enc-clearf" }),
+        ])}
+        {!visible.length && note("No fights match — clear the fight-type / mob filter.")}
+        {ordered.map(([gname, list]) => (
+          <div key={gname} className="dps-card" style={{ border: "1px solid " + line, borderRadius: 16,
+            background: surface, padding: "16px 20px", marginBottom: 16 }}>
+            <div style={{ display: "flex", gap: 10, alignItems: "baseline" }}>
+              <span style={{ fontWeight: 700, fontSize: 16 }}>{gname}</span>
+              <span style={{ fontSize: 12, color: muted }}>{list.length} fight(s) · {fmtC(sum(list, e => e.damage))} damage</span>
+            </div>
+            <div style={{ marginTop: 10, display: "grid", gap: 6 }}>
+              {[...list].sort((a, b) => b.id - a.id).map(e => (
+                <div key={e.id}>
+                  <div className="dps-row" style={{ display: "flex", gap: 10, alignItems: "center",
+                    padding: "8px 10px", borderRadius: 10, border: "1px solid " + line,
+                    background: encFilter.includes(e.id) ? "rgba(232,89,12,.08)" : "transparent" }}>
+                    <input type="checkbox" checked={encChecked.includes(e.id)}
+                      onChange={() => toggleIn(encChecked, setEncChecked, e.id)}
+                      title={"Select " + encLabel(e) + " for multi-filter"}
+                      style={{ accentColor: "#6155e8", width: 16, height: 16 }} />
+                    <button onClick={ev => {
+                        if (ev.ctrlKey || ev.metaKey) { toggleIn(encChecked, setEncChecked, e.id); return; }
+                        if (ev.shiftKey && encChecked.length) {
+                          const ids = encounters.map(x => x.id).sort((a, b) => a - b);
+                          const a = ids.indexOf(encChecked[encChecked.length - 1]), b = ids.indexOf(e.id);
+                          const range = ids.slice(Math.min(a, b), Math.max(a, b) + 1);
+                          setEncChecked([...new Set([...encChecked, ...range])]); return;
+                        }
+                        setExpandedEnc(expandedEnc === e.id ? null : e.id);
+                      }}
+                      title="Click: expand mob breakdown · Ctrl/Cmd-click: toggle multi-select · Shift-click: range select"
+                      style={{ flex: 1, textAlign: "left", background: "none", border: "none", cursor: "pointer",
+                        color: ink, fontFamily: "Inter, sans-serif", fontSize: 14 }}>
+                      <b>{encLabel(e)}</b>
+                      {n(e.extra) ? <span style={{ color: muted }}> +{n(e.extra)} mob types</span> : null}
+                      {outcomeLabel(e) ? <span> · {outcomeLabel(e)}</span> : null}
+                      <span style={{ color: muted }}> · {fmtDur(e.duration_s)} · {fmtC(e.damage)} · {fmtC(e.dps || div(e.damage, e.duration_s))} DPS · {sum(e.players, x => x.deaths)} deaths</span>
+                    </button>
+                    {pill(encFilter.length === 1 && encFilter[0] === e.id ? "Filtering ✓" : "Filter parser",
+                      encFilter.length === 1 && encFilter[0] === e.id,
+                      () => { setEncFilter([e.id]); setTab("players"); setView("party"); },
+                      { key: "encf-" + e.id, title: "Filter whole parser to this encounter" })}
+                  </div>
+                  {expandedEnc === e.id && (
+                    <div style={{ padding: "10px 14px 4px 44px", fontSize: 13 }}>
+                      <div style={{ fontWeight: 600, marginBottom: 6 }}>Mob breakdown — damage taken by enemy type</div>
+                      {A(e.targets).length ? [...e.targets].sort((a, b) => b.damage - a.damage).map(t => (
+                        <div key={t.name + t.internal} style={{ display: "flex", gap: 10, padding: "3px 0" }}>
+                          <span style={{ flex: 1 }}>{t.boss ? "🔥 " : ""}{t.name}</span>
+                          <span style={{ color: muted }}>{fmtN(t.hits)} hits</span>
+                          <b style={{ width: 80, textAlign: "right" }}>{fmtC(t.damage)}</b>
+                          <span style={{ width: 60, textAlign: "right", color: muted }}>{fmtShare(t.damage, e.damage)}</span>
+                        </div>)) : <div style={{ color: muted }}>No mob types recorded for this fight (older snapshot).</div>}
+                      <div style={{ marginTop: 8, color: muted }}>
+                        Top players: {[...e.players].sort((a, b) => b.damage - a.damage).slice(0, 5)
+                          .map(x => x.name + " " + fmtC(x.damage)).join(" · ") || "—"}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          </div>
+        ))}
+      </div>
+    );
   }
 
   function compareIconTables() {
@@ -1556,7 +2130,73 @@ function App() {
       </div>;
     })}</div>;
   }
-  const activeTab = fewer && tab === "diagnostics" ? "players" : tab;
+  const activeTab = fewer && !moreTabs && (tab === "diagnostics" || tab === "dashboard") ? "players" : tab;
+  // Left-nav accordion (NW Hub alternative to top tabs, native parity)
+  const navItem = (label, active, onClick, key) => (
+    <button key={key || label} onClick={onClick} className="dps-pill"
+      style={{ display: "block", width: "100%", textAlign: "left", background: active ? accent : "transparent",
+        color: active ? "#fff" : ink, border: "1px solid " + (active ? accent : "transparent"),
+        borderRadius: 10, padding: "7px 12px", cursor: "pointer", fontFamily: "Inter, sans-serif",
+        fontSize: 13, fontWeight: active ? 600 : 500 }}>{label}</button>);
+  const navSection = (id, title, items) => (
+    <div key={id} style={{ marginBottom: 6 }}>
+      <button onClick={() => setNavOpen({ ...navOpen, [id]: !navOpen[id] })}
+        style={{ display: "flex", width: "100%", justifyContent: "space-between", background: "none",
+          border: "none", cursor: "pointer", color: muted, fontFamily: "Inter, sans-serif",
+          fontSize: 11, fontWeight: 700, letterSpacing: "0.08em", textTransform: "uppercase",
+          padding: "10px 12px 4px" }}>
+        <span>{title}</span><span>{navOpen[id] ? "▾" : "▸"}</span>
+      </button>
+      {navOpen[id] && <div style={{ display: "grid", gap: 2 }}>{items}</div>}
+    </div>);
+  const leftNavEl = () => (
+    <aside style={{ width: 232, flex: "0 0 232px", borderRight: "1px solid " + line,
+      padding: "28px 14px", position: "sticky", top: 0, height: "100vh", overflowY: "auto",
+      background: dark ? "#101013" : "#fbfbfc" }}>
+      <div style={{ fontSize: 20, fontWeight: 700, letterSpacing: "-0.03em", padding: "0 12px" }}>DPSPULSE</div>
+      <div style={{ fontSize: 12, color: muted, padding: "2px 12px 12px" }}>
+        {sessionMode === "live" ? "🔴 Live recording" : "🕘 History"} · {players.length} players · {encounters.length} fights
+      </div>
+      {navSection("overview", "Overview", [
+        navItem("Dashboard", activeTab === "dashboard", () => setTab("dashboard")),
+      ])}
+      {navSection("players", "Players (" + players.length + ")", [
+        navItem("Party Overview", activeTab === "players" && view === "party",
+          () => { setTab("players"); setView("party"); }),
+        navItem("Compare Players", activeTab === "players" && view === "compare",
+          () => { setTab("players"); setView("compare"); }),
+        navItem("Party Rotation", activeTab === "players" && view === "rotation",
+          () => { setTab("players"); setView("rotation"); }),
+        ...[...players].sort((a, b) => b.damage - a.damage).slice(0, 10).map(pl =>
+          navItem(pl.name + " · " + fmtC(pl.damage), view === "player" && detailKey === pkey(pl),
+            () => openPlayer(pkey(pl)), "nav-" + pkey(pl))),
+      ])}
+      {navSection("encounters", "Encounters (" + encounters.length + ")", [
+        navItem("All encounters", activeTab === "encounters", () => setTab("encounters")),
+        navItem("🔥 Boss fights (" + encounters.filter(isBoss).length + ")", false,
+          () => { setTab("encounters"); setEncClass("Boss"); setSegMode("boss"); }),
+        navItem("Segments: Encounter", activeTab === "encounters" && segMode === "encounter", () => { setTab("encounters"); setSegMode("encounter"); }),
+        navItem("Segments: 5m windows", activeTab === "encounters" && segMode === "5m", () => { setTab("encounters"); setSegMode("5m"); }),
+        navItem("Segments: Session", activeTab === "encounters" && segMode === "session", () => { setTab("encounters"); setSegMode("session"); }),
+        ...(encFilter.length ? [navItem("Clear encounter filter (" + encFilter.length + ")", false,
+          () => setEncFilter([]), "nav-clearf")] : []),
+      ])}
+      {navSection("diagnostics", "Diagnostics", [
+        navItem("Parse stats & accordions", activeTab === "diagnostics", () => setTab("diagnostics")),
+        navItem("Export JSON", false, exportJson, "nav-xj"),
+        navItem("Improvement bundle", false, exportBundle, "nav-xb"),
+      ])}
+      {navSection("settings", "Settings", [
+        navItem(dark ? "☀ Light mode" : "🌙 Dark mode", false, () => setMode(dark ? "light" : "dark"), "nav-mode"),
+        navItem("Fewer tabs" + (fewer ? " ✓" : ""), fewer, () => setFewer(!fewer), "nav-fewer"),
+        navItem("Split Pets" + (splitPets ? " ✓" : ""), splitPets, () => setSplitPets(!splitPets), "nav-split"),
+        navItem("Hide left nav", false, () => setLeftNav(false), "nav-hide"),
+      ])}
+      <div style={{ fontSize: 11, color: muted, padding: "14px 12px", lineHeight: 1.6 }}>
+        Top tabs stay available; this rail is the NW Hub left-nav alternative. Settings persist on this device.
+      </div>
+    </aside>
+  );
 
   return (
     <div className="dps-root" style={{ background: paper, color: ink, minHeight: "100vh", fontSize: 14, lineHeight: 1.55 }}
@@ -1564,6 +2204,9 @@ function App() {
       onDragLeave={() => setDrag(false)}
       onDrop={e => { if (!liveUrl) { e.preventDefault(); setDrag(false); onFile(e.dataTransfer.files[0]); } }}>
       <style>{HOST_CSS}</style>
+      <div style={{ display: "flex", alignItems: "flex-start" }}>
+      {snap && leftNav && leftNavEl()}
+      <div style={{ flex: 1, minWidth: 0 }}>
       <div style={{ maxWidth: "1240px", margin: "0 auto", padding: "40px 40px 32px" }}>
         <div style={{ display: "flex", gap: 12, flexWrap: "wrap", alignItems: "center" }}>
           <div style={{ fontSize: 28, fontWeight: 700, letterSpacing: "-0.03em" }}>DPSPULSE</div>
@@ -1572,10 +2215,18 @@ function App() {
           {snap && <span style={{ fontSize: 13, color: muted }}>
             {shownName} · {fmtN(lines)} lines · {fmtN(data.parse_health.parsed)} parsed, {fmtN(data.parse_health.dropped)} dropped
           </span>}
-          {snap && !liveUrl && pill("Clear", false, () => {
-            setSnap(null); setFileName(""); resetViews();
+          {snap && sessionMode === "history" && pill("Clear", false, () => {
+            setHistorySnap(null); setFileName(""); resetViews();
             setStatus("Drop a combat log to parse it locally.");
           }, { key: "clear" })}
+          {pill("🔴 Live" + (liveSnap ? " (" + A(O(liveSnap.detail).encounters).length + " fights)" : ""),
+            sessionMode === "live", () => setSessionMode("live"),
+            { key: "sess-live", disabled: !liveSnap && !liveUrl,
+              title: liveUrl ? "Companion live stream" : "Live needs the companion (dpspulse.vercel.app/?live=…)" })}
+          {pill("🕘 History" + (historySnap ? " (" + A(O(historySnap.detail).encounters).length + " fights)" : ""),
+            sessionMode === "history", () => setSessionMode("history"),
+            { key: "sess-hist", title: "Uploaded log parse — preserved while Live streams" })}
+          {pill("☰ Left nav" + (leftNav ? " ✓" : ""), leftNav, () => setLeftNav(!leftNav), { key: "leftnav" })}
           {pill(dark ? "☀ Light" : "🌙 Dark", false, () => setMode(dark ? "light" : "dark"), { key: "mode" })}
         </div>
         <div style={{ fontSize: 13, color: muted, padding: "8px 0 4px" }}>{status}</div>
@@ -1608,17 +2259,22 @@ function App() {
         {snap && (
           <div>
             {bar([
-              pill("Dashboard", activeTab === "dashboard",
+              (!fewer || moreTabs) && pill("Dashboard", activeTab === "dashboard",
                 () => { setTab("dashboard"); }, { key: "t-dash" }),
-              pill("Players (" + players.length + ")", activeTab === "players",
-                () => { setTab("players"); }, { key: "t-players" }),
+              pill("Players (" + players.length + ")", activeTab === "players" && view === "party",
+                () => { setTab("players"); setView("party"); }, { key: "t-players" }),
+              (!fewer || moreTabs) && pill("Compare", activeTab === "players" && view === "compare",
+                () => { setTab("players"); setView("compare"); }, { key: "t-compare" }),
+              (!fewer || moreTabs) && pill("Rotation", activeTab === "players" && view === "rotation",
+                () => { setTab("players"); setView("rotation"); }, { key: "t-rot" }),
               pill("Encounters (" + encounters.length + ")", activeTab === "encounters",
                 () => setTab("encounters"), { key: "t-enc" }),
-              !fewer && pill("Diagnostics", activeTab === "diagnostics",
+              (!fewer || moreTabs) && pill("Diagnostics", activeTab === "diagnostics",
                 () => setTab("diagnostics"), { key: "t-diag" }),
-              fewer && pill("+7 more", false, () => setFewer(false), { key: "t-more" }),
-              pill("Fewer tabs" + (fewer ? " ✓" : ""), fewer, () => setFewer(!fewer),
-                { key: "t-fewer", title: "Hides Healing, Damage Taken, Shielding, Timing, Positioning, Other, Diagnostics" }),
+              fewer && pill(moreTabs ? "Show fewer" : "+4 more", moreTabs, () => setMoreTabs(!moreTabs),
+                { key: "t-more", title: "Dashboard, Compare, Rotation, Diagnostics" }),
+              pill("Fewer tabs" + (fewer ? " ✓" : ""), fewer, () => { setFewer(!fewer); setMoreTabs(false); },
+                { key: "t-fewer", title: "Top: Players/Encounters (+4 more) · Detail: Overview/Timeline/Damage Out/Deaths (+6 more)" }),
               !liveUrl && pill("Choose another log", false, () => fileRef.current.click(), { key: "t-choose" }),
               <input key="file" ref={fileRef} type="file" accept=".log,.txt" style={{ display: "none" }}
                 onChange={e => onFile(e.target.files[0])} />,
@@ -1627,10 +2283,26 @@ function App() {
             {activeTab === "players" && view === "party" && partyControls()}
             {activeTab === "players" && view === "compare" && compareControls()}
             {activeTab === "players" && view === "player" && playerControls()}
+            {activeTab === "players" && view === "rotation" && (
+              <div style={{ maxWidth: "1240px", margin: "0 auto" }}>{rotationControls()}</div>)}
+            {activeTab === "players" && view === "compare" && compareSel.length < 2 &&
+              note("Tick 2+ players in Party Overview to compare — or pick from the left nav.")}
+            {activeTab === "players" && view === "compare" && compareSel.length < 2 && partyControls()}
             {activeTab === "encounters" && encountersControls()}
             {activeTab === "diagnostics" && bar([
               blackBtn("Export JSON", exportJson, { key: "xj" }),
               blackBtn("Download improvement bundle", exportBundle, { key: "xb" }),
+              blackBtn("Copy JSON", () => copy(JSON.stringify({ parse_health: data.parse_health,
+                unknown_powers: data.unknown_powers, entities: data.entities,
+                encounters: encounters.map(e => ({ id: e.id, name: e.name, class: e.class, outcome: e.outcome })) }, null, 2),
+                "Diagnostics JSON"), { key: "xcj" }),
+              blackBtn("Players CSV", () => download("dpspulse-players.csv", toCsv([
+                ["Player", "Handle", "Class", "Damage", "DPS", "CombatDPS", "Hits", "Crit%", "CA%", "Deaths", "Healing"],
+                ...[...players].sort((a, b) => b.damage - a.damage).map(pl => [pl.name, pl.handle, pl.class,
+                  Math.round(pl.damage), Math.round(pl.dps), Math.round(pl.combat_dps), pl.hits,
+                  (100 * pl.crit_rate).toFixed(1), (100 * pl.ca_rate).toFixed(1), pl.deaths, Math.round(pl.healing)]),
+              ]), "text/csv"), { key: "xpc" }),
+              copied && <span key="xcp" style={{ fontSize: 12, color: muted }}>Copied {copied} ✓</span>,
               <span key="xn" style={{ fontSize: 12, color: muted }}>bundle = single JSON with dropped samples + unknown powers</span>,
             ])}
           </div>
@@ -1643,13 +2315,24 @@ function App() {
       {snap && activeTab === "players" && view === "party" && data.hasDetail && (
         <div>
           <div style={{ maxWidth: "1240px", margin: "0 auto", padding: "0 32px" }}>{rotationControls()}</div>
+          <RotationLanes />
           {dashRenderer(rotationLang(), "rotation")}
         </div>
       )}
-      {snap && activeTab === "players" && view === "compare" && compareIconTables()}
-      {snap && activeTab === "players" && view === "compare" && dashRenderer(compareLang(), "compare-" + compareSub)}
+      {snap && activeTab === "players" && view === "rotation" && data.hasDetail && (
+        <div><RotationLanes />{dashRenderer(rotationLang(), "rotation-page")}</div>
+      )}
+      {snap && activeTab === "players" && view === "compare" && compareSel.length >= 2 && compareIconTables()}
+      {snap && activeTab === "players" && view === "compare" && compareSel.length >= 2 &&
+        compareSub === "Activations" && compareActBars()}
+      {snap && activeTab === "players" && view === "compare" && compareSel.length >= 2 &&
+        dashRenderer(compareLang(), "compare-" + compareSub)}
+      {snap && activeTab === "players" && view === "compare" && compareSel.length < 2 && partyIconTable()}
       {snap && activeTab === "players" && view === "player" && playerIconBreakdown()}
+      {snap && activeTab === "players" && view === "player" && playerTab === "Timeline & Powers" && timelineDrill()}
       {snap && activeTab === "players" && view === "player" && dashRenderer(playerLang(), "player-" + playerTab)}
+      {snap && activeTab === "players" && view === "pet" && petDetail()}
+      {snap && activeTab === "encounters" && encountersGrouped()}
       {snap && activeTab === "encounters" && dashRenderer(encountersLang(), "encounters")}
       {snap && activeTab === "diagnostics" && (
         <div>
@@ -1663,8 +2346,10 @@ function App() {
       <div style={{ maxWidth: "1240px", margin: "0 auto", padding: "28px 40px", fontSize: 12, color: muted, lineHeight: 1.7 }}>
         DPS = damage / wall-clock duration (idle included) · Combat DPS = damage / sum of encounter durations
         the player was active in — one denominator everywhere. 🔥 boss · 🐾 pet · 🔵 Combat Advantage ·
-        🟡 Crit · ⚪ Deflected. DPSPULSE is an unofficial fan tool, not affiliated with Cryptic Studios or
+        🟡 Crit · ⚪ Deflected · 🟣/🟩 approx debuff glow/window (debuffs not in log). DPSPULSE is an unofficial fan tool, not affiliated with Cryptic Studios or
         Perfect World. Power/class icons via Official Neverwinter Wiki; layout inspired by NW Hub (nw-hub.com). Logs are parsed locally in your browser.
+      </div>
+      </div>
       </div>
     </div>
   );
