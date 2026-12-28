@@ -1837,6 +1837,9 @@ function App() {
     JSON.stringify({ file: shownName, parse_health: data.parse_health, detail: snap.detail || null,
       players: players.map(p => ({ name: p.name, handle: p.handle, class: p.class, damage: p.damage,
         dps: p.dps, combat_dps: p.combat_dps, hits: p.hits, deaths: p.deaths })) }, null, 2), "application/json"); };
+  const exportDiagnostics = () => { setStatus("Collecting diagnostics (redacted, safe to share)…");
+    tauriInvoke("export_diagnostics").then(r => setStatus(s(r) || "Diagnostics exported."))
+      .catch(e => setStatus("Diagnostics export failed — " + s(e && e.message || e))); };
   const exportBundle = () => { if (!data) { setStatus("Nothing to export yet — open a Past Log or connect Live first."); return; }
     download("dpspulse-improvement-bundle.json",
     JSON.stringify({ bundle: "dpspulse-improvement", file: shownName, parse_health: data.parse_health,
@@ -2756,6 +2759,7 @@ function App() {
         navItem("◎  Diagnostics", activeTab === "diagnostics", () => setTab("diagnostics"), "nav-diag", false, 6),
         navItem("⇩  Exports — JSON", false, exportJson, "nav-xj"),
         navItem("⇩  Improvement bundle", false, exportBundle, "nav-xb"),
+        ...(isTauri ? [navItem("⇩  Export diagnostics (share)", false, exportDiagnostics, "nav-diagx")] : []),
       ])}
       {fewer && !moreTabs && (
         <button className="dps-pill" title="Show Advanced sections" aria-expanded={moreTabs} onClick={() => setMoreTabs(true)}
@@ -3061,6 +3065,7 @@ function App() {
                 "For when numbers look wrong: parse health, dropped-line samples, unknown powers, entity list. Exports: JSON, players CSV, or the improvement bundle to send with a bug report. Normal analysis never needs this tab."),
               blackBtn("Export JSON", exportJson, { key: "xj" }),
               blackBtn("Download improvement bundle", exportBundle, { key: "xb" }),
+              ...(isTauri ? [blackBtn("Export diagnostics (safe to share)", exportDiagnostics, { key: "xdiag" })] : []),
               blackBtn("Copy JSON", () => copy(JSON.stringify({ parse_health: data.parse_health,
                 unknown_powers: data.unknown_powers, entities: data.entities,
                 encounters: encounters.map(e => ({ id: e.id, name: e.name, class: e.class, outcome: e.outcome })) }, null, 2),

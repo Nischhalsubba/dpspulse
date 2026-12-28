@@ -21,7 +21,8 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
 use nw_companion::{
-    gen_pairing_code, serve_ws, tail_file_mode, tail_folder_mode, Shared, StartMode, WsConfig,
+    gen_pairing_code, serve_ws, snapshot_detailed_live_json_past_opts, tail_file_mode,
+    tail_folder_mode, Shared, StartMode, WsConfig,
 };
 use serde::Serialize;
 use std::io::Write;
@@ -154,6 +155,113 @@ fn open_browser(url: &str) -> Result<(), String> {
     let r = std::process::Command::new("xdg-open").arg(url).spawn();
     r.map(|_| ())
         .map_err(|e| format!("Could not open browser ({e}). Open manually: {url}"))
+}
+
+
+// ---------- log collector (shareable diagnostics, redacted) ----------
+/// Redact anything private from a line before it can be shared:
+/// Windows/Unix paths (keep only file basename), @handles, emails,
+/// pairing codes in URLs, and user-profile segments. Combat-log
+/// contents are never collected at all.
+pub fn redact(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for token in input.split_inclusive(|c: char| c.is_whitespace()) {
+        let (word, ws) = match token.strip_suffix(|c: char| c.is_whitespace()) {
+            Some(w) => (w, &token[w.len()..]),
+            None => (token, ""),
+        };
+        let mut w = word.to_string();
+        if w.contains("code=") {
+            if let Some(i) = w.find("code=") { w.truncate(i + 5); w.push_str("<redacted>"); }
+        }
+        // Paths: C:\...\file.log or /home/user/.../file -> <path>/file
+        let is_path = (w.len() > 3 && w.as_bytes()[1] == b':' && (w.contains('\\') || w.contains('/')))
+            || w.starts_with("/home/") || w.starts_with("/Users/") || w.contains(":\\");
+        if is_path {
+            let base = w.rsplit(|c| c == '\\' || c == '/').next().unwrap_or("");
+            w = format!("<path>/{base}");
+        }
+        // Emails and @handles (incl. name@handle#1234)
+        if w.contains('@') {
+            let (pre, _) = w.split_once('@').unwrap();
+            w = format!("{}@<redacted>", if pre.is_empty() { "" } else { "<name>" });
+        }
+        out.push_str(&w); out.push_str(ws);
+    }
+    out
+}
+fn tail_redacted(path: &std::path::Path, max_lines: usize) -> String {
+    let Ok(text) = std::fs::read_to_string(path) else { return "(none)".into() };
+    let lines: Vec<&str> = text.lines().collect();
+    let start = lines.len().saturating_sub(max_lines);
+    lines[start..].iter().map(|l| redact(l)).collect::<Vec<_>>().join("\n")
+}
+fn agg_health(name: &str, agg: &nw_core::Aggregator) -> String {
+    // Counts only — never player names/handles or log lines.
+    format!("{name}: parsed={} dropped={} players={} pets={} types={} flags={} archived_encounters={} entities={}",
+        agg.parsed, agg.dropped, agg.players.len(), agg.pets.len(), agg.types.len(),
+        agg.flags.len(), agg.archived_encounters.len(), agg.entity_counts.len())
+}
+fn diagnostics_text(state: &AppState, app_version: &str) -> String {
+    let started = std::time::Instant::now();
+    let (light, light_ms) = { let t = std::time::Instant::now();
+        let j = snapshot_detailed_live_json_past_opts(&state.shared, true, false, false);
+        (j.len(), t.elapsed().as_secs_f64() * 1000.0) };
+    let choice = state.choice.lock().unwrap().clone();
+    let d = config_dir();
+    let mut crashes = String::new();
+    if let Ok(rd) = std::fs::read_dir(d.join("crashes")) {
+        let mut files: Vec<_> = rd.flatten().map(|e| e.path()).collect();
+        files.sort();
+        for f in files.iter().rev().take(3) {
+            crashes.push_str(&format!("\n--- {} ---\n{}", f.file_name().unwrap_or_default().to_string_lossy(), tail_redacted(f, 60)));
+        }
+    }
+    if crashes.is_empty() { crashes = "(none)".into(); }
+    format!("DPSPULSE diagnostics bundle\nShare this file for support. Paths, handles, emails and pairing codes are redacted; combat-log contents and player names are NOT included.\n\napp_version: {app_version}\nshell_version: {}\nos: {} {}\narch: {}\nunix_time: {}\nmode: {}\nsource_kind: {}\nsource_file: {}\nws_port: {}\nstatus: {}\nparse: active={} pct={:.1} lines={} bytes={}/{}\npast: watching={} paused={} updates={} file={}\nlive_lines_total: {}\nws_clients: {}\n{}\n{}\nperf: light_snapshot_bytes={} light_snapshot_gen_ms={:.1} bundle_gen_ms={:.1}\n\n--- app log (last 300 lines, redacted) ---\n{}\n\n--- crashes (latest 3, redacted) ---\n{}\n",
+        env!("CARGO_PKG_VERSION"), std::env::consts::OS, std::env::consts::FAMILY, std::env::consts::ARCH,
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|x| x.as_secs()).unwrap_or(0),
+        state.mode.lock().unwrap().as_str(),
+        choice.as_ref().map(|c| c.kind()).unwrap_or("none"),
+        choice.as_ref().map(|c| c.path().file_name().unwrap_or_default().to_string_lossy().into_owned()).unwrap_or_else(|| "none".into()),
+        *state.port.lock().unwrap(), redact(&state.shared.status()),
+        state.shared.parse_active.load(Ordering::Relaxed), state.shared.parse_pct(),
+        state.shared.parse_lines.load(Ordering::Relaxed),
+        state.shared.parse_done_bytes.load(Ordering::Relaxed),
+        state.shared.parse_total_bytes.load(Ordering::Relaxed),
+        state.shared.past_watching.load(Ordering::Relaxed),
+        state.shared.past_paused.load(Ordering::Relaxed),
+        state.shared.past_updates.load(Ordering::Relaxed),
+        state.shared.past_file_name(),
+        state.shared.lines_total.load(Ordering::Relaxed),
+        state.shared.clients.load(Ordering::Relaxed),
+        agg_health("live_health", &state.shared.agg.lock().unwrap()),
+        agg_health("past_health", &state.shared.history.lock().unwrap()),
+        light, light_ms, started.elapsed().as_secs_f64() * 1000.0,
+        tail_redacted(&d.join("dpspulse.log"), 300), crashes)
+}
+/// One-click: save a shareable diagnostics .txt wherever the user picks.
+#[tauri::command]
+async fn export_diagnostics(app: AppHandle, state: State<'_, AppState>) -> Result<String, String> {
+    let version = app.package_info().version.to_string();
+    let text = diagnostics_text(&state, &version);
+    match rfd::FileDialog::new().set_title("Save DPSPULSE diagnostics (safe to share)")
+        .set_file_name("dpspulse-diagnostics.txt").add_filter("Text", &["txt"]).save_file() {
+        Some(p) => { std::fs::write(&p, text).map_err(|e| e.to_string())?;
+            write_log("Diagnostics bundle exported by user");
+            Ok(format!("Diagnostics saved to {} — safe to share (redacted).", p.file_name().unwrap_or_default().to_string_lossy())) }
+        None => Ok("Diagnostics export cancelled.".into()),
+    }
+}
+fn install_crash_handler() {
+    std::panic::set_hook(Box::new(|info| {
+        let msg = format!("PANIC: {info}\nbacktrace:\n{}", std::backtrace::Backtrace::force_capture());
+        write_log(&msg);
+        let dir = config_dir().join("crashes");
+        let _ = std::fs::create_dir_all(&dir);
+        let ts = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+        let _ = std::fs::write(dir.join(format!("crash-{ts}.txt")), redact(&msg));
+    }));
 }
 
 // ---------- app state ----------
@@ -465,9 +573,7 @@ async fn set_overlay(app: AppHandle, state: State<'_, AppState>, enabled: bool) 
 
 fn main() {
     // Log-only failures: no popup dialog, ever.
-    std::panic::set_hook(Box::new(|info| {
-        write_log(&format!("PANIC: {info}"));
-    }));
+    install_crash_handler();
     if std::env::args().any(|a| a == "--smoke") {
         // Production must serve the embedded frontendDist via tauri://
         // (http://tauri.localhost on Windows), never a dev server.
@@ -523,6 +629,7 @@ fn main() {
             set_startup_mode,
             set_past_paused,
             set_overlay,
+            export_diagnostics,
             quit
         ])
         .setup(|app| {
@@ -643,6 +750,13 @@ mod tests {
             web_url(17321, "123456"),
             "https://dpspulse.vercel.app/?live=ws://127.0.0.1:17321/?code=123456"
         );
+    }
+
+    #[test]
+    fn redact_paths_handles_codes() {
+        let r = redact(r"Folder: C:\Users\bob\GameClient\combatlog_1.log Ar-chew@imortal#9562 a@b.com ws://127.0.0.1:17321/?code=123456 /home/bob/x.log");
+        assert!(!r.contains("bob") && !r.contains("imortal") && !r.contains("123456") && !r.contains("a@b"), "{r}");
+        assert!(r.contains("combatlog_1.log"), "{r}");
     }
 
     #[test]

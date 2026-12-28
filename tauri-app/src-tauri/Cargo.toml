@@ -25,6 +25,7 @@ tauri-plugin-single-instance = "2"
 serde = { version = "1", features = ["derive"] }
 rfd = "0.15"
 nw-companion = { path = "../../companion" }
+nw-core = { path = "../../core" }
 
 [profile.release]
 opt-level = 3
