@@ -680,6 +680,7 @@ function App() {
   const fileRef = React.useRef(null);
   const pastUploadedRef = React.useRef(false); // user-uploaded Past Log wins over companion sync
   const [pastStatus, setPastStatus] = React.useState("");
+  const [nativeParse, setNativeParse] = React.useState(null); // {pct,file,lines} background Past Log parse
   const dark = mode === "dark";
 
   const resetViews = () => {
@@ -752,7 +753,7 @@ function App() {
   // snapshots then arrive over the live socket), file input on web.
   const openPastLog = () => {
     if (!isTauri) { fileRef.current.click(); return; }
-    setStatus("Choose a Past Log in the native picker…");
+    setStatus("Choose a Past Log in the native picker… (app stays responsive; parsing runs in the background)");
     tauriInvoke("open_past_log").then(res => {
       const info = tauriInfoOf(res);
       if (info.cancelled) { setStatus("Open Past Log cancelled."); return; }
@@ -830,6 +831,7 @@ function App() {
             if (m.past_file) setFileName(m.past_file);
           }
           if (m.past_status) setPastStatus(m.past_status);
+          setNativeParse(m.parse_active ? { pct: n(m.parse_pct), file: s(m.parse_file), lines: n(m.parse_lines) } : null);
           if (typeof m.past_paused === "boolean")
             setTauriInfo(prev => prev.pastPaused === m.past_paused ? prev
               : { ...prev, pastPaused: m.past_paused });
@@ -2999,6 +3001,12 @@ function App() {
               : "Keep companion.exe running and allow Local Network if your browser asks. As soon as combat lines arrive, your Home dashboard appears here automatically.",
             pill("? Take the 30-second tour", false, () => setTourStep(0), { key: "live-tour" }))}</div>}
         {snap && pct !== null && <div style={{ margin: "12px 0" }}>{progressBar(pct, "Parsing new log…")}</div>}
+        {nativeParse && (
+          <div role="status" style={{ border: "1px solid " + line, borderRadius: 16, padding: "16px 20px", margin: "12px 0", background: surface }}>
+            <div style={{ fontWeight: 700, marginBottom: 8 }}>Parsing Past Log in the background{nativeParse.file ? " — " + nativeParse.file : ""}</div>
+            {progressBar(nativeParse.pct, "Parsing… " + nativeParse.lines.toLocaleString() + " lines · Live keeps recording, you can keep using the app")}
+            {isTauri && <div style={{ marginTop: 10 }}>{pill("Cancel parse", false, () => { tauriInvoke("cancel_parse").catch(() => {}); setStatus("Cancelling Past Log parse…"); }, { key: "native-cancel", title: "Cancel background Past Log parsing" })}</div>}
+          </div>)}
 
         {snap && (
           <div>

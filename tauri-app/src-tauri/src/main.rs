@@ -196,6 +196,9 @@ struct Bootstrap {
     startup_mode: &'static str,
     web_sync_url: String,
     status: String,
+    parse_active: bool,
+    parse_pct: f64,
+    parse_file: String,
 }
 
 fn bootstrap_of(state: &AppState) -> Bootstrap {
@@ -220,6 +223,9 @@ fn bootstrap_of(state: &AppState) -> Bootstrap {
         startup_mode: state.mode.lock().unwrap().as_str(),
         web_sync_url: if port > 0 { web_url(port, &state.code) } else { String::new() },
         status: state.shared.status(),
+        parse_active: state.shared.parse_active.load(Ordering::Relaxed),
+        parse_pct: state.shared.parse_pct(),
+        parse_file: state.shared.parse_file.lock().unwrap().clone(),
     }
 }
 
@@ -231,6 +237,10 @@ fn bootstrap_of(state: &AppState) -> Bootstrap {
 fn restart_tailer(state: &AppState) {
     let mut slot = state.tailer.lock().unwrap();
     if let Some(old) = slot.take() {
+        // Cancel any in-flight Past Log parse first: it checks every
+        // chunk, so join below returns in ms instead of freezing UI
+        // for the whole large-file parse.
+        state.shared.cancel_parse();
         old.stop.store(true, Ordering::SeqCst);
         // Tailer polls every 100ms; join only waits longer if a history
         // parse is mid-flight, which must finish before the next parse
@@ -283,10 +293,11 @@ async fn bootstrap(state: State<'_, AppState>) -> Result<Bootstrap, String> {
     Ok(bootstrap_of(&state))
 }
 
-/// Native folder picker (GameClient). Choosing = remembered + recording
+/// Native folder picker (GameClient). Async command: picker + tailer
+/// restart run off the webview main thread, UI never freezes. Choosing = remembered + recording
 /// starts immediately. Cancelled picker returns the unchanged bootstrap.
 #[tauri::command]
-fn choose_folder(state: State<'_, AppState>) -> Bootstrap {
+async fn choose_folder(state: State<'_, AppState>) -> Result<Bootstrap, String> {
     match rfd::FileDialog::new()
         .set_title("Choose Neverwinter log folder: Neverwinter\\Live\\logs\\GameClient")
         .pick_folder()
@@ -294,11 +305,11 @@ fn choose_folder(state: State<'_, AppState>) -> Bootstrap {
         Some(p) => {
             let mode = *state.mode.lock().unwrap();
             write_log(&format!("Folder chosen: {}", p.display()));
-            remember_and_restart(&state, LogChoice::Folder(p), mode)
+            Ok(remember_and_restart(&state, LogChoice::Folder(p), mode))
         }
         None => {
             write_log("Folder picker cancelled");
-            bootstrap_of(&state)
+            Ok(bootstrap_of(&state))
         }
     }
 }
@@ -308,7 +319,7 @@ fn choose_folder(state: State<'_, AppState>) -> Bootstrap {
 /// lines from EOF (tail_file_mode + ParseExistingThenLive). The file
 /// becomes the remembered source, same as the egui GUI.
 #[tauri::command]
-fn open_past_log(state: State<'_, AppState>) -> Bootstrap {
+async fn open_past_log(state: State<'_, AppState>) -> Result<Bootstrap, String> {
     match rfd::FileDialog::new()
         .set_title("Choose combat log file (combatlog_*.log)")
         .add_filter("Combat log", &["log", "txt"])
@@ -316,15 +327,15 @@ fn open_past_log(state: State<'_, AppState>) -> Bootstrap {
     {
         Some(p) => {
             write_log(&format!("Past Log chosen: {}", p.display()));
-            remember_and_restart(
+            Ok(remember_and_restart(
                 &state,
                 LogChoice::File(p),
                 StartMode::ParseExistingThenLive,
-            )
+            ))
         }
         None => {
             write_log("Past Log picker cancelled");
-            bootstrap_of(&state)
+            Ok(bootstrap_of(&state))
         }
     }
 }
@@ -334,7 +345,7 @@ fn open_past_log(state: State<'_, AppState>) -> Bootstrap {
 /// switching to "live" leaves any already-parsed Past Log in place and
 /// still watching its file (companion behaviour).
 #[tauri::command]
-fn set_mode(state: State<'_, AppState>, mode: String) -> Result<Bootstrap, String> {
+async fn set_mode(state: State<'_, AppState>, mode: String) -> Result<Bootstrap, String> {
     let mode = match mode.trim() {
         "live" => StartMode::LiveFromNow,
         "existing" => StartMode::ParseExistingThenLive,
@@ -353,18 +364,26 @@ fn set_mode(state: State<'_, AppState>, mode: String) -> Result<Bootstrap, Strin
 /// Pause/resume Past Log live updates. Resume catches up every line
 /// appended while paused (companion reads from the saved byte offset).
 #[tauri::command]
-fn pause_past(state: State<'_, AppState>, paused: bool) -> Bootstrap {
+async fn pause_past(state: State<'_, AppState>, paused: bool) -> Result<Bootstrap, String> {
     state.shared.set_past_paused(paused);
     write_log(&format!("Past Log updates {}", if paused { "paused" } else { "resumed" }));
-    bootstrap_of(&state)
+    Ok(bootstrap_of(&state))
 }
 
 /// Fresh Live recording from now (tailer offset stays at EOF).
+/// Cancel background Past Log parse (checked every chunk).
 #[tauri::command]
-fn reset_live(state: State<'_, AppState>) -> Bootstrap {
+async fn cancel_parse(state: State<'_, AppState>) -> Result<Bootstrap, String> {
+    state.shared.cancel_parse();
+    write_log("Past Log parse cancel requested");
+    Ok(bootstrap_of(&state))
+}
+
+#[tauri::command]
+async fn reset_live(state: State<'_, AppState>) -> Result<Bootstrap, String> {
     state.shared.reset_session();
     write_log("Live session reset");
-    bootstrap_of(&state)
+    Ok(bootstrap_of(&state))
 }
 
 /// Show/hide the always-on-top transparent overlay window (frontend
@@ -404,7 +423,7 @@ async fn toggle_overlay(app: AppHandle) -> Result<bool, String> {
 /// Open dpspulse.vercel.app pre-paired to this exe's live feed.
 /// ONLY ever called from this explicit frontend command.
 #[tauri::command]
-fn open_web_sync(state: State<'_, AppState>) -> Result<String, String> {
+async fn open_web_sync(state: State<'_, AppState>) -> Result<String, String> {
     let port = *state.port.lock().unwrap();
     if port == 0 {
         return Err(format!(
@@ -419,22 +438,23 @@ fn open_web_sync(state: State<'_, AppState>) -> Result<String, String> {
 }
 
 #[tauri::command]
-fn quit(app: AppHandle, state: State<'_, AppState>) {
+async fn quit(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
     write_log("Quit requested");
     state.ws_stop.store(true, Ordering::SeqCst);
     if let Some(old) = state.tailer.lock().unwrap().take() {
         old.stop.store(true, Ordering::SeqCst);
     }
     app.exit(0);
+    Ok(())
 }
 
 // Frontend contract names (openui/m4.jsx) -> same implementations.
 #[tauri::command]
-fn choose_log_folder(state: State<'_, AppState>) -> Bootstrap { choose_folder(state) }
+async fn choose_log_folder(state: State<'_, AppState>) -> Result<Bootstrap, String> { choose_folder(state).await }
 #[tauri::command]
-fn set_startup_mode(state: State<'_, AppState>, mode: String) -> Result<Bootstrap, String> { set_mode(state, mode) }
+async fn set_startup_mode(state: State<'_, AppState>, mode: String) -> Result<Bootstrap, String> { set_mode(state, mode).await }
 #[tauri::command]
-fn set_past_paused(state: State<'_, AppState>, paused: bool) -> Bootstrap { pause_past(state, paused) }
+async fn set_past_paused(state: State<'_, AppState>, paused: bool) -> Result<Bootstrap, String> { pause_past(state, paused).await }
 #[tauri::command]
 async fn set_overlay(app: AppHandle, state: State<'_, AppState>, enabled: bool) -> Result<Bootstrap, String> {
     let visible = app.get_webview_window("overlay").and_then(|w| w.is_visible().ok()).unwrap_or(false);
@@ -495,6 +515,7 @@ fn main() {
             open_past_log,
             set_mode,
             pause_past,
+            cancel_parse,
             reset_live,
             toggle_overlay,
             open_web_sync,

@@ -80,6 +80,14 @@ pub struct Shared {
     pub past_last_update_unix: AtomicU64,
     pub past_offset: AtomicU64, // byte offset History has consumed to
     pub past_partial: Mutex<String>,
+    /// Background Past Log parse progress (UI stays responsive; cancel
+    /// is checked every chunk, never blocks picker/main thread).
+    pub parse_active: AtomicBool,
+    pub parse_cancel: AtomicBool,
+    pub parse_done_bytes: AtomicU64,
+    pub parse_total_bytes: AtomicU64,
+    pub parse_lines: AtomicU64,
+    pub parse_file: Mutex<String>,
 }
 impl Shared {
     pub fn new() -> Arc<Self> {
@@ -91,7 +99,10 @@ impl Shared {
             past_file: Mutex::new(None), past_watching: AtomicBool::new(false),
             past_paused: AtomicBool::new(false), past_updates: AtomicU64::new(0),
             past_last_update_unix: AtomicU64::new(0), past_offset: AtomicU64::new(0),
-            past_partial: Mutex::new(String::new()) })
+            past_partial: Mutex::new(String::new()),
+            parse_active: AtomicBool::new(false), parse_cancel: AtomicBool::new(false),
+            parse_done_bytes: AtomicU64::new(0), parse_total_bytes: AtomicU64::new(0),
+            parse_lines: AtomicU64::new(0), parse_file: Mutex::new(String::new()) })
     }
     pub fn feed(&self, line: &str) { self.feed_batch(std::slice::from_ref(&line.to_string())); }
     /// Batched live feed: ONE aggregator lock + ONE lines/sec entry per
@@ -168,6 +179,12 @@ impl Shared {
                     .map(|d| d.as_secs()).unwrap_or(0), Ordering::Relaxed);
         }
     }
+    pub fn cancel_parse(&self) { self.parse_cancel.store(true, Ordering::SeqCst); }
+    pub fn parse_pct(&self) -> f64 {
+        let total = self.parse_total_bytes.load(Ordering::Relaxed);
+        if total == 0 { return 0.0; }
+        (self.parse_done_bytes.load(Ordering::Relaxed) as f64 / total as f64 * 100.0).min(100.0)
+    }
     pub fn set_history_label(&self, label: String) { *self.history_label.lock().unwrap() = label; }
     pub fn history_label(&self) -> String { self.history_label.lock().unwrap().clone() }
     pub fn lines_per_sec(&self) -> f64 {
@@ -214,14 +231,21 @@ pub fn snapshot_detailed_live_json_past_opts(sh: &Shared, include_past: bool, li
     j.push_str(&format!(
         ",\"log_file\":\"{}\",\"live_status\":\"{}\",\"last_line_unix\":{},\
          \"past_watching\":{},\"past_paused\":{},\"past_updates\":{},\
-         \"past_file\":\"{}\",\"past_status\":\"{}\",\"history_label\":\"{}\"",
+         \"past_file\":\"{}\",\"past_status\":\"{}\",\"history_label\":\"{}\",\
+         \"parse_active\":{},\"parse_pct\":{:.1},\"parse_lines\":{},\
+         \"parse_done_bytes\":{},\"parse_total_bytes\":{},\"parse_file\":\"{}\"",
         esc(&sh.log_file.lock().unwrap()), esc(&sh.status()),
         sh.last_line_unix.load(Ordering::SeqCst),
         sh.past_watching.load(Ordering::Relaxed),
         sh.past_paused.load(Ordering::Relaxed),
         sh.past_updates.load(Ordering::Relaxed),
         esc(&sh.past_file_name()), esc(&sh.past_status()),
-        esc(&sh.history_label())));
+        esc(&sh.history_label()),
+        sh.parse_active.load(Ordering::Relaxed), sh.parse_pct(),
+        sh.parse_lines.load(Ordering::Relaxed),
+        sh.parse_done_bytes.load(Ordering::Relaxed),
+        sh.parse_total_bytes.load(Ordering::Relaxed),
+        esc(&sh.parse_file.lock().unwrap())));
     if include_past && sh.past_watching.load(Ordering::Relaxed) {
         let hist = sh.history.lock().unwrap();
         let past = nw_core::snapshot_detailed_json_opts(&hist, seq, 0.0, past_events);
@@ -374,13 +398,25 @@ fn drain_past_only(sh: &Shared) {
 /// feeds only lines from that fight. Never loads the file into RAM;
 /// 4096-line chunks, one lock per chunk. Returns history lines fed.
 pub fn parse_existing_into_history(path: &Path, sh: &Shared, mode: StartMode) -> u64 {
+    parse_existing_into_history_stoppable(path, sh, mode, None)
+}
+pub fn parse_existing_into_history_stoppable(path: &Path, sh: &Shared, mode: StartMode,
+                                             stop: Option<&AtomicBool>) -> u64 {
     if mode == StartMode::LiveFromNow { return 0; }
+    let cancelled = |sh: &Shared| sh.parse_cancel.load(Ordering::SeqCst)
+        || stop.map(|f| f.load(Ordering::SeqCst)).unwrap_or(false);
     *sh.history.lock().unwrap() = Aggregator::new();
     sh.history_lines.store(0, Ordering::Relaxed);
     // Byte limit captured BEFORE parsing: lines the game appends while we
     // parse are drained afterwards (Live + Past Log), never lost/doubled.
     let limit = eof_offset(path);
     let name = file_name(path);
+    sh.parse_cancel.store(false, Ordering::SeqCst);
+    sh.parse_done_bytes.store(0, Ordering::Relaxed);
+    sh.parse_total_bytes.store(limit, Ordering::Relaxed);
+    sh.parse_lines.store(0, Ordering::Relaxed);
+    *sh.parse_file.lock().unwrap() = name.clone();
+    sh.parse_active.store(true, Ordering::SeqCst);
     let mut from_t: Option<f64> = None;
     if mode == StartMode::LastFightOnly {
         // Pass 1: encounter segmentation only.
@@ -389,10 +425,13 @@ pub fn parse_existing_into_history(path: &Path, sh: &Shared, mode: StartMode) ->
             let mut chunk: Vec<String> = Vec::with_capacity(4096);
             for line in BufReader::with_capacity(256 * 1024, f.take(limit)).lines() {
                 let Ok(line) = line else { break };
+                sh.parse_done_bytes.fetch_add(line.len() as u64 + 1, Ordering::Relaxed);
                 chunk.push(line);
-                if chunk.len() >= 4096 {
+                if chunk.len() >= 2048 {
+                    if cancelled(sh) { break; }
                     for l in &chunk { probe.feed_line(l); }
                     chunk.clear();
+                    std::thread::yield_now();
                 }
             }
             for l in &chunk { probe.feed_line(l); }
@@ -411,12 +450,24 @@ pub fn parse_existing_into_history(path: &Path, sh: &Shared, mode: StartMode) ->
         sh.set_history_label(format!(
             "Past Log: {name} — watching this file for updates (new lines the game writes are added live)"));
     }
-    sh.set_status(format!("Parsing {} into Past Log…", name));
+    if cancelled(sh) {
+        sh.parse_active.store(false, Ordering::SeqCst);
+        sh.past_watching.store(false, Ordering::Relaxed);
+        sh.set_history_label(format!("Past Log parse cancelled: {name} — Open Past Log again when ready"));
+        sh.set_status(format!("Past Log parse cancelled: {name} · Live keeps recording"));
+        return sh.history_lines.load(Ordering::Relaxed);
+    }
+    if mode == StartMode::LastFightOnly { // pass 2 progress restarts
+        sh.parse_done_bytes.store(0, Ordering::Relaxed);
+    }
+    sh.set_status(format!("Parsing {} into Past Log in the background…", name));
     // Pass 2 (or only pass): feed history in chunks.
     let Ok(f) = File::open(path) else { return 0 };
     let mut chunk: Vec<String> = Vec::with_capacity(4096);
     for line in BufReader::with_capacity(256 * 1024, f.take(limit)).lines() {
         let Ok(line) = line else { break };
+        sh.parse_done_bytes.fetch_add(line.len() as u64 + 1, Ordering::Relaxed);
+        sh.parse_lines.fetch_add(1, Ordering::Relaxed);
         if let Some(t0) = from_t {
             match nw_core::parse_line(&line) {
                 Some(e) if e.t >= t0 => {}
@@ -424,9 +475,20 @@ pub fn parse_existing_into_history(path: &Path, sh: &Shared, mode: StartMode) ->
             }
         }
         chunk.push(line);
-        if chunk.len() >= 4096 { sh.feed_history_batch(&chunk); chunk.clear(); }
+        if chunk.len() >= 2048 {
+            sh.feed_history_batch(&chunk); chunk.clear();
+            if cancelled(sh) { break; }
+            std::thread::yield_now(); // keep UI/snapshot threads responsive
+        }
     }
     sh.feed_history_batch(&chunk);
+    sh.parse_active.store(false, Ordering::SeqCst);
+    if cancelled(sh) {
+        sh.past_watching.store(false, Ordering::Relaxed);
+        sh.set_history_label(format!("Past Log parse cancelled: {name} — partial data shown; Open Past Log again to reparse"));
+        sh.set_status(format!("Past Log parse cancelled: {name} · Live keeps recording"));
+        return sh.history_lines.load(Ordering::Relaxed);
+    }
     let n = sh.history_lines.load(Ordering::Relaxed);
     // Start watching THIS file: appended lines update Past Log live.
     *sh.past_file.lock().unwrap() = Some(path.to_path_buf());
@@ -461,7 +523,7 @@ pub fn tail_file_mode(path: PathBuf, sh: Arc<Shared>, stop: Arc<AtomicBool>, mod
     *sh.log_file.lock().unwrap() = path.display().to_string();
     *sh.start_mode.lock().unwrap() = mode;
     if mode != StartMode::LiveFromNow {
-        parse_existing_into_history(&path, &sh, mode);
+        parse_existing_into_history_stoppable(&path, &sh, mode, Some(&stop));
     }
     // Start draining at the exact byte Past Log parsing stopped, so lines
     // appended during the parse count in Live AND Past Log.
@@ -499,7 +561,7 @@ pub fn tail_folder_mode(folder: PathBuf, sh: Arc<Shared>, stop: Arc<AtomicBool>,
         Some(p) => {
             *sh.log_file.lock().unwrap() = p.display().to_string();
             if mode != StartMode::LiveFromNow {
-                parse_existing_into_history(p, &sh, mode);
+                parse_existing_into_history_stoppable(p, &sh, mode, Some(&stop));
             }
             if sh.past_watching.load(Ordering::Relaxed) {
                 offset = sh.past_offset.load(Ordering::Relaxed);
@@ -790,6 +852,7 @@ fn handle_client(mut s: TcpStream, cfg: &WsConfig, sh: &Shared, stop: &AtomicBoo
     let mut pending_detail = false;
     let mut last_send = Instant::now() - Duration::from_secs(2);
     let mut last_detail = Instant::now() - Duration::from_secs(10);
+    let mut last_past_send = Instant::now() - Duration::from_secs(10);
     let mut rx: Vec<u8> = Vec::new();
     while !stop.load(Ordering::SeqCst) {
         let mut b = [0u8; 4096];
@@ -817,13 +880,19 @@ fn handle_client(mut s: TcpStream, cfg: &WsConfig, sh: &Shared, stop: &AtomicBoo
             && (pending_detail || last_detail.elapsed() >= Duration::from_secs(5));
         if last_send.elapsed() >= Duration::from_millis(1000) || detail_due {
             let hist_lines = sh.history_lines.load(Ordering::Relaxed);
-            let past_changed = hist_lines != last_hist_sent;
-            let include_past = past_changed || (detail_due && detail_sub == Some("past"));
-            if include_past { last_hist_sent = hist_lines; }
+            let parsing = sh.parse_active.load(Ordering::Relaxed);
+            // Light first: while parsing, Past snapshot at most every 5s
+            // and never full per-event detail; progress fields ride the
+            // 1Hz light Live snapshot so UI updates without freezing.
+            let past_changed = hist_lines != last_hist_sent
+                && (!parsing || last_past_send.elapsed() >= Duration::from_secs(5));
+            let include_past = past_changed
+                || (!parsing && detail_due && detail_sub == Some("past"));
+            if include_past { last_hist_sent = hist_lines; last_past_send = Instant::now(); }
             let msg = snapshot_detailed_live_json_past_opts(
                 sh, include_past,
                 detail_due && detail_sub == Some("live"),
-                detail_due && detail_sub == Some("past"));
+                !parsing && detail_due && detail_sub == Some("past"));
             if send_text(&mut s, &msg).is_err() { break; }
             last_send = Instant::now();
             if detail_due { last_detail = Instant::now(); pending_detail = false; }

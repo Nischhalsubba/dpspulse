@@ -291,3 +291,44 @@ fn ws_detail_subscription_frame_parse() {
     let (t2, _, u2) = parse_ws_client_frames(&frame[..5]);
     assert!(t2.is_empty() && u2 == 0);
 }
+
+#[test]
+fn past_parse_progress_and_cancel() {
+    // Large-ish log: golden repeated x4 (~96MB, 620k lines) in temp.
+    let dir = std::env::temp_dir().join("dpspulse-parse-cancel-test");
+    std::fs::create_dir_all(&dir).unwrap();
+    let big = dir.join("combatlog_big.log");
+    let golden = std::fs::read(LOG).unwrap();
+    let mut data = Vec::with_capacity(golden.len() * 4);
+    for _ in 0..4 { data.extend_from_slice(&golden); }
+    std::fs::write(&big, &data).unwrap();
+    let sh = Shared::new();
+    let sh2 = sh.clone(); let big2 = big.clone();
+    let t0 = std::time::Instant::now();
+    let h = std::thread::spawn(move ||
+        parse_existing_into_history(&big2, &sh2, StartMode::ParseExistingThenLive));
+    // Progress must be observable while parsing (UI banner source).
+    let mut saw_progress = false;
+    while !h.is_finished() {
+        if sh.parse_active.load(std::sync::atomic::Ordering::Relaxed)
+            && sh.parse_pct() > 0.0 { saw_progress = true; break; }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(saw_progress, "parse progress visible during background parse");
+    let j = snapshot_detailed_live_json_past_opts(&sh, false, false, false);
+    assert!(j.contains("\"parse_active\":true"), "progress in light snapshot");
+    sh.cancel_parse();
+    let n = h.join().unwrap();
+    let elapsed = t0.elapsed();
+    assert!(!sh.parse_active.load(std::sync::atomic::Ordering::Relaxed));
+    assert!(n < 620_880, "cancel stopped early: {n} lines");
+    assert!(sh.history_label().contains("cancelled"), "label: {}", sh.history_label());
+    eprintln!("cancel test: {n} lines before cancel, join after {:?} total", elapsed);
+    // Full parse measure (golden x1) for the record.
+    let sh3 = Shared::new(); let t1 = std::time::Instant::now();
+    let n3 = parse_existing_into_history(std::path::Path::new(LOG), &sh3, StartMode::ParseExistingThenLive);
+    eprintln!("golden parse: {n3} lines in {:?} ({:.0} lines/s)", t1.elapsed(),
+        n3 as f64 / t1.elapsed().as_secs_f64());
+    assert_eq!(sh3.history.lock().unwrap().parsed, 155_198);
+    std::fs::remove_dir_all(&dir).ok();
+}
