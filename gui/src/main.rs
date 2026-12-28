@@ -15,10 +15,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
 use std::time::Duration;
 
-// OpenUI tokens via dashboard::th_* (light default, dark toggle; overlay stays dark)
-const ACCENT: egui::Color32 = egui::Color32::from_rgb(79, 70, 229);
-const EMBER: egui::Color32 = egui::Color32::from_rgb(255, 110, 40);
-const GOOD: egui::Color32 = egui::Color32::from_rgb(7, 148, 85);
+// Approved OpenUI tokens via dashboard::th_* (light #edf1f7/#0f1b2d/
+// #4f46e5, dark #0b1220/#111a2e/#818cf8; overlay stays navy-dark).
+const ACCENT: egui::Color32 = egui::Color32::from_rgb(129, 140, 248); // overlay (dark) accent
+const EMBER: egui::Color32 = egui::Color32::from_rgb(251, 191, 36); // overlay amber
+const GOOD: egui::Color32 = egui::Color32::from_rgb(13, 148, 136); // teal
 const BAD: egui::Color32 = egui::Color32::from_rgb(220, 38, 38);
 const PORT: u16 = 17321;
 
@@ -316,7 +317,7 @@ impl App {
             snap_history: Some(dashboard::Snap::empty()), history_label: String::new(),
             self_name: String::new(), auto_started: false, port: PORT, dash: Default::default(),
             snap: Some(dashboard::Snap::empty()),
-            show_setup: true, show_log: false, frames: 0,
+            show_setup: false, show_log: false, frames: 0,
             born: std::time::Instant::now(), topmost_released: false,
             frame_seen, config_rx: Some(config_rx), config_loaded: false,
             font_rx: Some(font_rx), snap_rx: None, start_rx: None,
@@ -356,7 +357,6 @@ impl App {
         self.start_rx = Some(start_rx);
         self.snap_rx = Some(snap_rx);
         self.running = true;
-        self.show_setup = false;
         let want_bundle = self.want_bundle.clone();
         std::thread::spawn(move || {
             let log = |m: String| { let _ = start_tx.send(StartEvent::Log(m)); };
@@ -485,9 +485,10 @@ impl App {
     }
 }
 
-fn pill(ui: &mut egui::Ui, text: &str, fill: egui::Color32) {
-    egui::Frame::new().fill(fill).corner_radius(255)
-        .inner_margin(egui::Margin::symmetric(8, 2))
+fn tag(ui: &mut egui::Ui, text: &str, fill: egui::Color32) {
+    // rectangular tag, radius 8 (approved design: no pills)
+    egui::Frame::new().fill(fill).corner_radius(8)
+        .inner_margin(egui::Margin::symmetric(12, 8))
         .show(ui, |ui| { ui.label(egui::RichText::new(text).size(12.5).color(egui::Color32::WHITE).strong()); });
 }
 
@@ -520,7 +521,7 @@ impl eframe::App for App {
                         { let c2=c.clone(); std::thread::spawn(move || save_config(&c2, mode)); }
                         self.choice = Some(c); self.show_setup = false;
                     }
-                    None => { self.show_setup = true; self.log("First run: choose your GameClient folder once. DPSPULSE then parses the old log into History and records new combat live automatically."); }
+                    None => { self.show_setup = false; self.log("First run: choose your GameClient folder once. DPSPULSE then parses the old log into History and records new combat live automatically."); }
                 }
             }
         }
@@ -550,16 +551,24 @@ impl eframe::App for App {
                 if !label.is_empty() { self.history_label = label; }
             }
         }
-        self.want_bundle.store(self.dash.tab == dashboard::Tab::Diagnostics, Ordering::SeqCst);
+        self.want_bundle.store(matches!(self.dash.tab, dashboard::Tab::Diagnostics | dashboard::Tab::Exports), Ordering::SeqCst);
         // SHELL FIRST: first 2 frames paint only a simple shell so the
         // window is visibly alive before any dashboard/icon/snapshot work.
         if self.frames <= 2 {
             egui::CentralPanel::default()
-                .frame(egui::Frame::new().fill(egui::Color32::from_rgb(250, 250, 250)).inner_margin(egui::Margin::same(28)))
+                .frame(egui::Frame::new().fill(egui::Color32::from_rgb(237, 241, 247)).inner_margin(egui::Margin::same(24)))
                 .show(ctx, |ui| {
-                    ui.label(egui::RichText::new("DPSPULSE").size(22.0).strong().color(egui::Color32::from_rgb(23, 23, 23)));
+                    ui.label(egui::RichText::new("∿ DPSPULSE").size(22.0).strong().color(egui::Color32::from_rgb(15, 27, 45)));
+                    ui.add_space(16.0);
+                    ui.horizontal(|ui| {
+                        ui.add(egui::Spinner::new().size(20.0)
+                            .color(egui::Color32::from_rgb(79, 70, 229)));
+                        ui.label(egui::RichText::new("Loading live dashboard…")
+                            .size(14.0).color(egui::Color32::from_rgb(71, 85, 105)));
+                    });
                     ui.add_space(8.0);
-                    ui.label(egui::RichText::new("Loading live dashboard…").size(14.0).color(egui::Color32::from_rgb(115, 115, 115)));
+                    ui.label(egui::RichText::new("Live combat, exact numbers · nothing is uploaded")
+                        .size(12.5).color(egui::Color32::from_rgb(71, 85, 105)));
                 });
             return;
         }
@@ -601,14 +610,14 @@ impl eframe::App for App {
             self.auto_started = true;
             if self.choice.is_some() { self.start(); }
         }
-        // OpenUI design system: Inter type scale, 8pt spacing, pill buttons,
-        // radius-16 cards, soft shadows, clear hover/active states.
+        // Approved OpenUI: Inter, radius-8 rectangular controls (no pills),
+        // radius-16 cards, navy/indigo/teal/amber tokens via th_*.
         if self.styled_dark != Some(self.dash.dark) {
         self.styled_dark = Some(self.dash.dark);
         ctx.style_mut(|style| {
             use egui::{FontFamily::Proportional, FontId, TextStyle};
             // Large, readable text for every age (A/A+/A++ in the tab
-            // bar scales everything further via zoom).
+            // in Settings scales everything further via zoom).
             style.text_styles = [
                 (TextStyle::Heading, FontId::new(22.0, Proportional)),
                 (TextStyle::Body, FontId::new(15.0, Proportional)),
@@ -618,11 +627,11 @@ impl eframe::App for App {
             ].into();
             // Visible keyboard focus ring (Tab navigation).
             style.visuals.widgets.hovered.bg_stroke =
-                egui::Stroke::new(2.0_f32, ACCENT);
+                egui::Stroke::new(2.0_f32, dashboard::th_accent());
             style.spacing.item_spacing = egui::vec2(12.0, 8.0);
-            style.spacing.button_padding = egui::vec2(16.0, 8.0);
+            style.spacing.button_padding = egui::vec2(14.0, 8.0);
             style.spacing.window_margin = egui::Margin::same(20);
-            style.animation_time = 0.18;
+            style.animation_time = 0.24; // 240ms ease, motion budget 200-400ms
         });
         dashboard::set_dark(self.dash.dark);
         let mut visuals = if self.dash.dark { egui::Visuals::dark() } else { egui::Visuals::light() };
@@ -631,8 +640,8 @@ impl eframe::App for App {
         visuals.extreme_bg_color = dashboard::th_bg();
         visuals.faint_bg_color = dashboard::th_chart_bg();
         visuals.override_text_color = Some(dashboard::th_ink());
-        visuals.hyperlink_color = ACCENT;
-        visuals.window_corner_radius = egui::CornerRadius::same(16);
+        visuals.hyperlink_color = dashboard::th_accent();
+        visuals.window_corner_radius = egui::CornerRadius::same(12);
         visuals.window_stroke = egui::Stroke::new(1.0_f32, dashboard::th_border());
         visuals.window_shadow = egui::Shadow { offset: [0, 8], blur: 24, spread: 0,
             color: dashboard::th_shadow() };
@@ -643,181 +652,375 @@ impl eframe::App for App {
         visuals.widgets.inactive.fg_stroke = egui::Stroke::new(1.0_f32, dashboard::th_ink());
         visuals.widgets.hovered.bg_fill = dashboard::th_hover();
         visuals.widgets.hovered.weak_bg_fill = dashboard::th_hover();
-        visuals.widgets.hovered.bg_stroke = egui::Stroke::new(1.0_f32, ACCENT);
+        visuals.widgets.hovered.bg_stroke = egui::Stroke::new(1.0_f32, dashboard::th_accent());
         visuals.widgets.hovered.fg_stroke = egui::Stroke::new(1.0_f32, dashboard::th_ink());
         visuals.widgets.hovered.expansion = 1.0;
-        visuals.widgets.active.bg_fill = dashboard::th_ink();
-        visuals.widgets.active.weak_bg_fill = dashboard::th_ink();
-        visuals.widgets.active.bg_stroke = egui::Stroke::new(1.0_f32, dashboard::th_ink());
-        visuals.widgets.active.fg_stroke = egui::Stroke::new(1.0_f32, dashboard::th_on_ink());
+        visuals.widgets.active.bg_fill = dashboard::th_accent();
+        visuals.widgets.active.weak_bg_fill = dashboard::th_accent();
+        visuals.widgets.active.bg_stroke = egui::Stroke::new(1.0_f32, dashboard::th_accent());
+        visuals.widgets.active.fg_stroke = egui::Stroke::new(1.0_f32, dashboard::th_accent_ink());
         for w in [&mut visuals.widgets.inactive, &mut visuals.widgets.hovered, &mut visuals.widgets.active, &mut visuals.widgets.noninteractive] {
-            w.corner_radius = egui::CornerRadius::same(999.min(255) as u8);
+            w.corner_radius = egui::CornerRadius::same(8); // rectangular, no pills
         }
-        visuals.selection.bg_fill = ACCENT;
+        visuals.selection.bg_fill = dashboard::th_sel_bg();
+        visuals.selection.stroke = egui::Stroke::new(2.0_f32, dashboard::th_accent()); // keyboard focus ring
         ctx.set_visuals(visuals);
         } // styled_dark cache
 
+        // ===== Approved OpenUI shell =====
+        // Header (surface strip): logo · LIVE|PAST LOG rectangular
+        // segmented · recording status · Open Past Log (amber outline,
+        // always visible) · ? Help · ⚙ Settings ▾ (ONE corner menu:
+        // dark/fewer/left-nav/text-size/overlay/source/startup/etc).
+        // No scattered controls anywhere else in the shell.
         egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(dashboard::th_bg()).inner_margin(egui::Margin::same(28)))
+            .frame(egui::Frame::new().fill(dashboard::th_bg())
+                .inner_margin(egui::Margin::same(0)))
             .show(ctx, |ui| {
-                // Slim top bar: setup is one-time, collapses after live start.
-                egui::Frame::new().fill(dashboard::th_surface()).corner_radius(16).stroke(egui::Stroke::new(1.0_f32, dashboard::th_border())).shadow(egui::Shadow { offset: [0, 2], blur: 12, spread: 0, color: dashboard::th_shadow() })
-                    .inner_margin(egui::Margin::symmetric(16, 10)).show(ui, |ui| {
+                egui::Frame::new().fill(dashboard::th_surface())
+                    .stroke(egui::Stroke::new(1.0_f32, dashboard::th_border()))
+                    .inner_margin(egui::Margin::symmetric(24, 16))
+                    .show(ui, |ui| {
                     ui.horizontal_wrapped(|ui| {
-                        ui.label(egui::RichText::new("DPSPULSE").size(18.0).strong().color(dashboard::th_ink()));
-                        if self.running { pill(ui, "● LIVE", GOOD); } else { pill(ui, "STOPPED", dashboard::th_muted()); }
-                        if let Some(c) = &self.choice {
-                            ui.label(egui::RichText::new(truncate_middle(&c.label(), 52)).size(12.0).color(dashboard::th_muted()));
-                        }
-                        if let Some(sh) = &self.shared {
-                            ui.label(egui::RichText::new(format!("{} lines · {:.0}/sec", sh.lines_total.load(Ordering::SeqCst), sh.lines_per_sec())).size(12.0).color(dashboard::th_muted()));
-                        }
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.button("? Help").on_hover_text("What everything means + guided tour").clicked() { self.show_help = true; }
-                            if ui.button("⚙ Settings").clicked() { self.show_setup = !self.show_setup; }
-                            ui.checkbox(&mut self.show_overlay, "Overlay");
-                            if self.running {
-                                if ui.button("↺ Reset").clicked() {
-                                    if let Some(sh) = &self.shared { sh.reset_session(); }
+                        ui.spacing_mut().item_spacing.x = 20.0;
+                        // logo mark + wordmark
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 12.0;
+                            let (rect, _) = ui.allocate_exact_size(
+                                egui::vec2(38.0, 38.0), egui::Sense::hover());
+                            let painter = ui.painter_at(rect);
+                            painter.rect_filled(rect, 8.0, dashboard::th_accent());
+                            painter.text(rect.center(), egui::Align2::CENTER_CENTER,
+                                "∿", egui::FontId::proportional(20.0),
+                                dashboard::th_accent_ink());
+                            ui.vertical(|ui| {
+                                ui.spacing_mut().item_spacing.y = 0.0;
+                                ui.label(egui::RichText::new("DPSPULSE")
+                                    .size(18.0).strong().color(dashboard::th_ink()));
+                                ui.label(egui::RichText::new("Live combat, exact numbers")
+                                    .size(12.0).color(dashboard::th_muted()));
+                            });
+                        });
+                        // LIVE | PAST LOG — joined rectangular segmented
+                        let live_n = self.snap.as_ref()
+                            .map(|s| s.encounters.len()).unwrap_or(0);
+                        let hist_n = self.snap_history.as_ref()
+                            .map(|s| s.encounters.len()).unwrap_or(0);
+                        egui::Frame::new().fill(dashboard::th_chart_bg())
+                            .corner_radius(8)
+                            .stroke(egui::Stroke::new(1.0_f32, dashboard::th_border()))
+                            .inner_margin(egui::Margin::same(0)).show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 0.0;
+                                for (past, label, tip) in [
+                                    (false, "● LIVE",
+                                     format!("New combat recorded from now ({live_n} fights)")),
+                                    (true, "🕘 PAST LOG",
+                                     format!("Old fights already in the log, parsed instantly ({hist_n} fights)")),
+                                ] {
+                                    let sel = self.session_history == past;
+                                    let radius = egui::CornerRadius {
+                                        nw: if past { 0 } else { 8 },
+                                        sw: if past { 0 } else { 8 },
+                                        ne: if past { 8 } else { 0 },
+                                        se: if past { 8 } else { 0 } };
+                                    let btn = egui::Button::new(
+                                        egui::RichText::new(label).size(14.0).strong()
+                                            .color(if sel { dashboard::th_accent_ink() }
+                                                   else { dashboard::th_muted() }))
+                                        .fill(if sel { dashboard::th_accent() }
+                                              else { dashboard::th_chart_bg() })
+                                        .corner_radius(radius)
+                                        .stroke(egui::Stroke::new(0.0_f32,
+                                            egui::Color32::TRANSPARENT))
+                                        .min_size(egui::vec2(128.0, 40.0));
+                                    if ui.add(btn).on_hover_text(tip).clicked() {
+                                        self.session_history = past;
+                                    }
                                 }
-                                if ui.button("⏸ Pause").on_hover_text("Pause recording. Data already parsed stays. Resume any time.").clicked() { self.paused = true; self.stop_live(); }
-                            } else if ui.add(egui::Button::new(egui::RichText::new(if self.paused { "▶ Resume" } else { "▶ Start Live" }).strong().color(dashboard::th_on_ink())).fill(dashboard::th_ink()).corner_radius(255)).clicked() { self.paused = false; self.start(); }
+                            });
+                        });
+                        // recording status (why it is / is not running)
+                        let lines = self.shared.as_ref()
+                            .map(|sh| sh.lines_total.load(Ordering::SeqCst))
+                            .unwrap_or(0);
+                        let (head, head_color, sub, full) = if self.paused {
+                            ("⏸ Paused by you".to_string(), dashboard::th_amber(),
+                             "Parsed data stays · Resume in Settings".to_string(),
+                             "Paused by you — not recording new lines. Parsed data below stays. Press Resume in Settings to record again.".to_string())
+                        } else if self.session_history {
+                            ("🕘 Past Log — old fights from a log file".to_string(),
+                             dashboard::th_ink(),
+                             if self.running { "Live keeps recording in the background".to_string() }
+                             else if !self.history_label.is_empty() {
+                                 truncate_middle(&self.history_label, 56) }
+                             else { "Open Past Log… parses an old file instantly".to_string() },
+                             "Past Log = fights already written in the log, parsed instantly. Opening a past log never stops live recording.".to_string())
+                        } else if self.running && lines == 0 {
+                            ("● Recording — waiting for combat".to_string(), GOOD,
+                             "In game type /combatlog 1, then fight".to_string(),
+                             "Already running automatically from your remembered folder — nothing to click. Waiting for new combat: in game type /combatlog 1, then fight.".to_string())
+                        } else if self.running {
+                            (format!("● Recording from your chosen source{}",
+                                if self.remembered { " (remembered)" } else { "" }),
+                             GOOD,
+                             format!("{} · {} lines",
+                                 truncate_middle(&self.choice.as_ref()
+                                     .map(|c| c.label()).unwrap_or_default(), 44),
+                                 lines),
+                             format!("Recording from {} — the source you chose{}. Past Log = fights already in that log. Live = new combat from now. Both keep working; switch any time.",
+                                 self.choice.as_ref().map(|c| truncate_middle(&c.label(), 64)).unwrap_or_default(),
+                                 if self.remembered { " last time (remembered on this PC)" } else { "" }))
+                        } else if self.choice.is_none() {
+                            ("Not recording yet".to_string(), dashboard::th_muted(),
+                             "Choose the GameClient folder once, below".to_string(),
+                             "First run: choose the GameClient folder once. After that DPSPULSE starts by itself — old fights in Past Log, new combat in Live.".to_string())
+                        } else {
+                            ("Stopped".to_string(), dashboard::th_muted(),
+                             "Start Live in Settings · Open Past Log parses instantly".to_string(),
+                             "Stopped. Press Start Live in Settings, or Open Past Log to parse an old fight immediately.".to_string())
+                        };
+                        ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = 0.0;
+                            ui.label(egui::RichText::new(head).size(13.5)
+                                .strong().color(head_color)).on_hover_text(full);
+                            ui.label(egui::RichText::new(sub).size(12.5)
+                                .color(dashboard::th_muted()));
+                        });
+                        ui.with_layout(egui::Layout::right_to_left(
+                            egui::Align::Center), |ui| {
+                            ui.spacing_mut().item_spacing.x = 12.0;
+                            if ui.add(egui::Button::new(
+                                egui::RichText::new("⚙ Settings ▾").size(14.0)
+                                    .strong().color(dashboard::th_ink()))
+                                .fill(dashboard::th_surface()).corner_radius(8)
+                                .stroke(egui::Stroke::new(1.0_f32, dashboard::th_border()))
+                                .min_size(egui::vec2(0.0, 40.0)))
+                                .on_hover_text("Dark theme, fewer sections, left navigation, text size, overlay, log source, startup mode")
+                                .clicked() { self.show_setup = !self.show_setup; }
+                            if ui.add(egui::Button::new(
+                                egui::RichText::new("? Help").size(14.0)
+                                    .strong().color(dashboard::th_ink()))
+                                .fill(dashboard::th_surface()).corner_radius(8)
+                                .stroke(egui::Stroke::new(1.0_f32, dashboard::th_border()))
+                                .min_size(egui::vec2(0.0, 40.0)))
+                                .on_hover_text("What everything means + guided tour")
+                                .clicked() { self.show_help = true; }
+                            // Open Past Log — always visible, amber outline
+                            if ui.add(egui::Button::new(
+                                egui::RichText::new("📂 Open Past Log…").size(14.0)
+                                    .strong().color(dashboard::th_ink()))
+                                .fill(dashboard::th_surface()).corner_radius(8)
+                                .stroke(egui::Stroke::new(1.5_f32, dashboard::th_amber()))
+                                .min_size(egui::vec2(0.0, 40.0)))
+                                .on_hover_text("Pick any old combatlog_*.log. It parses immediately into Past Log; live recording continues. Drag & drop a .log onto this window also works.")
+                                .clicked() { self.open_past_log(); }
                         });
                     });
                 });
-                ui.add_space(10.0);
-                // Plain-language status: why it is already running.
-                egui::Frame::new().fill(dashboard::th_chart_bg()).corner_radius(12)
-                    .inner_margin(egui::Margin::symmetric(14, 8)).show(ui, |ui| {
-                    let lines = self.shared.as_ref().map(|sh| sh.lines_total.load(Ordering::SeqCst)).unwrap_or(0);
-                    let msg = if self.paused {
-                        "⏸ Paused by you — not recording new lines. Parsed data below stays. Press Resume (top right) to record again.".to_string()
-                    } else if self.choice.is_none() {
-                        "First run: choose the GameClient folder below once. After that DPSPULSE starts by itself — old fights in History, new combat in Live.".to_string()
-                    } else if self.running && lines == 0 {
-                        "Already running automatically from your remembered folder — nothing to click. Waiting for new combat: in game type /combatlog 1, then fight. Old fights are in History; use Open Past Log for any older file.".to_string()
-                    } else if self.running {
-                        format!("● Recording from {} — the source you chose{}.  🕘 Past Log = fights already in that log.  ● Live = new combat from now. Both keep working; switch any time.",
-                            self.choice.as_ref().map(|c| truncate_middle(&c.label(), 64)).unwrap_or_default(),
-                            if self.remembered { " last time (remembered on this PC)" } else { "" })
-                    } else {
-                        "Stopped. Press Start Live, or Open Past Log to parse an old fight immediately.".to_string()
-                    };
-                    wrap_label(ui, egui::RichText::new(msg).size(13.0).color(dashboard::th_ink()));
-                });
-                ui.add_space(10.0);
+                // ===== content =====
+                egui::Frame::new().fill(dashboard::th_bg())
+                    .inner_margin(egui::Margin { left: 24, right: 24,
+                                                 top: 16, bottom: 24 })
+                    .show(ui, |ui| {
                 if self.config_loaded && self.choice.is_none() {
                     egui::Frame::new().fill(dashboard::th_surface()).corner_radius(16)
-                        .stroke(egui::Stroke::new(2.0_f32, ACCENT))
+                        .stroke(egui::Stroke::new(2.0_f32, dashboard::th_accent()))
                         .inner_margin(egui::Margin::same(20)).show(ui, |ui| {
                         ui.label(egui::RichText::new("Welcome to DPSPULSE — 3 steps, one time only").size(20.0).strong().color(dashboard::th_ink()));
-                        ui.add_space(10.0);
+                        ui.add_space(12.0);
                         ui.label(egui::RichText::new("Step 1 · Where is your combat log?").size(16.0).strong().color(dashboard::th_ink()));
                         ui.label(egui::RichText::new("In Neverwinter type  /combatlog 1  once. The game writes logs into  Neverwinter\\Live\\logs\\GameClient . Pick that folder and DPSPULSE remembers it on this PC — that is the only reason it can start by itself next time. Nothing is uploaded.").size(14.0).color(dashboard::th_muted()));
                         ui.add_space(8.0);
                         ui.horizontal_wrapped(|ui| {
-                            if ui.add(egui::Button::new(egui::RichText::new("📁 Choose GameClient Folder…").strong().color(dashboard::th_on_ink())).fill(ACCENT).corner_radius(255))
+                            if ui.add(egui::Button::new(egui::RichText::new("📁 Choose GameClient Folder…").strong().color(dashboard::th_accent_ink())).fill(dashboard::th_accent()).corner_radius(8))
                                 .on_hover_text("Recommended for live tracking. DPSPULSE watches this folder for each new log.").clicked() { self.pick_folder(); }
-                            if ui.button("📂 Just open one past log…")
+                            if ui.add(egui::Button::new(egui::RichText::new("📂 Just open one past log…").strong().color(dashboard::th_ink()))
+                                .fill(dashboard::th_surface()).corner_radius(8)
+                                .stroke(egui::Stroke::new(1.5_f32, dashboard::th_amber())))
                                 .on_hover_text("Parse one old combatlog_*.log now, no folder needed.").clicked() { self.open_past_log(); }
                         });
                         ui.add_space(12.0);
                         ui.label(egui::RichText::new("Step 2 · Live or Past?  You get both:  🕘 Past Log = fights already in the log ·  ● Live = new combat from now.").size(14.0).color(dashboard::th_ink()));
-                        ui.add_space(6.0);
-                        ui.label(egui::RichText::new("Step 3 · Dashboard.  🏠 Home first, then Players → click a player → Encounters / Compare / Rotation. Diagnostics is advanced — ignore it day-to-day. Press ? Help any time.").size(14.0).color(dashboard::th_ink()));
+                        ui.add_space(8.0);
+                        ui.label(egui::RichText::new("Step 3 · Dashboard.  Home first (left menu), then Players → click a player → Encounters / Compare / Party Rotation. Diagnostics + Exports are under Advanced. Everything else lives in ⚙ Settings (top right). Press ? Help any time.").size(14.0).color(dashboard::th_ink()));
                     });
                     ui.add_space(12.0);
                 }
-                // Session tabs: Live recording vs History (old parse).
-                ui.horizontal_wrapped(|ui| {
-                    let live_n = self.snap.as_ref().map(|s| s.encounters.len()).unwrap_or(0);
-                    let hist_n = self.snap_history.as_ref().map(|s| s.encounters.len()).unwrap_or(0);
-                    if ui.add(egui::Button::new(egui::RichText::new(
-                            format!("● Live — new combat ({live_n} fights)")).strong()
-                            .color(if !self.session_history { dashboard::th_on_ink() } else { dashboard::th_ink() }))
-                            .fill(if !self.session_history { dashboard::th_ink() } else { dashboard::th_surface() })
-                            .corner_radius(255)).clicked() { self.session_history = false; }
-                    if ui.add(egui::Button::new(egui::RichText::new(
-                            format!("🕘 Past Log — old fights ({hist_n})")).strong()
-                            .color(if self.session_history { dashboard::th_on_ink() } else { dashboard::th_ink() }))
-                            .fill(if self.session_history { dashboard::th_ink() } else { dashboard::th_surface() })
-                            .corner_radius(255)).clicked() { self.session_history = true; }
-                    if ui.add(egui::Button::new(egui::RichText::new("📂 Open Past Log…").strong().color(dashboard::th_on_ink())).fill(ACCENT).corner_radius(255))
-                        .on_hover_text("Pick any old combatlog_*.log. It parses immediately into History; live recording continues. You can also drag & drop a .log onto this window.")
-                        .clicked() { self.open_past_log(); }
-                    ui.label(egui::RichText::new(format!("Mode: {}", self.start_mode.label()))
-                        .size(12.0).color(dashboard::th_muted()));
-                    if self.session_history && !self.history_label.is_empty() {
-                        ui.label(egui::RichText::new(truncate_middle(&self.history_label, 72))
-                            .size(12.0).color(dashboard::th_muted()));
-                    }
-                });
-                ui.add_space(10.0);
-                dashboard::tab_bar(ui, &mut self.dash,
-                    if self.session_history { self.snap_history.as_ref() } else { self.snap.as_ref() });
-                ui.add_space(14.0);
-                if self.show_setup {
-                // Folder
-                egui::Frame::new().fill(dashboard::th_surface()).corner_radius(16).stroke(egui::Stroke::new(1.0_f32, dashboard::th_border())).shadow(egui::Shadow { offset: [0, 2], blur: 12, spread: 0, color: dashboard::th_shadow() })
-                    .inner_margin(egui::Margin::same(12)).show(ui, |ui| {
-                    ui.label(egui::RichText::new("1 · Record live combat").size(13.0).strong());
-                    ui.label(egui::RichText::new("Recommended: choose the folder Neverwinter\\Live\\logs\\GameClient. DPSPULSE watches it — type /combatlog 1 in game and the NEW log is recorded live from its first line. Or choose one log file to tail it live.")
+                // Error banner (never silent, never buried in Settings)
+                if let Some(err) = self.error.clone() {
+                    egui::Frame::new().fill(if self.dash.dark { egui::Color32::from_rgb(45, 18, 18) } else { egui::Color32::from_rgb(254, 242, 242) }).corner_radius(12)
+                        .stroke(egui::Stroke::new(1.0_f32, BAD)).inner_margin(egui::Margin::same(16))
+                        .show(ui, |ui| {
+                            ui.label(egui::RichText::new("⚠ Something needs attention").size(14.0).strong().color(dashboard::th_ink()));
+                            wrap_label(ui, egui::RichText::new(err).size(13.0).color(dashboard::th_ink()));
+                            ui.label(egui::RichText::new("Details: dpspulse.log next to DPSPULSE.exe · fix the log source in ⚙ Settings").size(12.5).color(dashboard::th_muted()));
+                        });
+                    ui.add_space(12.0);
+                }
+                // Fallback segmented nav only when left navigation is off.
+                if !self.dash.left_rail {
+                    dashboard::tab_bar(ui, &mut self.dash,
+                        if self.session_history { self.snap_history.as_ref() }
+                        else { self.snap.as_ref() });
+                    ui.add_space(12.0);
+                }
+                // Native dashboard — entire breakdown in-exe, no browser.
+                // Empty snapshot still renders the tree + waiting Home.
+                let snap = self.snap.take();
+                let snap_hist = self.snap_history.take();
+                let shown = if self.session_history { &snap_hist } else { &snap };
+                let empty = dashboard::Snap::empty();
+                let shown_ref = shown.as_ref().unwrap_or(&empty);
+                let status = if self.session_history {
+                    if self.history_label.is_empty() {
+                        "Past Log empty — Open Past Log (top right, amber) and pick an old combatlog_*.log; it parses immediately.".to_string()
+                    } else { self.history_label.clone() }
+                } else {
+                    self.shared.as_ref().map(|sh| sh.status())
+                        .unwrap_or_else(|| "Not started".into())
+                };
+                let source = if self.session_history { "Past Log" } else { "Live" };
+                egui::ScrollArea::vertical().id_salt("dash-scroll")
+                    .auto_shrink([false, false]).show(ui, |ui| {
+                    dashboard::show(ui, &mut self.dash, shown_ref, &status, source);
+                    ui.add_space(12.0);
+                    ui.label(egui::RichText::new("Keep this window open while playing. Local mode needs no internet. Nothing is uploaded.")
                         .size(12.5).color(dashboard::th_muted()));
-                    ui.add_space(6.0);
-                    match &self.choice {
-                        Some(c) => { wrap_label(ui, egui::RichText::new(truncate_middle(&c.label(), 88)).size(12.0).color(GOOD)); }
-                        None => { ui.label(egui::RichText::new("Not chosen yet").size(12.0).color(EMBER)); }
-                    }
-                    ui.add_space(6.0);
-                    ui.horizontal_wrapped(|ui| {
-                        if ui.add(egui::Button::new(egui::RichText::new("Choose Log Folder… (live)").strong().color(dashboard::th_on_ink())).fill(dashboard::th_ink()).corner_radius(255)).clicked() { self.pick_folder(); }
-                        if ui.button("📂 Open Past Log…").clicked() { self.open_past_log(); }
+                });
+                self.snap = snap;
+                self.snap_history = snap_hist;
                     });
-                    ui.add_space(10.0);
-                    ui.label(egui::RichText::new("Startup mode — old log + live").size(12.0).strong());
+            });
+
+        // ===== Settings: ONE corner menu (all shell controls) =====
+        if self.show_setup {
+            egui::Window::new("⚙ Settings")
+                .collapsible(false).resizable(false).default_width(360.0)
+                .anchor(egui::Align2::RIGHT_TOP, egui::vec2(-24.0, 84.0))
+                .show(ctx, |ui| {
+                egui::ScrollArea::vertical().max_height(660.0).show(ui, |ui| {
+                    ui.checkbox(&mut self.dash.dark, "Dark theme")
+                        .on_hover_text("Navy dark: #0b1220 page, #111a2e surface, #818cf8 accent");
+                    if ui.checkbox(&mut self.dash.fewer_tabs, "Fewer sections")
+                        .on_hover_text("Home, Players, Encounters only — Compare/Rotation/Advanced behind +more")
+                        .changed() && !self.dash.fewer_tabs {
+                        self.dash.show_more_tabs = false;
+                    }
+                    ui.checkbox(&mut self.dash.left_rail, "Left navigation")
+                        .on_hover_text("Overview / Combat / Advanced tree. Off = segmented row above the page");
+                    ui.horizontal(|ui| {
+                        ui.label(egui::RichText::new("Text size").size(14.0)
+                            .color(dashboard::th_ink()));
+                        ui.with_layout(egui::Layout::right_to_left(
+                            egui::Align::Center), |ui| {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 0.0;
+                                for (i, (label, scale)) in
+                                    [("A", 1.0f32), ("A+", 1.15), ("A++", 1.3)]
+                                    .iter().enumerate() {
+                                    let sel = (self.dash.ui_scale - scale).abs() < 0.01;
+                                    let radius = egui::CornerRadius {
+                                        nw: if i == 0 { 8 } else { 0 },
+                                        sw: if i == 0 { 8 } else { 0 },
+                                        ne: if i == 2 { 8 } else { 0 },
+                                        se: if i == 2 { 8 } else { 0 } };
+                                    if ui.add(egui::Button::new(
+                                        egui::RichText::new(*label).size(13.0).strong()
+                                            .color(if sel { dashboard::th_accent_ink() }
+                                                   else { dashboard::th_muted() }))
+                                        .fill(if sel { dashboard::th_accent() }
+                                              else { dashboard::th_chart_bg() })
+                                        .corner_radius(radius)
+                                        .stroke(egui::Stroke::new(1.0_f32,
+                                            dashboard::th_border()))
+                                        .min_size(egui::vec2(44.0, 32.0))).clicked() {
+                                        self.dash.ui_scale = *scale;
+                                    }
+                                }
+                            });
+                        });
+                    });
+                    ui.checkbox(&mut self.show_overlay,
+                        "Overlay (always-on-top mini window)")
+                        .on_hover_text("Compact live DPS overlay; your character highlighted in amber");
+                    ui.separator();
+                    ui.label(egui::RichText::new("Recording").size(14.0).strong()
+                        .color(dashboard::th_ink()));
+                    ui.horizontal_wrapped(|ui| {
+                        if self.running {
+                            if ui.button("⏸ Pause").on_hover_text(
+                                "Pause recording. Data already parsed stays. Resume any time.")
+                                .clicked() { self.paused = true; self.stop_live(); }
+                            if ui.button("↺ Reset session").clicked() {
+                                if let Some(sh) = &self.shared {
+                                    sh.reset_session();
+                                    sh.set_status("Session reset — recording live from now");
+                                }
+                                self.log("Session reset — fresh recording from now (new /combatlog 1 also auto-resets)");
+                            }
+                        } else if ui.add(egui::Button::new(
+                            egui::RichText::new(if self.paused { "▶ Resume" }
+                                                else { "▶ Start Live" })
+                                .strong().color(dashboard::th_accent_ink()))
+                            .fill(dashboard::th_accent()).corner_radius(8)).clicked() {
+                            self.paused = false; self.start();
+                        }
+                    });
+                    ui.add_space(8.0);
+                    ui.label(egui::RichText::new("Log source").size(14.0).strong()
+                        .color(dashboard::th_ink()));
+                    ui.label(egui::RichText::new(
+                        "Recommended: Neverwinter\\Live\\logs\\GameClient — DPSPULSE watches it; type /combatlog 1 in game and the NEW log is recorded live from its first line.")
+                        .size(12.5).color(dashboard::th_muted()));
+                    match &self.choice {
+                        Some(c) => wrap_label(ui, egui::RichText::new(
+                            truncate_middle(&c.label(), 72)).size(12.0).color(GOOD)),
+                        None => { ui.label(egui::RichText::new("Not chosen yet")
+                            .size(12.0).color(dashboard::th_amber_text())); }
+                    }
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.add(egui::Button::new(
+                            egui::RichText::new("📁 Choose GameClient Folder…")
+                                .strong().color(dashboard::th_accent_ink()))
+                            .fill(dashboard::th_accent()).corner_radius(8)).clicked() {
+                            self.pick_folder();
+                        }
+                        if ui.add(egui::Button::new(
+                            egui::RichText::new("📂 Open Past Log…").strong()
+                                .color(dashboard::th_ink()))
+                            .fill(dashboard::th_surface()).corner_radius(8)
+                            .stroke(egui::Stroke::new(1.5_f32,
+                                dashboard::th_amber()))).clicked() {
+                            self.open_past_log();
+                        }
+                    });
+                    ui.add_space(8.0);
+                    ui.label(egui::RichText::new("Startup mode — old log + live")
+                        .size(13.0).strong().color(dashboard::th_ink()));
                     for mode in StartMode::ALL {
                         let selected = self.start_mode == mode;
-                        if ui.radio(selected, format!("{} — {}", mode.label(), mode.desc())).clicked()
+                        if ui.radio(selected,
+                            format!("{} — {}", mode.label(), mode.desc())).clicked()
                             && !selected {
                             self.start_mode = mode;
                             self.session_history = mode != StartMode::LiveFromNow;
                             if let Some(c) = self.choice.clone() {
-                                let (c2, m) = (c, mode);
-                                std::thread::spawn(move || save_config(&c2, m));
+                                std::thread::spawn(move || save_config(&c, mode));
                             }
-                            self.log(&format!("Startup mode: {} — {}", mode.label(), mode.desc()));
-                            if self.running {
-                                self.stop_live();
-                                self.start();
-                            }
+                            self.log(&format!("Startup mode: {} — {}",
+                                mode.label(), mode.desc()));
+                            if self.running { self.stop_live(); self.start(); }
                         }
                     }
-                });
-                ui.add_space(10.0);
-
-                // Live controls
-                egui::Frame::new().fill(dashboard::th_surface()).corner_radius(16).stroke(egui::Stroke::new(1.0_f32, dashboard::th_border())).shadow(egui::Shadow { offset: [0, 2], blur: 12, spread: 0, color: dashboard::th_shadow() })
-                    .inner_margin(egui::Margin::same(12)).show(ui, |ui| {
-                    ui.label(egui::RichText::new("2 · Live sync (local only, no backend, no internet needed)").size(13.0).strong());
-                    ui.add_space(6.0);
+                    ui.separator();
                     ui.horizontal(|ui| {
-                        if !self.running {
-                            if ui.add(egui::Button::new(egui::RichText::new("▶  Start Live").strong().color(dashboard::th_on_ink())).fill(dashboard::th_ink()).corner_radius(255)).clicked() { self.start(); }
-                        } else if ui.add(egui::Button::new(egui::RichText::new("■  Stop").strong().color(egui::Color32::WHITE)).fill(BAD).corner_radius(255)).clicked() { self.stop_live(); }
-                        if self.running && ui.button("↺  Reset session").clicked() {
-                            if let Some(sh) = &self.shared { sh.reset_session(); sh.set_status("Session reset — recording live from now"); }
-                            self.log("Session reset — fresh recording from now (new /combatlog 1 also auto-resets)");
-                        }
-                        ui.checkbox(&mut self.show_overlay, "Show Overlay");
-                        ui.label(egui::RichText::new(format!("Pairing code: {}", self.code)).size(12.0).color(dashboard::th_muted()));
+                        ui.label(egui::RichText::new("Your character (overlay highlight):")
+                            .size(12.5).color(dashboard::th_muted()));
+                        ui.add(egui::TextEdit::singleline(&mut self.self_name)
+                            .desired_width(140.0));
                     });
-                    ui.add_space(6.0);
-                    ui.horizontal(|ui| {
-                        ui.label(egui::RichText::new("Your character (overlay highlight):").size(12.5).color(dashboard::th_muted()));
-                        ui.add(egui::TextEdit::singleline(&mut self.self_name).desired_width(160.0));
-                    });
-                    ui.add_space(8.0);
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         if ui.button("Open Web Sync (dpspulse.vercel.app) ↗").clicked() {
                             if !self.running { self.start(); }
                             if self.running {
@@ -827,93 +1030,79 @@ impl eframe::App for App {
                                 }
                             }
                         }
+                        ui.label(egui::RichText::new(
+                            format!("Pairing code: {}", self.code))
+                            .size(12.0).color(dashboard::th_muted()));
                     });
-                });
-                ui.add_space(10.0);
-
-                // Error banner (never silent)
-                if let Some(err) = self.error.clone() {
-                    egui::Frame::new().fill(if self.dash.dark { egui::Color32::from_rgb(45, 18, 18) } else { egui::Color32::from_rgb(254, 242, 242) }).corner_radius(16)
-                        .stroke(egui::Stroke::new(1.0_f32, BAD)).inner_margin(egui::Margin::same(12))
-                        .show(ui, |ui| {
-                            ui.label(egui::RichText::new("⚠ Something needs attention").size(13.0).strong().color(dashboard::th_ink()));
-                            ui.label(egui::RichText::new(err).size(12.0).color(dashboard::th_ink()));
-                            ui.label(egui::RichText::new("Details: dpspulse.log next to DPSPULSE.exe").size(12.5).color(dashboard::th_muted()));
-                        });
-                    ui.add_space(10.0);
-                }
-
-                // Status
-                egui::Frame::new().fill(dashboard::th_surface()).corner_radius(16).stroke(egui::Stroke::new(1.0_f32, dashboard::th_border())).shadow(egui::Shadow { offset: [0, 2], blur: 12, spread: 0, color: dashboard::th_shadow() })
-                    .inner_margin(egui::Margin::same(12)).show(ui, |ui| {
-                    ui.label(egui::RichText::new("Status").size(13.0).strong());
+                    ui.separator();
+                    ui.label(egui::RichText::new("Status").size(14.0).strong()
+                        .color(dashboard::th_ink()));
                     if let Some(sh) = &self.shared {
                         let log = sh.log_file.lock().unwrap().clone();
-                        wrap_label(ui, egui::RichText::new(format!(
-                            "Log file: {}", if log.is_empty() { "waiting for combatlog_*.log (/combatlog 1 in game)".into() } else { truncate_middle(&log, 80) }))
+                        wrap_label(ui, egui::RichText::new(format!("Log file: {}",
+                            if log.is_empty() {
+                                "waiting for combatlog_*.log (/combatlog 1 in game)".into()
+                            } else { truncate_middle(&log, 64) }))
                             .size(12.0).color(dashboard::th_muted()));
-                        ui.label(egui::RichText::new(sh.status()).size(12.0).color(GOOD).strong());
+                        ui.label(egui::RichText::new(sh.status()).size(12.0)
+                            .color(GOOD).strong());
                         let last = sh.last_line_unix.load(Ordering::SeqCst);
-                        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+                        let now = std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .map(|d| d.as_secs()).unwrap_or(0);
                         let last_txt = if last == 0 { "no lines yet".to_string() }
                             else if now.saturating_sub(last) <= 1 { "just now".to_string() }
                             else { format!("{}s ago", now - last) };
                         ui.label(egui::RichText::new(format!(
-                            "Lines read: {}   ·   {:.0} lines/sec   ·   Last line: {}   ·   Web clients: {}",
-                            sh.lines_total.load(Ordering::SeqCst), sh.lines_per_sec(), last_txt, sh.clients.load(Ordering::SeqCst)))
+                            "Lines read: {} · {:.0} lines/sec · Last line: {} · Web clients: {}",
+                            sh.lines_total.load(Ordering::SeqCst),
+                            sh.lines_per_sec(), last_txt,
+                            sh.clients.load(Ordering::SeqCst)))
                             .size(12.0).color(dashboard::th_muted()));
                     } else {
-                        ui.label(egui::RichText::new("Not started yet.").size(12.0).color(dashboard::th_muted()));
+                        ui.label(egui::RichText::new("Not started yet.")
+                            .size(12.0).color(dashboard::th_muted()));
                     }
-                    ui.add_space(6.0);
-                    if ui.button(if self.show_log { "Hide status log" } else { "Show status log" }).clicked() { self.show_log = !self.show_log; }
+                    if ui.button(if self.show_log { "Hide status log" }
+                                 else { "Show status log" }).clicked() {
+                        self.show_log = !self.show_log;
+                    }
                     if self.show_log {
-                    egui::ScrollArea::vertical().max_height(130.0).stick_to_bottom(true).show(ui, |ui| {
-                        for line in &self.status_log {
-                            wrap_label(ui, egui::RichText::new(truncate_middle(line, 110)).size(12.5).color(dashboard::th_muted()));
-                        }
-                    });
+                        egui::ScrollArea::vertical().max_height(130.0)
+                            .stick_to_bottom(true).show(ui, |ui| {
+                            for line in &self.status_log {
+                                wrap_label(ui, egui::RichText::new(
+                                    truncate_middle(line, 88)).size(12.5)
+                                    .color(dashboard::th_muted()));
+                            }
+                        });
+                    }
+                    ui.separator();
+                    ui.label(egui::RichText::new(
+                        "Overlay, exports and diagnostics live under Advanced in the left menu.")
+                        .size(12.5).color(dashboard::th_muted()));
+                    if ui.button("Close Settings").clicked() {
+                        self.show_setup = false;
                     }
                 });
-                ui.add_space(8.0);
-                } // show_setup
-                // Native dashboard — entire breakdown in-exe, no browser.
-                let snap = self.snap.take();
-                let snap_hist = self.snap_history.take();
-                let shown = if self.session_history { &snap_hist } else { &snap };
-                if let Some(snap) = shown {
-                    let status = if self.session_history {
-                        if self.history_label.is_empty() {
-                            "History empty — click Open Past Log above and pick an old combatlog_*.log; it parses immediately.".to_string()
-                        } else { self.history_label.clone() }
-                    } else {
-                        self.shared.as_ref().map(|sh| sh.status())
-                            .unwrap_or_else(|| "Not started".into())
-                    };
-                    egui::ScrollArea::vertical().id_salt("dash-scroll").auto_shrink([false, false]).show(ui, |ui| {
-                        dashboard::show(ui, &mut self.dash, snap, &status);
-                    });
-                }
-                self.snap = snap;
-                self.snap_history = snap_hist;
-                ui.add_space(8.0);
-                ui.label(egui::RichText::new("Keep this window open while playing. Local mode needs no internet. Nothing is uploaded.")
-                    .size(12.5).color(dashboard::th_muted()));
-            });
+                });
+        }
 
         if self.show_help {
             egui::Window::new("? Help — where is everything?")
                 .collapsible(false).resizable(true).default_width(560.0)
                 .show(ctx, |ui| {
                     for (t, d) in [
-                        ("Why is it already running?", "Because you picked a log folder/file before and DPSPULSE remembered it on this PC (shown in the status bar). Pause top-right, or Settings → choose a different folder. First run never auto-starts."),
+                        ("Why is it already running?", "Because you picked a log folder/file before and DPSPULSE remembered it on this PC (shown next to LIVE | PAST LOG at the top). Pause or change folder in ⚙ Settings (top right). First run never auto-starts."),
                         ("● Live vs 🕘 Past Log", "Past Log = fights already written in the log, parsed instantly. Live = new combat recorded from now. Opening a past log never stops live recording."),
-                        ("🏠 Home", "Start here: party totals, top players, latest fight."),
-                        ("Players", "Everyone ranked by damage/DPS. Click a player for powers, healing, shielding, deaths, timing."),
+                        ("Left menu", "Overview › Home; Combat › Players / Encounters / Compare / Party Rotation; Advanced › Diagnostics / Exports. Children drill down under the open section. Breadcrumb at the top of the page always shows where you are."),
+                        ("Players", "Everyone ranked by damage/DPS. Click a player, then use the section subnav (Overview, Timeline & Powers, Damage Out, Deaths, Healing, Damage Taken, Shielding, Timing, Positioning, Other)."),
                         ("Encounters", "Each fight. Tick fights to filter every other page to those fights."),
-                        ("Compare / Party Rotation", "Compare = players side by side. Rotation = when each power was cast."),
-                        ("Diagnostics · Advanced", "Parse health, unknown powers, exports. Safe to ignore."),
-                        ("Numbers", "DPS = damage ÷ whole fight time. Combat DPS = damage ÷ time that player was in combat. Crit/CA % = share of hits."),
+                        ("Compare / Party Rotation", "Compare = players side by side (DPS Timeline, Category Totals, Activations, Powers, Per-Encounter subtabs). Rotation = when each power was cast; debuff windows are approx — debuffs are not in the log."),
+                        ("Advanced", "Diagnostics = parse health, unknown powers, class detection (guessed). Exports = CSV/JSON/bundle. Safe to ignore day-to-day."),
+                        ("Keyboard", "Ctrl+1 Home · Ctrl+2 Players · Ctrl+3 Encounters · Ctrl+4 Compare · Ctrl+5 Party Rotation · Ctrl+6 Diagnostics · Ctrl+7 Exports. Tab moves focus (indigo ring), Enter/Space activates."),
+                        ("⚙ Settings (top right)", "The one place for dark theme, fewer sections, left navigation, text size A/A+/A++, overlay, Pause/Resume, log folder, startup mode and web sync. Open Past Log (amber, top right) is always visible."),
+                        ("Numbers & accuracy", "DPS = damage ÷ whole fight time. Combat DPS = damage ÷ time that player was in combat. Log damage/healing are exact and every dropped line is counted (parse health, top of page); debuff windows, kill/wipe and class are detected/guessed and labelled approx/detected."),
                     ] {
                         ui.label(egui::RichText::new(t).size(15.0).strong().color(dashboard::th_ink()));
                         ui.label(egui::RichText::new(d).size(14.0).color(dashboard::th_muted()));
@@ -927,11 +1116,11 @@ impl eframe::App for App {
         }
         if let Some(step) = self.tour_step {
             const TOUR: [(&str, &str); 5] = [
-                ("1/5 · Source bar (top)", "Shows exactly which folder/file DPSPULSE is reading, and Pause/Resume. No mystery auto-run."),
+                ("1/5 · Top bar", "LIVE | PAST LOG segmented switch, recording status, Open Past Log (amber), ? Help and ⚙ Settings — every control lives in Settings. No mystery auto-run."),
                 ("2/5 · Live vs Past Log", "Past Log = old fights parsed now. Live = new combat. Switch freely; both keep working."),
-                ("3/5 · 🏠 Home → Players", "Home is the overview. Players ranks everyone — click a name for the full breakdown."),
+                ("3/5 · Left menu: Home → Players", "Overview › Home first; Combat › Players ranks everyone — click a name, then its section subnav."),
                 ("4/5 · Encounters", "Pick fights here to filter Players/Compare to just those fights (e.g. one boss pull)."),
-                ("5/5 · Compare, Rotation, Diagnostics", "Compare players, see cast timelines, or open Diagnostics (advanced) for parse health."),
+                ("5/5 · Compare, Rotation, Advanced", "Compare players (subtabs in the segmented control), cast timelines, or Advanced › Diagnostics / Exports."),
             ];
             egui::Window::new("Guided tour").collapsible(false).resizable(false)
                 .anchor(egui::Align2::CENTER_BOTTOM, egui::vec2(0.0, -24.0))
@@ -972,7 +1161,7 @@ impl eframe::App for App {
                         None => nw_overlay::demo_model(),
                     };
                     egui::CentralPanel::default()
-                        .frame(egui::Frame::new().fill(egui::Color32::from_rgb(13,13,13)).inner_margin(egui::Margin::same(12)))
+                        .frame(egui::Frame::new().fill(egui::Color32::from_rgb(11,18,32)).inner_margin(egui::Margin::same(12)))
                         .show(ctx, |ui| {
                             ui.horizontal(|ui| {
                                 let title = match m.state {
@@ -980,56 +1169,63 @@ impl eframe::App for App {
                                     nw_overlay::OverlayState::Idle => "Idle — no encounter".to_string(),
                                     _ => m.encounter_name.clone(),
                                 };
-                                ui.label(egui::RichText::new(title).size(13.0).strong().color(egui::Color32::WHITE));
+                                ui.label(egui::RichText::new(format!("∿ {title}")).size(13.0).strong().color(egui::Color32::from_rgb(241,245,249)));
                                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                     match m.state {
-                                        nw_overlay::OverlayState::Live => pill(ui, "LIVE", GOOD),
-                                        _ => pill(ui, "IDLE", egui::Color32::from_rgb(163, 163, 170)),
+                                        nw_overlay::OverlayState::Live => tag(ui, "LIVE", GOOD),
+                                        _ => tag(ui, "IDLE", egui::Color32::from_rgb(148, 163, 184)),
                                     }
-                                    ui.label(egui::RichText::new(nw_overlay::fmt_timer(m.elapsed_s)).size(12.0).color(egui::Color32::from_rgb(163, 163, 170)));
+                                    ui.label(egui::RichText::new(nw_overlay::fmt_timer(m.elapsed_s)).size(12.0).color(egui::Color32::from_rgb(148, 163, 184)));
                                 });
                             });
                             if m.artifact_call && m.state == nw_overlay::OverlayState::Live {
                                 ui.add_space(8.0);
                                 egui::Frame::new().fill(EMBER).corner_radius(8)
-                                    .inner_margin(egui::Margin::symmetric(12, 6))
+                                    .inner_margin(egui::Margin::symmetric(12, 8))
                                     .show(ui, |ui| {
-                                        ui.label(egui::RichText::new("⚡ Artifact call detected").size(12.0).strong().color(egui::Color32::WHITE));
+                                        ui.label(egui::RichText::new("⚡ Artifact call detected (approx — not in log)").size(12.0).strong().color(egui::Color32::from_rgb(15,27,45)));
                                     });
                             }
                             ui.add_space(8.0);
                             if m.rows.is_empty() {
-                                ui.label(egui::RichText::new("Waiting for combat…\nIn game: /combatlog 1, then fight.").size(12.5).color(egui::Color32::from_rgb(163, 163, 170)));
+                                ui.add_space(16.0);
+                                ui.vertical_centered(|ui| {
+                                    ui.label(egui::RichText::new("◉").size(24.0).color(ACCENT));
+                                    ui.add_space(8.0);
+                                    ui.label(egui::RichText::new("Waiting for combat").size(14.0).strong().color(egui::Color32::from_rgb(241,245,249)));
+                                    ui.label(egui::RichText::new("In game: /combatlog 1, then fight.").size(12.5).color(egui::Color32::from_rgb(148, 163, 184)));
+                                });
+                                ui.add_space(16.0);
                             }
                             for r in &m.rows {
                                 let name_color = if r.is_self { EMBER } else { egui::Color32::WHITE }; // dark overlay panel
                                 ui.horizontal(|ui| {
-                                    ui.label(egui::RichText::new(format!("{}", r.rank)).size(12.5).color(egui::Color32::from_rgb(163, 163, 170)));
+                                    ui.label(egui::RichText::new(format!("{}", r.rank)).size(12.5).color(egui::Color32::from_rgb(148, 163, 184)));
                                     ui.label(egui::RichText::new(if r.is_self { format!("{} (YOU)", r.name) } else { r.name.clone() })
                                         .size(12.0).color(name_color));
                                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                        ui.label(egui::RichText::new(nw_overlay::fmt_short(r.damage)).size(12.5).color(egui::Color32::from_rgb(163, 163, 170)));
+                                        ui.label(egui::RichText::new(nw_overlay::fmt_short(r.damage)).size(12.5).color(egui::Color32::from_rgb(148, 163, 184)));
                                         ui.label(egui::RichText::new(nw_overlay::fmt_short(r.combat_dps)).size(12.0).strong().color(egui::Color32::WHITE));
                                     });
                                 });
-                                let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 4.0), egui::Sense::hover());
+                                let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 6.0), egui::Sense::hover());
                                 let p = ui.painter();
-                                p.rect_filled(rect, 2.0, egui::Color32::from_rgb(64, 64, 64));
+                                p.rect_filled(rect, 3.0, egui::Color32::from_rgb(51, 65, 85));
                                 let mut fill = rect;
                                 fill.set_width(rect.width() * r.share_of_top.clamp(0.0, 1.0) as f32);
-                                p.rect_filled(fill, 2.0, if r.is_self { EMBER } else { ACCENT });
-                                ui.add_space(4.0);
+                                p.rect_filled(fill, 3.0, if r.is_self { EMBER } else { ACCENT });
+                                ui.add_space(8.0);
                             }
                             ui.separator();
                             ui.horizontal(|ui| {
-                                ui.label(egui::RichText::new(format!("Party {}", nw_overlay::fmt_short(m.party_dps))).size(12.5).color(egui::Color32::from_rgb(163, 163, 170)));
+                                ui.label(egui::RichText::new(format!("Party {}", nw_overlay::fmt_short(m.party_dps))).size(12.5).color(egui::Color32::from_rgb(148, 163, 184)));
                                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                    ui.label(egui::RichText::new(format!("Pair: {code}")).size(12.5).color(egui::Color32::from_rgb(163, 163, 170)));
+                                    ui.label(egui::RichText::new(format!("Pair: {code}")).size(12.5).color(egui::Color32::from_rgb(148, 163, 184)));
                                 });
                             });
                         });
                     if ctx.input(|i| i.viewport().close_requested()) {
-                        // main window checkbox remains source of truth; user unchecks to hide
+                        // Settings overlay checkbox remains source of truth; uncheck to hide
                     }
                 },
             );

@@ -2,17 +2,22 @@ import React from "react";
 import { createRoot } from "react-dom/client";
 import { ThemeProvider, library } from "@openuidev/dashboard-library";
 import { Renderer } from "@openuidev/react-lang";
-import { openuiLibrary, ThemeProvider as UITheme } from "@openuidev/react-ui";
+import { openuiLibrary, ThemeProvider as UITheme, createTheme } from "@openuidev/react-ui";
 import "@openuidev/react-ui/styles/index.css";
 import "@fontsource/inter/400.css";
 import "@fontsource/inter/500.css";
 import "@fontsource/inter/600.css";
 import "@fontsource/inter/700.css";
+import "@fontsource/inter/800.css";
 import WASM_B64 from "./wasm-base64.js";
 import ICONS from "./icons.js";
 
-/* DPSPULSE — NW Hub clone, OpenUI-only components.
-   Host chrome = minimal black-pill buttons/inputs (Inter). Every chart,
+/* DPSPULSE — NW Hub clone, OpenUI-only components (approved OpenUI design).
+   Host chrome = rectangular segmented controls / 8px actions on OpenUI
+   ThemeProvider tokens (enterprise navy/indigo/teal/amber), top Live/Past
+   segmented + always-visible Open Past Log + corner Settings menu, left
+   tree Overview > Combat > Advanced, breadcrumbs. No pills/tab soup.
+   Every chart,
    table, KPI, card, accordion below is OpenUI Lang rendered by
    dashboard-library / react-ui. State lives in React; Lang is generated
    per view from the detailed snapshot (CLONE-SCHEMA.md), defensively. */
@@ -23,52 +28,69 @@ const liveUrl = params.get("live") || (typeof window !== "undefined" ? window.__
 // series1 indigo drives area/bar/donut/segmented/leaderboard + hover tooltips.
 const themeBase = { radius: "16px", radiusMd: "12px", radiusSm: "8px",
   spaceXs: "8px", spaceSm: "12px", spaceMd: "16px", spaceLg: "20px", spaceXl: "24px", space2xl: "36px" };
-const lightTheme = { ...themeBase, page: "#ffffff", surface: "#ffffff",
-  surfaceSubtle: "rgba(97,85,232,0.04)", border: "rgba(13,13,13,0.08)", borderStrong: "rgba(13,13,13,0.14)",
-  ink: "#0d0d0d", inkSecondary: "rgba(13,13,13,0.64)", inkMuted: "rgba(13,13,13,0.52)", grid: "#f1f1f4",
-  accent: "#6155e8", accentInk: "#ffffff",
-  series1: "#6155e8", series2: "#16b76f", series3: "#ffc700", series4: "#df507b",
-  series5: "#3894ff", series6: "#ff8000", series7: "#a0522d", series8: "#00cbd9",
+const lightTheme = { ...themeBase, page: "#edf1f7", surface: "#ffffff",
+  surfaceSubtle: "rgba(79,70,229,0.05)", border: "rgba(15,27,45,0.09)", borderStrong: "rgba(15,27,45,0.16)",
+  ink: "#0f1b2d", inkSecondary: "rgba(15,27,45,0.78)", inkMuted: "rgba(15,27,45,0.68)", grid: "#e6ebf2",
+  accent: "#4f46e5", accentInk: "#ffffff",
+  series1: "#4f46e5", series2: "#0d9488", series3: "#f59e0b", series4: "#e11d63",
+  series5: "#0284c7", series6: "#ea580c", series7: "#7c3aed", series8: "#0891b2",
+  good: "#047857", goodMark: "#0d9488", warning: "#b45309", info: "#0284c7",
   areaWash: "0.14", areaDot: "0.45",
-  shadow: "0 3px 8px -3px rgba(13,13,13,0.06), 0 1px 2px -2px rgba(13,13,13,0.04)",
-  shadowPop: "0 6px 12px -6px rgba(97,85,232,0.18), 0 10px 40px -8px rgba(13,13,13,0.10)" };
-const darkTheme = { ...themeBase, page: "#141414", surface: "#151515",
-  surfaceSubtle: "rgba(123,114,242,0.08)", border: "rgba(255,255,255,0.08)", borderStrong: "rgba(255,255,255,0.16)",
-  ink: "#fafafa", inkSecondary: "rgba(250,250,250,0.62)", inkMuted: "rgba(250,250,250,0.5)",
-  grid: "rgba(255,255,255,0.05)", accent: "#7b72f2", accentInk: "#ffffff",
-  series1: "#7b72f2", series2: "#16b76f", series3: "#ffc700", series4: "#df507b",
-  series5: "#3894ff", series6: "#ff8000", series7: "#b8693a", series8: "#00cbd9",
+  shadow: "0 3px 10px -4px rgba(15,27,45,0.10), 0 1px 2px -1px rgba(15,27,45,0.06)",
+  shadowPop: "0 8px 16px -8px rgba(79,70,229,0.22), 0 16px 40px -12px rgba(15,27,45,0.18)" };
+const darkTheme = { ...themeBase, page: "#0b1220", surface: "#111a2e",
+  surfaceSubtle: "rgba(129,140,248,0.08)", border: "rgba(148,163,184,0.16)", borderStrong: "rgba(148,163,184,0.28)",
+  ink: "#f1f5f9", inkSecondary: "rgba(241,245,249,0.82)", inkMuted: "rgba(241,245,249,0.70)",
+  grid: "rgba(148,163,184,0.12)", accent: "#818cf8", accentInk: "#0b1220",
+  series1: "#818cf8", series2: "#2dd4bf", series3: "#fbbf24", series4: "#fb7185",
+  series5: "#38bdf8", series6: "#fb923c", series7: "#a78bfa", series8: "#22d3ee",
   areaWash: "0.06", areaDot: "0.16",
-  shadow: "0 2px 6px -2px rgba(0,0,0,0.28), 0 3px 10px -3px rgba(0,0,0,0.20)",
-  shadowPop: "0 10px 28px -8px rgba(0,0,0,0.5), 0 20px 56px -12px rgba(0,0,0,0.35)" };
+  shadow: "0 4px 14px -6px rgba(0,0,0,0.5)",
+  shadowPop: "0 12px 32px -10px rgba(0,0,0,0.65)" };
+const uiLight = createTheme({ background: "#edf1f7", foreground: "#ffffff",
+  textNeutralPrimary: "#0f1b2d", interactiveAccentDefault: "#4f46e5",
+  interactiveAccentHover: "#4338ca", textAccentPrimary: "#ffffff",
+  borderDefault: "rgba(15,27,45,0.12)", radiusM: "10px" });
+const uiDark = createTheme({ background: "#0b1220", foreground: "#111a2e",
+  textNeutralPrimary: "#f1f5f9", interactiveAccentDefault: "#818cf8",
+  interactiveAccentHover: "#a5b4fc", textAccentPrimary: "#0b1220",
+  borderDefault: "rgba(148,163,184,0.22)", radiusM: "10px" });
 // Host chrome follows the same tokens + Inter scale (12/13/14/16/20/28).
 const HOST_CSS = `
 *{box-sizing:border-box} body{margin:0;-webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility}
-::selection{background:rgba(97,85,232,.28)}
+::selection{background:rgba(79,70,229,.28)}
 .dps-root{font-family:Inter,system-ui,sans-serif;font-feature-settings:"cv11","ss01";letter-spacing:-0.011em}
 .dps-num{font-variant-numeric:tabular-nums}
-.dps-pill{transition:transform .16s ease,box-shadow .16s ease,background .16s ease,color .16s ease,border-color .16s ease}
-.dps-pill:hover:not(:disabled){transform:translateY(-1px);box-shadow:0 4px 14px -6px rgba(97,85,232,.45);border-color:#6155e8!important}
+.dps-pill{transition:transform .24s ease,box-shadow .24s ease,background .24s ease,color .24s ease,border-color .24s ease,opacity .24s ease}
+.dps-pill:hover:not(:disabled){transform:translateY(-1px);box-shadow:0 4px 14px -6px rgba(79,70,229,.45);border-color:#4f46e5!important}
 .dps-pill:active:not(:disabled){transform:translateY(0)}
-.dps-pill:focus-visible,.dps-root input:focus-visible,.dps-root select:focus-visible{outline:2px solid #6155e8;outline-offset:2px}
-@keyframes dpsFadeUp{from{opacity:0;transform:translateY(14px)}to{opacity:1;transform:none}}
+.dps-root :focus-visible{outline:2px solid #4f46e5;outline-offset:2px;border-radius:8px}
+.dps-dark :focus-visible{outline-color:#a5b4fc}
+.dps-skip{position:absolute;left:-9999px;top:8px;z-index:100;background:#4f46e5;color:#fff;padding:8px 16px;border-radius:8px;font:600 14px Inter,sans-serif}
+.dps-skip:focus{left:8px}
+@keyframes dpsFadeUp{from{opacity:0;transform:translateY(12px)}to{opacity:1;transform:none}}
 @keyframes dpsPulse{0%,100%{opacity:1}50%{opacity:.35}}
-.dps-stream>*{animation:dpsFadeUp .55s cubic-bezier(.22,1,.36,1) both}
-.dps-stream>*:nth-child(2){animation-delay:.07s}.dps-stream>*:nth-child(3){animation-delay:.14s}
-.dps-stream>*:nth-child(4){animation-delay:.21s}.dps-stream>*:nth-child(5){animation-delay:.28s}
-.dps-stream>*:nth-child(6){animation-delay:.35s}.dps-stream>*:nth-child(n+7){animation-delay:.42s}
-.dps-card{box-shadow:0 3px 8px -3px rgba(13,13,13,.06),0 1px 2px -2px rgba(13,13,13,.04);transition:box-shadow .2s ease,transform .2s ease}
-.dps-card:hover{box-shadow:0 6px 12px -6px rgba(97,85,232,.18),0 10px 40px -8px rgba(13,13,13,.10)}
-.dps-row{transition:background .14s ease}
-.dps-row:hover{background:rgba(97,85,232,.07)!important}
+@keyframes dpsShimmer{from{background-position:200% 0}to{background-position:-200% 0}}
+.dps-stream>*{animation:dpsFadeUp .36s cubic-bezier(.22,1,.36,1) both}
+.dps-stream>*:nth-child(2){animation-delay:.05s}.dps-stream>*:nth-child(3){animation-delay:.10s}
+.dps-stream>*:nth-child(4){animation-delay:.15s}.dps-stream>*:nth-child(5){animation-delay:.20s}
+.dps-stream>*:nth-child(6){animation-delay:.25s}.dps-stream>*:nth-child(n+7){animation-delay:.30s}
+.dps-card{box-shadow:0 3px 8px -3px rgba(13,13,13,.06),0 1px 2px -2px rgba(13,13,13,.04);transition:box-shadow .28s ease,transform .28s ease}
+.dps-card:hover{box-shadow:0 6px 12px -6px rgba(79,70,229,.18),0 10px 40px -8px rgba(13,13,13,.10)}
+.dps-row{transition:background .24s ease}
+.dps-row:hover{background:rgba(79,70,229,.07)!important}
 .dps-row:hover img{transform:scale(1.08)}
-.dps-row img{transition:transform .18s ease}
-.dps-th{cursor:pointer;user-select:none}.dps-th:hover{color:#6155e8!important}
-.dps-crumb{background:none;border:none;cursor:pointer;font-family:Inter,sans-serif;font-size:13px;padding:2px 4px;border-radius:6px}
-.dps-crumb:hover{color:#6155e8!important;text-decoration:underline}
-.dps-help-pop{animation:dpsFadeUp .22s cubic-bezier(.22,1,.36,1) both}
+.dps-row img{transition:transform .28s ease}
+.dps-th{cursor:pointer;user-select:none;transition:color .24s ease}.dps-th:hover{color:#4f46e5!important}
+.dps-crumb{background:none;border:none;cursor:pointer;font-family:Inter,sans-serif;font-size:13px;padding:2px 4px;border-radius:6px;transition:color .24s ease}
+.dps-crumb:hover{color:#4f46e5!important;text-decoration:underline}
+.dps-help-pop{animation:dpsFadeUp .28s cubic-bezier(.22,1,.36,1) both}
 .dps-live-dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:#16b76f;animation:dpsPulse 1.6s ease-in-out infinite}
-@media (prefers-reduced-motion:reduce){.dps-stream>*,.dps-pill,.dps-card,.dps-row img{animation:none!important;transition:none!important}}
+.dps-skel{border-radius:12px;background:linear-gradient(100deg,rgba(100,116,139,.14) 40%,rgba(100,116,139,.28) 50%,rgba(100,116,139,.14) 60%);background-size:200% 100%;animation:dpsShimmer 1.4s ease-in-out infinite}
+.dps-progress{height:8px;border-radius:8px;background:rgba(100,116,139,.22);overflow:hidden}
+.dps-progress>div{height:100%;border-radius:8px;background:#4f46e5;transition:width .32s ease}
+.dps-kbd{margin-left:auto;font-size:11px;font-weight:600;color:inherit;opacity:.72;border:1px solid currentColor;border-radius:6px;padding:1px 6px;line-height:1.5}
+@media (prefers-reduced-motion:reduce){.dps-root *, .dps-root *::before, .dps-root *::after{animation:none!important;transition:none!important}}
 `;
 // Animated number: eases from previous value (live ticks + first build-in).
 function AnimatedNumber({ value, format }) {
@@ -77,7 +99,7 @@ function AnimatedNumber({ value, format }) {
   React.useEffect(() => {
     const from = prev.current, to = Number.isFinite(+value) ? +value : 0;
     if (from === to) { setShown(to); return; }
-    let raf; const t0 = performance.now(), dur = from === 0 ? 900 : 550;
+    let raf; const t0 = performance.now(), dur = from === 0 ? 400 : 320;
     const tick = t => {
       const k = Math.min(1, (t - t0) / dur), e = 1 - Math.pow(1 - k, 3);
       setShown(from + (to - from) * e);
@@ -118,7 +140,7 @@ const fmtShare = (v, total) => (total > 0 ? (100 * v / total).toFixed(1) : "0.0"
 const normIcon = v => s(v).toLowerCase().replace(/[^a-z0-9]/g, "").replace(/rank\d+$/, "");
 const powerIconSrc = name => ICONS.powers[normIcon(name)] || null;
 const classIconSrc = cls => ICONS.classes[s(cls)] || null;
-const CAT_COLOR = {"At-Wills":"#38bdf8","Encounters":"#6366f1","Dailies":"#f59e0b","Artifacts":"#ff6e28","Mount":"#a855f7","Belt":"#ec4899","Pet":"#22c55e","Proc":"#94a3b8","DoT":"#14b8a6","Unknown":"#cbd5e1"};
+const CAT_COLOR = {"At-Wills":"#0284c7","Encounters":"#4f46e5","Dailies":"#b45309","Artifacts":"#ea580c","Mount":"#9333ea","Belt":"#db2777","Pet":"#15803d","Proc":"#64748b","DoT":"#0f766e","Unknown":"#64748b"};
 function PowerIcon({name, category, pet, size}) {
   const src = powerIconSrc(name); const sz = size || 28;
   if (src) return <img src={src} alt="" title={name} width={sz} height={sz}
@@ -544,10 +566,13 @@ function App() {
   const [compareActSort, setCompareActSort] = React.useState("time");
   const [helpId, setHelpId] = React.useState(null);   // ? help popup id
   const [tourStep, setTourStep] = React.useState(null); // guided tour overlay step | null
+  const [settingsOpen, setSettingsOpen] = React.useState(false); // corner Settings menu
+  const [textSize, setTextSize] = React.useState(() => lsGet("textSize", "A")); // A | A+ | A++
   const tourAutoRef = React.useRef(false);
   React.useEffect(() => { lsSet("mode", mode); }, [mode]);
   React.useEffect(() => { lsSet("fewer", fewer); }, [fewer]);
   React.useEffect(() => { lsSet("leftNav", leftNav); }, [leftNav]);
+  React.useEffect(() => { lsSet("textSize", textSize); }, [textSize]);
   React.useEffect(() => { lsSet("rotCats", rotCats); }, [rotCats]);
   React.useEffect(() => { lsSet("rotDebuff", rotShowDebuff); }, [rotShowDebuff]);
   React.useEffect(() => { lsSet("debuffBaseline", debuffBaseline); }, [debuffBaseline]);
@@ -555,6 +580,22 @@ function App() {
   React.useEffect(() => { lsSet("debuffThreshold", debuffThreshold); }, [debuffThreshold]);
   React.useEffect(() => { lsSet("caMult", caMult); }, [caMult]);
   React.useEffect(() => { lsSet("assumedCd", assumedCd); }, [assumedCd]);
+  React.useEffect(() => { // Ctrl+1..6 sections (Alt+1..6 fallback: Chrome reserves Ctrl+digit for tabs)
+    const go = [() => { setTab("dashboard"); setView("party"); },
+      () => { setTab("players"); setView("party"); },
+      () => setTab("encounters"),
+      () => { setTab("players"); setView("compare"); },
+      () => { setTab("players"); setView("rotation"); },
+      () => setTab("diagnostics")];
+    const onKey = e => {
+      if (e.key === "Escape") { setSettingsOpen(false); setHelpId(null); setTourStep(null); lsSet("tourSeen", true); return; }
+      if ((e.ctrlKey || e.altKey) && !e.metaKey && /^[1-6]$/.test(e.key)) {
+        e.preventDefault(); go[+e.key - 1]();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
   const workerRef = React.useRef(null);
   const fileRef = React.useRef(null);
   const dark = mode === "dark";
@@ -623,30 +664,35 @@ function App() {
   const shownName = fileName || (snap && snap.log_file ? s(snap.log_file).split(/[\\/]/).pop() : liveUrl ? "Live companion" : "");
 
   // ---------- host chrome (black pills, Inter) ----------
-  const ink = dark ? "#fafafa" : "#0d0d0d", paper = dark ? "#141414" : "#fff";
-  const surface = dark ? "#151515" : "#fff";
-  const muted = dark ? "rgba(250,250,250,0.55)" : "rgba(13,13,13,0.58)";
-  const line = dark ? "rgba(255,255,255,0.10)" : "rgba(13,13,13,0.10)";
-  const accent = dark ? "#7b72f2" : "#6155e8";
+  const ink = dark ? "#f1f5f9" : "#0f1b2d", paper = dark ? "#0b1220" : "#edf1f7";
+  const surface = dark ? "#111a2e" : "#ffffff";
+  const muted = dark ? "rgba(241,245,249,0.74)" : "rgba(15,27,45,0.72)";
+  const line = dark ? "rgba(148,163,184,0.18)" : "rgba(15,27,45,0.10)";
+  const accent = dark ? "#818cf8" : "#4f46e5";
+  const accentInk = dark ? "#0b1220" : "#ffffff";
+  const amber = dark ? "#fbbf24" : "#f59e0b";
+  const subtle = dark ? "rgba(129,140,248,0.10)" : "rgba(79,70,229,0.06)";
   const pill = (label, active, onClick, opts) => (
     <button key={(opts && opts.key) || label} className="dps-pill" onClick={onClick} disabled={opts && opts.disabled}
-      title={opts && opts.title}
-      style={{ background: active ? (dark ? "#fafafa" : "#111") : surface,
-        color: active ? (dark ? "#111" : "#fff") : ink,
-        border: "1px solid " + (active ? (dark ? "#fafafa" : "#111") : line), borderRadius: 999,
-        padding: "7px 16px", cursor: opts && opts.disabled ? "default" : "pointer",
+      title={(opts && opts.title) || label} aria-label={(opts && opts.title) || label}
+      aria-pressed={opts && opts.pressed !== undefined ? opts.pressed : undefined}
+      style={{ background: active ? accent : surface,
+        color: active ? accentInk : ink,
+        border: "1px solid " + (active ? accent : line), borderRadius: 8,
+        padding: "7px 14px", cursor: opts && opts.disabled ? "default" : "pointer",
         opacity: opts && opts.disabled ? 0.45 : 1, fontFamily: "Inter, sans-serif", fontSize: 14,
         fontWeight: active ? 600 : 500, whiteSpace: "nowrap" }}>{label}</button>
   );
   const blackBtn = (label, onClick, opts) => (
     <button key={(opts && opts.key) || label} className="dps-pill" onClick={onClick} disabled={opts && opts.disabled}
-      style={{ background: accent, color: "#fff", border: "1px solid " + accent, borderRadius: 999,
-        padding: "8px 20px", cursor: opts && opts.disabled ? "default" : "pointer",
+      title={(opts && opts.title) || label} aria-label={(opts && opts.title) || label}
+      style={{ background: accent, color: accentInk, border: "1px solid " + accent, borderRadius: 8,
+        padding: "8px 18px", cursor: opts && opts.disabled ? "default" : "pointer",
         opacity: opts && opts.disabled ? 0.45 : 1, fontFamily: "Inter, sans-serif", fontSize: 14,
         fontWeight: 600 }}>{label}</button>
   );
   const bar = children => (
-    <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center", margin: "16px 0 4px" }}>{children}</div>
+    <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center", margin: "16px 0 8px" }}>{children}</div>
   );
   const label13 = text => <span style={{ fontSize: 13, color: muted, fontWeight: 600, letterSpacing: "0.01em" }}>{text}</span>;
   const note = text => <div style={{ fontSize: 13, color: muted, margin: "10px 0", lineHeight: 1.65 }}>{text}</div>;
@@ -656,31 +702,49 @@ function App() {
       <button className="dps-pill" aria-label={"Help: " + title} title={"Help: " + title}
         onClick={() => setHelpId(helpId === id ? null : id)}
         style={{ width: 22, height: 22, borderRadius: "50%", border: "1px solid " + line,
-          background: helpId === id ? accent : surface, color: helpId === id ? "#fff" : muted,
+          background: helpId === id ? accent : surface, color: helpId === id ? accentInk : muted,
           cursor: "pointer", fontFamily: "Inter, sans-serif", fontSize: 12, fontWeight: 700,
           lineHeight: 1, padding: 0 }}>?</button>
       {helpId === id && (
         <span className="dps-help-pop" role="tooltip" style={{ position: "absolute", top: 28, left: 0, zIndex: 60,
           width: 300, maxWidth: "80vw", background: surface, color: ink, border: "1px solid " + line,
-          borderRadius: 14, padding: "14px 16px", boxShadow: "0 12px 36px -10px rgba(0,0,0,.28)",
+          borderRadius: 12, padding: "16px", boxShadow: "0 12px 36px -10px rgba(0,0,0,.28)",
           fontSize: 13, lineHeight: 1.6, textAlign: "left", fontWeight: 400 }}>
           <b style={{ display: "block", fontSize: 14, marginBottom: 4 }}>{title}</b>{body}
-          <button className="dps-pill" onClick={() => setHelpId(null)}
-            style={{ display: "block", marginTop: 10, background: accent, color: "#fff", border: "none",
-              borderRadius: 999, padding: "5px 14px", cursor: "pointer", fontFamily: "Inter, sans-serif",
+          <button className="dps-pill" title="Close help" aria-label="Close help" onClick={() => setHelpId(null)}
+            style={{ display: "block", marginTop: 10, background: accent, color: accentInk, border: "none",
+              borderRadius: 8, padding: "5px 14px", cursor: "pointer", fontFamily: "Inter, sans-serif",
               fontSize: 12, fontWeight: 600 }}>Got it</button>
         </span>)}
     </span>
   );
   const emptyState = (icon, title, body, action) => (
-    <div style={{ border: "1.5px dashed " + line, borderRadius: 16, padding: "28px 24px",
-      margin: "16px 0", textAlign: "center", background: dark ? "#101013" : "#fbfbfc" }}>
+    <div role="status" style={{ border: "1.5px dashed " + line, borderRadius: 16, padding: "24px",
+      margin: "16px 0", textAlign: "center", background: surface }}>
       <div style={{ fontSize: 28 }}>{icon}</div>
       <div style={{ fontSize: 16, fontWeight: 700, marginTop: 6 }}>{title}</div>
       <div style={{ fontSize: 13, color: muted, margin: "6px auto 0", maxWidth: 520, lineHeight: 1.65 }}>{body}</div>
       {action && <div style={{ marginTop: 14, display: "flex", gap: 8, justifyContent: "center", flexWrap: "wrap" }}>{action}</div>}
     </div>
   );
+  const skeleton = (label) => (
+    <div role="status" aria-label={label || "Loading"} aria-busy="true"
+      style={{ border: "1px solid " + line, borderRadius: 16, padding: 24, margin: "16px 0", background: surface }}>
+      <div className="dps-skel" style={{ height: 20, width: "38%" }} />
+      <div style={{ display: "flex", gap: 16, marginTop: 20, flexWrap: "wrap" }}>
+        {[0, 1, 2, 3].map(i => <div key={i} className="dps-skel" style={{ height: 72, flex: "1 1 160px" }} />)}
+      </div>
+      <div className="dps-skel" style={{ height: 160, marginTop: 16 }} />
+      <div style={{ fontSize: 13, color: muted, marginTop: 16 }}>{label || "Loading…"}</div>
+    </div>);
+  const progressBar = (pctVal, label) => (
+    <div>
+      <div className="dps-progress" role="progressbar" aria-label={label || "Parsing progress"}
+        aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(pctVal)}>
+        <div style={{ width: Math.max(0, Math.min(100, pctVal)) + "%" }} />
+      </div>
+      <div style={{ fontSize: 13, color: muted, marginTop: 8 }}>{label} {Math.round(pctVal)}%</div>
+    </div>);
   // 3-step flow: 1 choose/upload -> 2 Live or Past Log -> 3 dashboard
   const flowSteps = active => {
     const steps = [
@@ -692,13 +756,13 @@ function App() {
       <div style={{ display: "flex", gap: 8, flexWrap: "wrap", margin: "14px 0 4px" }} aria-label="How DPSPULSE works">
         {steps.map(([num, title, body], i) => (
           <div key={num} style={{ flex: "1 1 200px", display: "flex", gap: 10, alignItems: "flex-start",
-            border: "1px solid " + (active === i + 1 ? accent : line), borderRadius: 14, padding: "12px 14px",
-            background: active === i + 1 ? (dark ? "rgba(123,114,242,.12)" : "rgba(97,85,232,.06)") : surface,
+            border: "1px solid " + (active === i + 1 ? accent : line), borderRadius: 12, padding: "12px 16px",
+            background: active === i + 1 ? (dark ? "rgba(123,114,242,.12)" : "rgba(79,70,229,.06)") : surface,
             opacity: active > i + 1 ? 0.75 : 1 }}>
             <span style={{ width: 26, height: 26, flex: "0 0 26px", borderRadius: "50%", display: "inline-flex",
               alignItems: "center", justifyContent: "center", fontSize: 13, fontWeight: 700,
               background: active >= i + 1 ? accent : (dark ? "#26262e" : "#ececf1"),
-              color: active >= i + 1 ? "#fff" : muted }}>{active > i + 1 ? "✓" : num}</span>
+              color: active >= i + 1 ? accentInk : muted }}>{active > i + 1 ? "✓" : num}</span>
             <span><b style={{ fontSize: 14, display: "block" }}>{title}</b>
               {active < 3 && <span style={{ fontSize: 12, color: muted, lineHeight: 1.55 }}>{body}</span>}</span>
           </div>))}
@@ -1495,13 +1559,13 @@ function App() {
   // (OpenUI streaming feel); charts/tables/KPIs animate + hover via dashboard-library.
   const dashRenderer = (lang, key) => (
     <ThemeProvider key={key + "-" + mode} mode={mode} lightTheme={lightTheme} darkTheme={darkTheme}>
-      <div className="dps-stream" style={{maxWidth:"1240px",margin:"0 auto",padding:"0 40px"}}>
+      <div className="dps-stream" style={{maxWidth:"1240px",margin:"0 auto",padding:"0 32px"}}>
         <Renderer response={lang} library={library} />
       </div>
     </ThemeProvider>
   );
   const uiRenderer = (lang, key) => (
-    <UITheme key={key} mode={mode}><Renderer response={lang} library={openuiLibrary} /></UITheme>
+    <UITheme key={key} mode={mode} lightTheme={uiLight} darkTheme={uiDark}><Renderer response={lang} library={openuiLibrary} /></UITheme>
   );
   const sortPill = (label, key) => pill(label + (sort.key === key ? (sort.dir === -1 ? " ↓" : " ↑") : ""),
     sort.key === key, () => setSort(sort.key === key ? { key, dir: -sort.dir } : { key, dir: key === "name" || key === "class" ? 1 : -1 }),
@@ -1512,14 +1576,14 @@ function App() {
     return (
       <div>
         {encFilter.length > 0 && bar([
-          <span key="b" style={{ fontSize: 13, fontWeight: 600, color: "#e8590c" }}>
+          <span key="b" style={{ fontSize: 13, fontWeight: 600, color: dark ? "#fdba74" : "#c2410c" }}>
             🔶 {combinedLabel || ("Filtered to " + encFilter.map(id => { const e = encounters.find(x => x.id === id); return e ? encLabel(e) : "#" + id; }).join(", "))}
           </span>,
           pill("Clear filter", false, () => { setEncFilter([]); setCombinedLabel(""); }, { key: "clearf" }),
         ])}
         {bar([
           pill("Split Pets" + (splitPets ? " ✓" : ""), splitPets, () => setSplitPets(!splitPets),
-            { key: "split", title: data.pets.length ? data.pets.length + " pet rows" : "no pet rows in snapshot" }),
+            { key: "split", pressed: splitPets, title: data.pets.length ? "Split pets into own rows (" + data.pets.length + ")" : "No pet rows in snapshot" }),
           label13("Sort"),
           sortPill("# / Damage", "damage"), sortPill("Player", "name"), sortPill("Class", "class"),
           sortPill("DPS", "dps"), sortPill("Combat DPS", "combat_dps"), sortPill("Hits", "hits"),
@@ -1535,7 +1599,8 @@ function App() {
             <span key={r.key} style={{ display: "inline-flex", gap: 4, alignItems: "center" }}>
               {!r.pet && <input type="checkbox" checked={compareSel.includes(r.key)}
                 onChange={() => toggleIn(compareSel, setCompareSel, r.key)}
-                title={"Compare " + r.name} style={{ accentColor: "#6155e8", width: 16, height: 16 }} />}
+                aria-label={"Select " + r.name + " to compare"}
+                title={"Select " + r.name + " to compare"} style={{ accentColor: accent, width: 18, height: 18 }} />}
               {pill(r.name, false, () => { const k = r.pet ? r.ownerKey : r.key; if (k) openPlayer(k); },
                 { key: "open-" + r.key, title: r.pet ? "Pet of " + r.handle + " — opens owner" : "Open " + r.name })}
             </span>
@@ -1583,9 +1648,9 @@ function App() {
       setZoom(nz); setRotStart(Math.min(Math.max(0, span - nvis), Math.max(0, center - frac * nvis)));
     };
     return (
-      <div style={{ maxWidth: "1240px", margin: "16px auto 0", padding: "0 40px" }}>
+      <div style={{ maxWidth: "1240px", margin: "16px auto 0", padding: "0 32px" }}>
         <div className="dps-card" style={{ border: "1px solid " + line, borderRadius: 16,
-          background: surface, padding: "18px 20px", overflow: "hidden" }}>
+          background: surface, padding: "20px", overflow: "hidden" }}>
           <div style={{ display: "flex", gap: 12, alignItems: "baseline", flexWrap: "wrap" }}>
             <span style={{ fontWeight: 700, fontSize: 16 }}>Party Rotation — icon lanes</span>
             <span style={{ fontSize: 12, color: muted }}>
@@ -1593,7 +1658,9 @@ function App() {
               {rotCats.length === 0 ? " · 0 activations (all SHOW chips off — approx debuff bands remain)" : ""}
             </span>
           </div>
-          <div style={{ position: "relative", marginTop: 12, cursor: "grab", touchAction: "none" }}
+          <div role="img" aria-label={"Party rotation lanes, " + fmtN(totalShown) + " casts. Drag to pan, scroll to zoom."}
+            title="Drag to pan · wheel zoom · Shift-wheel scroll"
+            style={{ position: "relative", marginTop: 12, cursor: "grab", touchAction: "none" }}
             onWheel={onWheel}
             onPointerDown={e => { dragRef.current = { x: e.clientX, start }; e.currentTarget.setPointerCapture(e.pointerId); }}
             onPointerMove={e => { const d = dragRef.current; if (!d) return;
@@ -1632,7 +1699,8 @@ function App() {
                     const ring = a.deflected ? "#d6d3d1" : a.crit ? "#eab308" : a.flank ? "#3b82f6" : "transparent";
                     const glow = rotShowDebuff && inWindow(a.t_rel, winsFor(l.pl));
                     return (
-                      <span key={i} onMouseEnter={() => setRotHover({ ...a, player: l.pl.name, glow })}
+                      <span key={i} title={a.power + " · " + l.pl.name + " · " + fmtClock(a.t_rel) + " · " + fmtC(a.damage)}
+                        onMouseEnter={() => setRotHover({ ...a, player: l.pl.name, glow })}
                         onMouseLeave={() => setRotHover(null)}
                         style={{ position: "absolute", left: "calc(" + xPct(a.t_rel) + "% - " + sz / 2 + "px)",
                           top: "calc(50% - " + sz / 2 + "px)", width: sz, height: sz, borderRadius: 6,
@@ -1662,7 +1730,7 @@ function App() {
               <span>{rotHover.glow ? "🟣 Inside approx debuff window" : "Outside approx debuff window"}</span>
               {[rotHover.flank && "🔵 CA", rotHover.crit && "🟡 Crit", rotHover.deflected && "⚪ Deflected"]
                 .filter(Boolean).map(x => <span key={x}>{x}</span>)}
-              {!rotHover.glow && rotHover.base > 0 && <span style={{ color: "#e8590c" }}>
+              {!rotHover.glow && rotHover.base > 0 && <span style={{ color: dark ? "#fdba74" : "#c2410c" }}>
                 ⚠ Below window — cast landed outside the approx debuff window</span>}
             </div>
           )}
@@ -1678,18 +1746,18 @@ function App() {
           label13("Party Rotation · SHOW"),
           helpBtn("rotation", "Party Rotation lanes",
             "One lane per player, one icon per cast (bigger = more damage). 🔵 ring = Combat Advantage, 🟡 = Crit, ⚪ = Deflected. Green bands / purple glow = approx debuff windows (debuffs are not in the log, so this is a multiplier estimate). Drag to pan, scroll to zoom."),
-          ...ROT_CATS.map(c => pill(c, rotCats.includes(c), () => toggleIn(rotCats, setRotCats, c), { key: "rot-" + c })),
+          ...ROT_CATS.map(c => pill(c, rotCats.includes(c), () => toggleIn(rotCats, setRotCats, c), { key: "rot-" + c, title: "Show " + c + " casts", pressed: rotCats.includes(c) })),
           label13("Zoom"),
-          pill("−", false, () => setZoom(Math.max(100, Math.round(zoom / 1.5))), { key: "z-" }),
+          pill("−", false, () => setZoom(Math.max(100, Math.round(zoom / 1.5))), { key: "z-", title: "Zoom out rotation" }),
           <span key="zp" style={{ fontSize: 13, fontWeight: 600 }}>{zoom}%</span>,
-          pill("+", false, () => setZoom(Math.min(1600, Math.round(zoom * 1.5))), { key: "z+" }),
-          pill("Fit", zoom === 100 && rotStart === 0, () => { setZoom(100); setRotStart(0); }, { key: "zfit" }),
-          zoom > 100 && <input key="pan" type="range" min="0" max={Math.max(0, Math.round(span - span / (zoom / 100)))}
+          pill("+", false, () => setZoom(Math.min(1600, Math.round(zoom * 1.5))), { key: "z+", title: "Zoom in rotation" }),
+          pill("Fit", zoom === 100 && rotStart === 0, () => { setZoom(100); setRotStart(0); }, { key: "zfit", title: "Fit whole fight", pressed: zoom === 100 && rotStart === 0 }),
+          zoom > 100 && <input key="pan" type="range" aria-label="Pan rotation window" min="0" max={Math.max(0, Math.round(span - span / (zoom / 100)))}
             value={Math.min(rotStart, Math.max(0, span - span / (zoom / 100)))}
             onChange={e => setRotStart(+e.target.value)} style={{ width: 160 }} title="Pan rotation window" />,
-          pill("⚙ Settings", rotSettings, () => setRotSettings(!rotSettings), { key: "rset" }),
+          pill("⚙ Settings", rotSettings, () => setRotSettings(!rotSettings), { key: "rset", pressed: rotSettings, title: "Rotation / debuff settings" }),
           rotSettings && pill("Approx debuff bands/glow" + (rotShowDebuff ? " ✓" : ""), rotShowDebuff,
-            () => setRotShowDebuff(!rotShowDebuff), { key: "rdeb", title: "Multiplier heuristic — debuffs are not in the log" }),
+            () => setRotShowDebuff(!rotShowDebuff), { key: "rdeb", pressed: rotShowDebuff, title: "Multiplier heuristic — debuffs are not in the log" }),
           rotSettings && label13("Debuff baseline"),
           rotSettings && pill("p10 baseline", debuffBaseline === "p10", () => setDebuffBaseline("p10"),
             { key: "db-p10", title: "10th-percentile cast multiplier as baseline" }),
@@ -1698,16 +1766,16 @@ function App() {
           ...(rotSettings ? [["party", "Party"], ["player", "Per player"], ["power", "Per power"], ["target", "Per target"]]
             .map(([k, l]) => pill(l, debuffScope === k, () => setDebuffScope(k), { key: "db-scope-" + k })) : []),
           rotSettings && debuffScope === "power" && (
-            <select key="db-power" value={debuffPower} onChange={e => setDebuffPower(e.target.value)}
-              style={{ fontFamily: "Inter, sans-serif", fontSize: 13, borderRadius: 999, padding: "6px 12px",
+            <select key="db-power" aria-label="Debuff scope power" title="Debuff scope power" value={debuffPower} onChange={e => setDebuffPower(e.target.value)}
+              style={{ fontFamily: "Inter, sans-serif", fontSize: 13, borderRadius: 8, padding: "6px 12px",
                 border: "1px solid " + line, background: surface, color: ink }}>
               <option value="">Power: all</option>
               {[...new Set(players.flatMap(pl => pl.activations.map(a => a.power)))].sort()
                 .map(pw => <option key={pw} value={pw}>{pw}</option>)}
             </select>),
           rotSettings && debuffScope === "target" && (
-            <select key="db-target" value={debuffTarget} onChange={e => setDebuffTarget(e.target.value)}
-              style={{ fontFamily: "Inter, sans-serif", fontSize: 13, borderRadius: 999, padding: "6px 12px",
+            <select key="db-target" aria-label="Debuff scope target" title="Debuff scope target" value={debuffTarget} onChange={e => setDebuffTarget(e.target.value)}
+              style={{ fontFamily: "Inter, sans-serif", fontSize: 13, borderRadius: 8, padding: "6px 12px",
                 border: "1px solid " + line, background: surface, color: ink }}>
               <option value="">Target: all</option>
               {Object.keys(O(data.entities)).sort().slice(0, 200)
@@ -1715,7 +1783,7 @@ function App() {
             </select>),
           rotSettings && <span key="db-th" style={{ fontSize: 12, color: muted }}>
             Glow threshold {debuffThreshold.toFixed(2)}× baseline{" "}
-            <input type="range" min="1.05" max="2" step="0.05" value={debuffThreshold}
+            <input type="range" aria-label="Debuff glow threshold" title="Debuff glow threshold" min="1.05" max="2" step="0.05" value={debuffThreshold}
               onChange={e => setDebuffThreshold(+e.target.value)} style={{ width: 110, verticalAlign: "middle" }} />
           </span>,
           rotSettings && pill("All SHOW on", false, () => setRotCats(ROT_CATS), { key: "rall" }),
@@ -1736,7 +1804,7 @@ function App() {
     return (
       <div>
         {bar([pill("← Players", false, () => setView("party"), { key: "back" }),
-          pill("Pets Included" + (comparePets ? " ✓" : ""), comparePets, () => setComparePets(!comparePets), { key: "pets" }),
+          pill("Pets Included" + (comparePets ? " ✓" : ""), comparePets, () => setComparePets(!comparePets), { key: "pets", pressed: comparePets, title: "Fold pet damage into owners" }),
           blackBtn("Export CSV", () => download("dpspulse-compare.csv", compareCsv(), "text/csv"), { key: "csv" }),
           label13(sel.map(p => p.name).join(" vs ")),
           helpBtn("compare", "Compare players",
@@ -1749,9 +1817,9 @@ function App() {
           label13("Category"),
           ...["All", ...ROT_CATS, "Pet", "Proc"].map(c =>
             pill(c, compareActCat === c, () => setCompareActCat(c), { key: "ac-" + c })),
-          <select key="pow" value={compareActPower} onChange={e => setCompareActPower(e.target.value)}
-            style={{ fontFamily: "Inter, sans-serif", fontSize: 13, borderRadius: 999, padding: "6px 12px",
-              border: "1px solid " + line, background: dark ? "#16161d" : "#fff", color: ink }}>
+          <select key="pow" aria-label="Filter activations by power" title="Filter activations by power" value={compareActPower} onChange={e => setCompareActPower(e.target.value)}
+            style={{ fontFamily: "Inter, sans-serif", fontSize: 13, borderRadius: 8, padding: "6px 12px",
+              border: "1px solid " + line, background: surface, color: ink }}>
             <option value="All">Per-Skill: All powers</option>
             {actPowers.map(pw => <option key={pw} value={pw}>{pw}</option>)}
           </select>,
@@ -1773,7 +1841,7 @@ function App() {
           helpBtn("player", "Player detail",
             "Overview = top powers + headline stats. Timeline & Powers = DPS graph and cast drilldown to raw hits. Damage Out = full attack breakdown. Healing / Taken / Shielding / Timing / Positioning / Deaths cover the rest. Focus chips rescope to one boss."),
           pill("Pets Included" + (petsIncluded ? " ✓" : ""), petsIncluded, () => setPetsIncluded(!petsIncluded),
-            { key: "pets", title: "Off = pet powers filtered out (approx)" }),
+            { key: "pets", pressed: petsIncluded, title: "Off = pet powers filtered out (approx)" }),
           blackBtn("Open in Simulator (copy powers)", () => copy(JSON.stringify({
             player: base.name, handle: base.handle, class: base.class,
             powers: p.powers.map(w => ({ name: w.name, category: catKey(w.category), pet: w.pet,
@@ -1819,18 +1887,18 @@ function App() {
         ])}
         {playerTab === "Positioning" && bar([
           label13("CA multiplier"),
-          <input key="cam" type="number" min="1" max="2" step="0.01" value={caMult}
+          <input key="cam" type="number" aria-label="Combat Advantage multiplier" title="Combat Advantage multiplier" min="1" max="2" step="0.01" value={caMult}
             onChange={e => setCaMult(Math.min(2, Math.max(1, +e.target.value || 1.15)))}
-            style={{ width: 76, fontFamily: "Inter, sans-serif", fontSize: 13, borderRadius: 999,
+            style={{ width: 76, fontFamily: "Inter, sans-serif", fontSize: 13, borderRadius: 8,
               padding: "6px 10px", border: "1px solid " + line, background: surface, color: ink }} />,
           <span key="camn" style={{ fontSize: 12, color: muted }}>× — CA damage share re-priced live (approx; true CA bonus not in log)</span>,
         ])}
         {playerTab === "Timing" && bar([
           pill("Include Encounter powers" + (timingEnc ? " ✓" : ""), timingEnc, () => setTimingEnc(!timingEnc), { key: "te" }),
           <span key="tn" style={{ fontSize: 12, color: muted }}>approx — see note in table · assumed cooldown</span>,
-          <input key="cd" type="number" min="1" max="120" value={assumedCd}
+          <input key="cd" type="number" aria-label="Assumed cooldown seconds" title="Assumed cooldown (seconds)" min="1" max="120" value={assumedCd}
             onChange={e => setAssumedCd(Math.max(1, +e.target.value || 12))}
-            style={{ width: 64, fontFamily: "Inter, sans-serif", fontSize: 13, borderRadius: 999,
+            style={{ width: 64, fontFamily: "Inter, sans-serif", fontSize: 13, borderRadius: 8,
               padding: "6px 10px", border: "1px solid " + line, background: surface, color: ink }} />,
           <span key="cds" style={{ fontSize: 12, color: muted }}>s</span>,
         ])}
@@ -1873,9 +1941,10 @@ function App() {
         () => { setEncFilter(g.ids); setTab("dashboard"); setView("party"); },
         { key: "segm-" + i, title: "Filter party to this segment" })))}
       {bar([label13("Mob type"),
-        <input key="mobq" value={mobQuery} onChange={e => setMobQuery(e.target.value)}
+        <input key="mobq" type="search" aria-label="Search boss or mob" title="Search boss or mob"
+          value={mobQuery} onChange={e => setMobQuery(e.target.value)}
           placeholder="search boss / mob…" style={{ fontFamily: "Inter, sans-serif", fontSize: 13,
-            borderRadius: 999, padding: "7px 14px", border: "1px solid " + line,
+            borderRadius: 8, padding: "7px 14px", border: "1px solid " + line,
             background: surface, color: ink, width: 200 }} />,
         mobQuery && pill("Clear mob", false, () => setMobQuery(""), { key: "mobclr" }),
         label13("Group by"),
@@ -1889,21 +1958,28 @@ function App() {
 
   // NW Hub exact attack breakdown with power/class icons (host table, OpenUI tokens)
   const iconTable = (title, cols, rows, foot) => (
-    <div style={{maxWidth:"1240px",margin:"16px auto 0",padding:"0 40px"}}>
+    <div style={{maxWidth:"1240px",margin:"16px auto 0",padding:"0 32px"}}>
       <div className="dps-card" style={{border:"1px solid "+line,borderRadius:16,overflow:"hidden",background:surface}}>
-        <div style={{padding:"18px 20px 6px",fontWeight:700,fontSize:16,letterSpacing:"-0.015em"}}>{title}</div>
+        <div style={{padding:"20px 20px 8px",fontWeight:700,fontSize:16,letterSpacing:"-0.015em"}}>{title}</div>
         <div style={{overflowX:"auto"}}><table style={{width:"100%",borderCollapse:"collapse",fontSize:14}}>
           <thead><tr>{cols.map(c=>{const label=typeof c==="string"?c:c.label;const sk=typeof c==="string"?null:c.sort;
-            return <th key={label} className={sk?"dps-th":""} title={sk?"Sort by "+label:undefined}
-              onClick={sk?()=>setSort(sort.key===sk?{key:sk,dir:-sort.dir}:{key:sk,dir:sk==="name"||sk==="class"?1:-1}):undefined}
-              style={{textAlign:label==="Power"||label==="Player"||label==="Source"?"left":"right",padding:"10px 14px",color:sk&&sort.key===sk?accent:muted,fontWeight:600,fontSize:13,borderBottom:"1px solid "+line,whiteSpace:"nowrap"}}>{label}{sk&&sort.key===sk?(sort.dir===-1?" ↓":" ↑"):""}</th>;})}</tr></thead>
-          <tbody>{rows}</tbody>
-          {foot && <tfoot><tr>{foot.map((c,i)=><td key={i} style={{textAlign:i===0?"left":"right",padding:"12px 14px",fontWeight:700,borderTop:"2px solid "+line,whiteSpace:"nowrap"}}>{c}</td>)}</tr></tfoot>}
+            const doSort=sk?()=>setSort(sort.key===sk?{key:sk,dir:-sort.dir}:{key:sk,dir:sk==="name"||sk==="class"?1:-1}):undefined;
+            return <th key={label} scope="col" className={sk?"dps-th":""} title={sk?"Sort by "+label:undefined}
+              aria-sort={sk&&sort.key===sk?(sort.dir===-1?"descending":"ascending"):undefined}
+              tabIndex={sk?0:undefined} role={sk?"button":undefined}
+              aria-label={sk?"Sort by "+label:undefined}
+              onClick={doSort}
+              onKeyDown={sk?e=>{if(e.key==="Enter"||e.key===" "){e.preventDefault();doSort();}}:undefined}
+              style={{textAlign:label==="Power"||label==="Player"||label==="Source"?"left":"right",padding:"12px 16px",color:sk&&sort.key===sk?accent:muted,fontWeight:600,fontSize:13,borderBottom:"1px solid "+line,whiteSpace:"nowrap"}}>{label}{sk&&sort.key===sk?(sort.dir===-1?" ↓":" ↑"):""}</th>;})}</tr></thead>
+          <tbody>{rows && rows.length ? rows : <tr><td colSpan={cols.length} role="status"
+            style={{padding:"24px 16px",textAlign:"center",color:muted,fontSize:13}}>
+            Nothing here yet — no rows for this view. Try another tab, focus, or filter.</td></tr>}</tbody>
+          {foot && <tfoot><tr>{foot.map((c,i)=><td key={i} style={{textAlign:i===0?"left":"right",padding:"12px 16px",fontWeight:700,borderTop:"2px solid "+line,whiteSpace:"nowrap"}}>{c}</td>)}</tr></tfoot>}
         </table></div>
       </div>
     </div>
   );
-  const tdL={padding:"9px 14px",whiteSpace:"nowrap"}, tdR={padding:"9px 14px",textAlign:"right",whiteSpace:"nowrap",fontVariantNumeric:"tabular-nums"};
+  const tdL={padding:"8px 16px",whiteSpace:"nowrap"}, tdR={padding:"8px 16px",textAlign:"right",whiteSpace:"nowrap",fontVariantNumeric:"tabular-nums"};
   const powerCell=(w)=>(
     <span style={{display:"inline-flex",gap:10,alignItems:"center"}}>
       <PowerIcon name={w.name||w.power} category={w.category} pet={w.pet} size={30}/>
@@ -1916,12 +1992,12 @@ function App() {
     const p=scopedPlayer(base,enc,petsIncluded);
     const tab=fewer&&EXTRA_TABS.includes(playerTab)?"Overview":playerTab;
     const header=(
-      <div style={{maxWidth:"1240px",margin:"16px auto 0",padding:"0 40px"}}>
+      <div style={{maxWidth:"1240px",margin:"16px auto 0",padding:"0 32px"}}>
         <div className="dps-card" style={{display:"flex",gap:16,alignItems:"center",border:"1px solid "+line,borderRadius:16,padding:"20px",background:surface}}>
           <ClassIcon cls={p.class} size={56}/>
           <div style={{flex:1}}><div style={{fontSize:24,fontWeight:700,letterSpacing:"-0.02em"}}>{p.name}{p.handle?" @"+p.handle:""}</div>
           <div style={{fontSize:14,color:muted,marginTop:2}}>{p.class} · <AnimatedNumber value={p.damage} format={fmtC}/> damage · <AnimatedNumber value={p.combat_dps} format={fmtC}/> Combat DPS · <AnimatedNumber value={p.hits}/> hits · {p.deaths} deaths</div></div>
-          <span style={{background:accent,color:"#fff",borderRadius:999,padding:"7px 16px",fontSize:13,fontWeight:600}}>{p.class}</span>
+          <span style={{background:accent,color:accentInk,borderRadius:8,padding:"8px 16px",fontSize:13,fontWeight:600}}>{p.class}</span>
         </div>
       </div>);
     let table=null;
@@ -1930,7 +2006,7 @@ function App() {
       const shown=tab==="Overview"?rows.slice(0,8):rows;
       table=iconTable((tab==="Overview"?"Top 8 powers — attack breakdown":"Damage Out — "+rows.length+" powers"),
         ["Power","Category","Hits","Damage","%","Avg","Max","Crit","CA","Base"],
-        shown.map((w,i)=>(<tr key={i} className="dps-row" title={w.name+" · "+catKey(w.category)+" · base "+fmtN(w.base)} style={{background:i%2?(dark?"#121218":"#fafafa"):"transparent"}}>
+        shown.map((w,i)=>(<tr key={i} className="dps-row" title={w.name+" · "+catKey(w.category)+" · base "+fmtN(w.base)} style={{background:i%2?(dark?"rgba(129,140,248,0.06)":"rgba(79,70,229,0.03)"):"transparent"}}>
           <td style={tdL}>{powerCell(w)}</td><td style={tdR}>{catKey(w.category)}</td><td style={tdR}>{fmtN(w.hits)}</td>
           <td style={{...tdR,fontWeight:700}}>{fmtC(w.damage)}</td><td style={tdR}>{fmtShare(w.damage,p.damage)}</td>
           <td style={tdR}>{fmtC(w.avg)}</td><td style={tdR}>{fmtC(w.max)}</td><td style={tdR}>{fmtPct(w.crit_rate)}</td>
@@ -1968,16 +2044,18 @@ function App() {
       [{label:"#",sort:"damage"},{label:"Player",sort:"name"},{label:"Class",sort:"class"},
        {label:"Damage",sort:"damage"},{label:"DPS",sort:"dps"},{label:"Combat DPS",sort:"combat_dps"},
        {label:"Hits",sort:"hits"},"Crit","CA",{label:"Duration",sort:"duration_s"},"›"],
-      rows.map((r,i)=>(<tr key={r.key} className="dps-row" onClick={()=>{ if(r.pet){ const pt=data.pets.find(x=>x.owner===r.handle&&"🐾 "+x.name===r.name); if(pt)openPet(pt); } else openPlayer(r.key); }}
-        style={{cursor:"pointer",background:i%2?(dark?"#121218":"#fafafa"):"transparent"}} title="Click to analyse">
+      rows.map((r,i)=>{const open=()=>{ if(r.pet){ const pt=data.pets.find(x=>x.owner===r.handle&&"🐾 "+x.name===r.name); if(pt)openPet(pt); } else openPlayer(r.key); };
+        return (<tr key={r.key} className="dps-row" onClick={open} tabIndex={0} role="button"
+        aria-label={"Open "+r.name+" detail"} onKeyDown={e=>{if(e.key==="Enter"||e.key===" "){e.preventDefault();open();}}}
+        style={{cursor:"pointer",background:i%2?(dark?"rgba(129,140,248,0.06)":"rgba(79,70,229,0.03)"):"transparent"}} title={"Open "+r.name+" — full attack breakdown"}>
         <td style={tdR}>{i+1}</td>
         <td style={tdL}><span style={{display:"inline-flex",gap:10,alignItems:"center"}}><ClassIcon cls={r.class} size={30}/>
           <span><span style={{fontWeight:600}}>{r.name}</span>{r.handle&&<span style={{display:"block",fontSize:11,color:muted}}>{r.pet?"→ ":"@"}{r.handle}</span>}</span></span></td>
-        <td style={tdR}><span style={{border:"1px solid "+line,borderRadius:999,padding:"3px 10px"}}>{r.class}</span></td>
+        <td style={tdR}><span style={{border:"1px solid "+line,borderRadius:8,padding:"3px 10px"}}>{r.class}</span></td>
         <td style={{...tdR,fontWeight:700}}>{fmtC(r.damage)}</td>
         <td style={tdR} title="DPS = damage / wall-clock duration (idle included)">{fmtC(r.dps)}</td>
         <td style={tdR} title="Combat DPS = damage / sum of encounter durations active">{fmtC(r.combat_dps)}</td><td style={tdR}>{fmtN(r.hits)}</td>
-        <td style={tdR}>{fmtPct(r.crit_rate)}</td><td style={tdR}>{fmtPct(r.ca_rate)}</td><td style={tdR}>{fmtDur(r.duration_s)}</td><td style={{...tdR,color:muted}}>›</td></tr>)),
+        <td style={tdR}>{fmtPct(r.crit_rate)}</td><td style={tdR}>{fmtPct(r.ca_rate)}</td><td style={tdR}>{fmtDur(r.duration_s)}</td><td style={{...tdR,color:muted}}>›</td></tr>);}),
       ["","Total","",fmtC(sum(rows.filter(r=>!r.pet),r=>r.damage)),"","",fmtN(sum(rows.filter(r=>!r.pet),r=>r.hits)),"","",""]);
   }
 
@@ -2005,8 +2083,12 @@ function App() {
         {iconTable("Usage frequency — click a power for raw hits (" + fmtN(acts.length) + " " + tlChip + " activations)",
           ["Power", "Category", "Casts", "Hits", "Damage", "Avg interval", "Casts/min"],
           usageRows.slice(0, 40).map((u, i) => (
-            <tr key={u.power} className="dps-row" onClick={() => setDrillPower(drillPower === u.power ? null : u.power)}
-              style={{ cursor: "pointer", background: drillPower === u.power ? "rgba(97,85,232,.12)" : i % 2 ? (dark ? "#121218" : "#fafafa") : "transparent" }}>
+            <tr key={u.power} className="dps-row" tabIndex={0} role="button"
+              aria-label={"Raw hits for " + u.power} aria-expanded={drillPower === u.power}
+              title={"Raw hits — " + u.power}
+              onKeyDown={e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setDrillPower(drillPower === u.power ? null : u.power); } }}
+              onClick={() => setDrillPower(drillPower === u.power ? null : u.power)}
+              style={{ cursor: "pointer", background: drillPower === u.power ? "rgba(79,70,229,.12)" : i % 2 ? (dark ? "#121218" : "#fafafa") : "transparent" }}>
               <td style={tdL}>{powerCell({ name: u.power, category: u.cat })}</td>
               <td style={tdR}>{u.cat}</td><td style={tdR}>{fmtN(u.casts)}</td><td style={tdR}>{fmtN(u.hits)}</td>
               <td style={{ ...tdR, fontWeight: 700 }}>{fmtC(u.damage)}</td>
@@ -2038,8 +2120,8 @@ function App() {
     const shown = acts.slice(0, 120);
     const max = Math.max(1, ...shown.map(a => a.damage));
     return (
-      <div style={{ maxWidth: "1240px", margin: "16px auto 0", padding: "0 40px" }}>
-        <div className="dps-card" style={{ border: "1px solid " + line, borderRadius: 16, background: surface, padding: "18px 20px" }}>
+      <div style={{ maxWidth: "1240px", margin: "16px auto 0", padding: "0 32px" }}>
+        <div className="dps-card" style={{ border: "1px solid " + line, borderRadius: 16, background: surface, padding: "20px" }}>
           <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
             <span style={{ fontWeight: 700, fontSize: 16 }}>Activations — bar per cast</span>
             <span style={{ fontSize: 12, color: muted }}>{fmtN(acts.length)} casts{acts.length > shown.length ? " · showing " + shown.length : ""}</span>
@@ -2056,9 +2138,9 @@ function App() {
                 <PowerIcon name={a.power} category={a.category} size={24} />
                 <span style={{ width: 210, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", fontWeight: 600 }}>{a.power}</span>
                 <span style={{ width: 130, color: muted, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{a.player}</span>
-                <span style={{ flex: 1, height: 14, background: dark ? "rgba(255,255,255,.06)" : "rgba(13,13,13,.05)", borderRadius: 999 }}>
-                  <span style={{ display: "block", height: "100%", width: Math.max(1, 100 * a.damage / max) + "%",
-                    background: CAT_COLOR[catKey(a.category)] || accent, borderRadius: 999 }} />
+                <span style={{ flex: 1, height: 14, background: dark ? "rgba(255,255,255,.06)" : "rgba(13,13,13,.05)", borderRadius: 8 }}>
+                  <span style={{ display: "block", height: "100%", transition: "width .32s ease", width: Math.max(1, 100 * a.damage / max) + "%",
+                    background: CAT_COLOR[catKey(a.category)] || accent, borderRadius: 8 }} />
                 </span>
                 <span style={{ width: 70, textAlign: "right", fontWeight: 700, fontVariantNumeric: "tabular-nums" }}>{fmtC(a.damage)}</span>
                 <span style={{ width: 76, fontSize: 11 }}>{[a.flank ? "🔵" : "", a.crit ? "🟡" : "", a.deflected ? "⚪" : ""].join(" ")}</span>
@@ -2077,7 +2159,7 @@ function App() {
     const rows = [...A(pt.powers)].sort((a, b) => b.damage - a.damage);
     return (
       <div>
-        <div style={{ maxWidth: "1240px", margin: "0 auto", padding: "0 40px" }}>
+        <div style={{ maxWidth: "1240px", margin: "0 auto", padding: "0 32px" }}>
           {bar([pill("← Players", false, () => setView("party"), { key: "pet-back" }),
             label13("🐾 " + pt.name + " → owner " + pt.owner)])}
         </div>
@@ -2114,9 +2196,9 @@ function App() {
       : ["🔥 Boss fights", "Medium fights", "Trash / mob packs"].indexOf(a[0]) -
         ["🔥 Boss fights", "Medium fights", "Trash / mob packs"].indexOf(b[0]));
     return (
-      <div style={{ maxWidth: "1240px", margin: "16px auto 0", padding: "0 40px" }}>
+      <div style={{ maxWidth: "1240px", margin: "16px auto 0", padding: "0 32px" }}>
         {encFilter.length > 0 && bar([
-          <span key="b" style={{ fontSize: 13, fontWeight: 600, color: "#e8590c" }}>
+          <span key="b" style={{ fontSize: 13, fontWeight: 600, color: dark ? "#fdba74" : "#c2410c" }}>
             🔶 Filtered to {encFilter.map(id => { const e = encounters.find(x => x.id === id); return e ? encLabel(e) : "#" + id; }).join(", ")}
           </span>,
           pill("Clear filter", false, () => setEncFilter([]), { key: "enc-clearf" }),
@@ -2139,9 +2221,11 @@ function App() {
                     background: encFilter.includes(e.id) ? "rgba(232,89,12,.08)" : "transparent" }}>
                     <input type="checkbox" checked={encChecked.includes(e.id)}
                       onChange={() => toggleIn(encChecked, setEncChecked, e.id)}
+                      aria-label={"Select " + encLabel(e) + " for multi-filter"}
                       title={"Select " + encLabel(e) + " for multi-filter"}
-                      style={{ accentColor: "#6155e8", width: 16, height: 16 }} />
-                    <button onClick={ev => {
+                      style={{ accentColor: accent, width: 18, height: 18 }} />
+                    <button className="dps-pill" aria-expanded={expandedEnc === e.id}
+                      aria-label={encLabel(e) + " — expand mob breakdown"} onClick={ev => {
                         if (ev.ctrlKey || ev.metaKey) { toggleIn(encChecked, setEncChecked, e.id); return; }
                         if (ev.shiftKey && encChecked.length) {
                           const ids = encounters.map(x => x.id).sort((a, b) => a - b);
@@ -2195,7 +2279,7 @@ function App() {
     return <div>{sel.map(p => {
       const rows = [...p.powers].sort((a,b)=>b.damage-a.damage).slice(0,8);
       return <div key={pkey(p)}>
-        <div style={{maxWidth:"1240px",margin:"20px auto 0",padding:"0 40px",display:"flex",gap:12,alignItems:"center"}}>
+        <div style={{maxWidth:"1240px",margin:"20px auto 0",padding:"0 32px",display:"flex",gap:12,alignItems:"center"}}>
           <ClassIcon cls={p.class} size={36}/>
           <div><div style={{fontSize:18,fontWeight:700}}>{p.name}{p.handle?" @"+p.handle:""}</div>
           <div style={{fontSize:13,color:muted}}>{p.class} · <AnimatedNumber value={p.damage} format={fmtC}/> damage · <AnimatedNumber value={p.combat_dps} format={fmtC}/> Combat DPS</div></div>
@@ -2210,22 +2294,30 @@ function App() {
   }
   const activeTab = fewer && !moreTabs && tab === "diagnostics" ? "dashboard" : tab; // Home always reachable
   // Left-nav accordion (NW Hub alternative to top tabs, native parity)
-  const navItem = (label, active, onClick, key) => (
+  const navItem = (label, active, onClick, key, child, shortcut) => {
+    const m = s(label).match(/^(\S{1,2})\s{2}(.*)$/);
+    return (
     <button key={key || label} onClick={onClick} className="dps-pill"
-      style={{ display: "block", width: "100%", textAlign: "left", background: active ? accent : "transparent",
-        color: active ? "#fff" : ink, border: "1px solid " + (active ? accent : "transparent"),
-        borderRadius: 10, padding: "7px 12px", cursor: "pointer", fontFamily: "Inter, sans-serif",
-        fontSize: 13, fontWeight: active ? 600 : 500 }}>{label}</button>);
-  const navSection = (id, title, items) => (
-    <div key={id} style={{ marginBottom: 6 }}>
-      <button onClick={() => setNavOpen({ ...navOpen, [id]: !navOpen[id] })}
-        style={{ display: "flex", width: "100%", justifyContent: "space-between", background: "none",
-          border: "none", cursor: "pointer", color: muted, fontFamily: "Inter, sans-serif",
-          fontSize: 11, fontWeight: 700, letterSpacing: "0.08em", textTransform: "uppercase",
-          padding: "10px 12px 4px" }}>
-        <span>{title}</span><span>{navOpen[id] ? "▾" : "▸"}</span>
-      </button>
-      {navOpen[id] && <div style={{ display: "grid", gap: 2 }}>{items}</div>}
+      title={s(label).replace(/\s+/g, " ") + (shortcut ? " (Ctrl+" + shortcut + ")" : "")}
+      aria-label={s(label).replace(/\s+/g, " ")} aria-current={active ? "page" : undefined}
+      style={{ display: "flex", alignItems: "center", gap: 8, width: "100%", textAlign: "left",
+        background: active ? subtle : "transparent",
+        color: active ? ink : muted,
+        border: "none", borderLeft: "3px solid " + (active ? accent : "transparent"),
+        borderRadius: 8, padding: child ? "8px 12px 8px 40px" : "8px 12px", cursor: "pointer",
+        fontFamily: "Inter, sans-serif", fontSize: child ? 13 : 14,
+        fontWeight: active ? 700 : 500 }}>
+      {m && !child
+        ? <><span aria-hidden="true" style={{ width: 20, flex: "0 0 20px", textAlign: "center",
+            fontSize: 15, lineHeight: 1 }}>{m[1]}</span><span style={{ flex: 1, minWidth: 0 }}>{m[2]}</span></>
+        : <span style={{ flex: 1, minWidth: 0 }}>{label}</span>}
+      {shortcut && <span className="dps-kbd" aria-hidden="true">Ctrl+{shortcut}</span>}
+    </button>); };
+  const navGroup = (title, items) => (
+    <div key={title} style={{ marginBottom: 20 }}>
+      <div style={{ fontSize: 11, fontWeight: 700, letterSpacing: "0.09em",
+        textTransform: "uppercase", color: muted, padding: "0 12px 7px" }}>{title}</div>
+      <div style={{ display: "grid", gap: 2 }}>{items}</div>
     </div>);
   const goHome = () => { setTab("dashboard"); setView("party"); };
   const crumbs = () => {
@@ -2243,13 +2335,13 @@ function App() {
     else trail.push(["Overview", null]);
     return (
       <nav aria-label="Breadcrumb" style={{ display: "flex", gap: 2, alignItems: "center", flexWrap: "wrap", marginTop: 10 }}>
-        <span style={{ fontSize: 12, fontWeight: 700, color: sessionMode === "live" ? "#16b76f" : muted, marginRight: 6 }}>
+        <span style={{ fontSize: 12, fontWeight: 700, color: sessionMode === "live" ? (dark ? "#34d399" : "#047857") : muted, marginRight: 6 }}>
           {sessionMode === "live" ? "🔴 Live" : "🕘 Past Log"}</span>
         {trail.map(([label, go], i) => (
           <span key={i} style={{ display: "inline-flex", alignItems: "center", gap: 2 }}>
             {i > 0 && <span style={{ color: muted, fontSize: 12 }}>›</span>}
             {go && i < trail.length - 1
-              ? <button className="dps-crumb" onClick={go} style={{ color: muted }}>{label}</button>
+              ? <button className="dps-crumb" title={"Go to " + label} aria-label={"Go to " + label} onClick={go} style={{ color: muted }}>{label}</button>
               : <span style={{ fontSize: 13, fontWeight: i === trail.length - 1 ? 700 : 500,
                   color: i === trail.length - 1 ? ink : muted, padding: "2px 4px" }}>{label}</span>}
           </span>))}
@@ -2266,18 +2358,18 @@ function App() {
   ];
   const closeTour = () => { setTourStep(null); lsSet("tourSeen", true); };
   const tourOverlay = () => tourStep === null ? null : (
-    <div role="dialog" aria-label="Guided tour" style={{ position: "fixed", inset: 0, zIndex: 90,
+    <div role="dialog" aria-modal="true" aria-label="Guided tour" style={{ position: "fixed", inset: 0, zIndex: 90,
       background: "rgba(10,10,16,.45)", display: "flex", alignItems: "flex-end", justifyContent: "center", padding: 20 }}
       onClick={closeTour}>
       <div className="dps-help-pop" onClick={e => e.stopPropagation()}
         style={{ width: 520, maxWidth: "94vw", background: surface, color: ink, border: "1px solid " + line,
-          borderRadius: 20, padding: "22px 24px", boxShadow: "0 24px 60px -16px rgba(0,0,0,.45)" }}>
+          borderRadius: 16, padding: "24px", boxShadow: "0 24px 60px -16px rgba(0,0,0,.45)" }}>
         <div style={{ fontSize: 12, fontWeight: 700, letterSpacing: "0.08em", textTransform: "uppercase", color: accent }}>
           Guided tour · {tourStep + 1} / {TOUR.length}</div>
         <div style={{ fontSize: 20, fontWeight: 700, marginTop: 6 }}>{TOUR[tourStep][0]}</div>
         <div style={{ fontSize: 14, color: muted, lineHeight: 1.65, marginTop: 8 }}>{TOUR[tourStep][1]}</div>
         <div style={{ display: "flex", gap: 6, marginTop: 16 }}>
-          {TOUR.map((_, i) => <span key={i} style={{ height: 5, flex: 1, borderRadius: 999,
+          {TOUR.map((_, i) => <span key={i} style={{ height: 5, flex: 1, borderRadius: 8,
             background: i <= tourStep ? accent : (dark ? "#2a2a33" : "#e6e6ee") }} />)}
         </div>
         <div style={{ display: "flex", gap: 8, marginTop: 18, flexWrap: "wrap" }}>
@@ -2292,99 +2384,179 @@ function App() {
     </div>
   );
   const leftNavEl = () => (
-    <aside style={{ width: 232, flex: "0 0 232px", borderRight: "1px solid " + line,
-      padding: "28px 14px", position: "sticky", top: 0, height: "100vh", overflowY: "auto",
-      background: dark ? "#101013" : "#fbfbfc" }}>
-      <div style={{ fontSize: 20, fontWeight: 700, letterSpacing: "-0.03em", padding: "0 12px" }}>DPSPULSE</div>
-      <div style={{ fontSize: 12, color: muted, padding: "2px 12px 12px" }}>
-        {sessionMode === "live" ? "🔴 Live recording" : "🕘 Past Log"} · {players.length} players · {encounters.length} fights
+    <aside aria-label="Sections" style={{ width: 264, flex: "0 0 264px", borderRight: "1px solid " + line,
+      padding: "24px 16px", position: "sticky", top: 66, height: "calc(100vh - 66px)", overflowY: "auto",
+      background: surface }}>
+      <div style={{ fontSize: 12, color: muted, padding: "0 12px 16px" }}>
+        {sessionMode === "live" ? "● Live recording" : "🕘 Past Log"} · {players.length} players · {encounters.length} fights
       </div>
-      {navSection("home", "Home", [
-        navItem("🏠 Home · Overview", activeTab === "dashboard", goHome),
-        navItem("? Guided tour", false, () => setTourStep(0), "nav-tour"),
+      {navGroup("Overview", [
+        navItem("⌂  Home", activeTab === "dashboard", goHome, "nav-home", false, 1),
+        navItem("?  Guided tour", false, () => setTourStep(0), "nav-tour"),
       ])}
-      {navSection("players", "Players (" + players.length + ")", [
-        navItem("All players — click to drill in", activeTab === "players" && view === "party",
-          () => { setTab("players"); setView("party"); }),
-        ...[...players].sort((a, b) => b.damage - a.damage).slice(0, 10).map(pl =>
-          navItem(pl.name + " · " + fmtC(pl.damage), view === "player" && detailKey === pkey(pl),
-            () => openPlayer(pkey(pl)), "nav-" + pkey(pl))),
+      {navGroup("Combat", [
+        navItem("◉  Players (" + players.length + ")", activeTab === "players" && view === "party",
+          () => { setTab("players"); setView("party"); }, "nav-players", false, 2),
+        ...(activeTab === "players" && (view === "party" || view === "player")
+          ? [...players].sort((a, b) => b.damage - a.damage).slice(0, 10).map(pl =>
+              navItem(pl.name + " · " + fmtC(pl.damage), view === "player" && detailKey === pkey(pl),
+                () => openPlayer(pkey(pl)), "nav-" + pkey(pl), true))
+          : []),
+        navItem("⚔  Encounters (" + encounters.length + ")", activeTab === "encounters",
+          () => setTab("encounters"), "nav-enc", false, 3),
+        ...(activeTab === "encounters" ? [
+          navItem("🔥 Boss fights (" + encounters.filter(isBoss).length + ")", encClass === "Boss",
+            () => { setTab("encounters"); setEncClass("Boss"); setSegMode("boss"); }, "nav-boss", true),
+          navItem("Segments: Encounter", segMode === "encounter", () => { setTab("encounters"); setSegMode("encounter"); }, "nav-seg-enc", true),
+          navItem("Segments: 5m windows", segMode === "5m", () => { setTab("encounters"); setSegMode("5m"); }, "nav-seg-5m", true),
+          navItem("Segments: Session", segMode === "session", () => { setTab("encounters"); setSegMode("session"); }, "nav-seg-sess", true),
+          ...(encFilter.length ? [navItem("Clear encounter filter (" + encFilter.length + ")", false,
+            () => setEncFilter([]), "nav-clearf", true)] : []),
+        ] : []),
+        navItem("⇄  Compare", activeTab === "players" && view === "compare",
+          () => { setTab("players"); setView("compare"); }, "nav-compare", false, 4),
+        navItem("↻  Party Rotation", activeTab === "players" && view === "rotation",
+          () => { setTab("players"); setView("rotation"); }, "nav-rot", false, 5),
       ])}
-      {navSection("encounters", "Encounters (" + encounters.length + ")", [
-        navItem("All encounters", activeTab === "encounters", () => setTab("encounters")),
-        navItem("🔥 Boss fights (" + encounters.filter(isBoss).length + ")", false,
-          () => { setTab("encounters"); setEncClass("Boss"); setSegMode("boss"); }),
-        navItem("Segments: Encounter", activeTab === "encounters" && segMode === "encounter", () => { setTab("encounters"); setSegMode("encounter"); }),
-        navItem("Segments: 5m windows", activeTab === "encounters" && segMode === "5m", () => { setTab("encounters"); setSegMode("5m"); }),
-        navItem("Segments: Session", activeTab === "encounters" && segMode === "session", () => { setTab("encounters"); setSegMode("session"); }),
-        ...(encFilter.length ? [navItem("Clear encounter filter (" + encFilter.length + ")", false,
-          () => setEncFilter([]), "nav-clearf")] : []),
+      {(!fewer || moreTabs) && navGroup("Advanced", [
+        navItem("◎  Diagnostics", activeTab === "diagnostics", () => setTab("diagnostics"), "nav-diag", false, 6),
+        navItem("⇩  Exports — JSON", false, exportJson, "nav-xj"),
+        navItem("⇩  Improvement bundle", false, exportBundle, "nav-xb"),
       ])}
-      {navSection("compare", "Compare & Rotation", [
-        navItem("⚖️ Compare Players", activeTab === "players" && view === "compare",
-          () => { setTab("players"); setView("compare"); }),
-        navItem("🔁 Party Rotation", activeTab === "players" && view === "rotation",
-          () => { setTab("players"); setView("rotation"); }),
-      ])}
-      {navSection("diagnostics", "Diagnostics · Advanced", [
-        navItem("Parse stats & accordions", activeTab === "diagnostics", () => setTab("diagnostics")),
-        navItem("Export JSON", false, exportJson, "nav-xj"),
-        navItem("Improvement bundle", false, exportBundle, "nav-xb"),
-      ])}
-      {navSection("settings", "Settings", [
-        navItem(dark ? "☀ Light mode" : "🌙 Dark mode", false, () => setMode(dark ? "light" : "dark"), "nav-mode"),
-        navItem("Fewer tabs" + (fewer ? " ✓" : ""), fewer, () => setFewer(!fewer), "nav-fewer"),
-        navItem("Split Pets" + (splitPets ? " ✓" : ""), splitPets, () => setSplitPets(!splitPets), "nav-split"),
-        navItem("Hide left nav", false, () => setLeftNav(false), "nav-hide"),
-      ])}
-      <div style={{ fontSize: 11, color: muted, padding: "14px 12px", lineHeight: 1.6 }}>
-        Home first, then Players → Encounters → Compare/Rotation. Diagnostics is Advanced. Settings persist on this device.
+      {fewer && !moreTabs && (
+        <button className="dps-pill" title="Show Advanced sections" aria-expanded={moreTabs} onClick={() => setMoreTabs(true)}
+          style={{ background: "none", border: "none", color: muted, cursor: "pointer",
+            fontFamily: "Inter, sans-serif", fontSize: 13, padding: "4px 12px" }}>
+          + Advanced (Diagnostics / Exports)
+        </button>)}
+      <div style={{ marginTop: 14, padding: 14, borderRadius: 12, fontSize: 13, lineHeight: 1.55,
+        background: subtle, color: muted }}>
+        <b style={{ color: ink }}>Where am I?</b><br />
+        {sessionMode === "live" ? "Live" : "Past Log"} › {activeTab === "dashboard" ? "Home"
+          : activeTab === "encounters" ? "Encounters"
+          : activeTab === "diagnostics" ? "Diagnostics"
+          : view === "compare" ? "Compare" : view === "rotation" ? "Party Rotation"
+          : view === "player" ? "Players › player detail" : "Players"}.
+        Pick a section on the left; click a name to drill into its detail.
       </div>
     </aside>
   );
 
+  const segBtn = active => ({ padding: "9px 20px", fontSize: 14, fontWeight: 700,
+    letterSpacing: "0.04em", fontFamily: "Inter, sans-serif", cursor: "pointer", border: "none",
+    background: active ? accent : "transparent", color: active ? accentInk : muted,
+    transition: "background .24s ease, color .24s ease", whiteSpace: "nowrap" });
+  const actionBtn = { padding: "8px 16px", fontSize: 14, fontWeight: 600,
+    fontFamily: "Inter, sans-serif", cursor: "pointer", borderRadius: 8,
+    border: "1px solid " + line, background: surface, color: ink, whiteSpace: "nowrap" };
+  const settingRow = (label, checked, onChange) => (
+    <label key={label} style={{ display: "flex", justifyContent: "space-between", alignItems: "center",
+      padding: "7px 0", cursor: "pointer" }}>{label}
+      <input type="checkbox" checked={checked} onChange={onChange} aria-label={label} title={label} style={{ width: 18, height: 18, accentColor: accent }} /></label>);
+
   return (
-    <div className="dps-root" style={{ background: paper, color: ink, minHeight: "100vh", fontSize: 14, lineHeight: 1.55 }}
-      onDragOver={e => { if (!liveUrl) { e.preventDefault(); setDrag(true); } }}
+    <div className={"dps-root" + (dark ? " dps-dark" : "")} style={{ background: paper, color: ink, minHeight: "100vh",
+      fontSize: 14, lineHeight: 1.55, zoom: textSize === "A" ? 1 : textSize === "A+" ? 1.12 : 1.25 }}
+      onDragOver={e => { e.preventDefault(); setDrag(true); }}
       onDragLeave={() => setDrag(false)}
-      onDrop={e => { if (!liveUrl) { e.preventDefault(); setDrag(false); onFile(e.dataTransfer.files[0]); } }}>
+      onDrop={e => { e.preventDefault(); setDrag(false); onFile(e.dataTransfer.files[0]); }}>
       <style>{HOST_CSS}</style>
-      <div style={{ display: "flex", alignItems: "flex-start" }}>
-      {snap && leftNav && leftNavEl()}
-      <div style={{ flex: 1, minWidth: 0 }}>
-      <div style={{ maxWidth: "1240px", margin: "0 auto", padding: "40px 40px 32px" }}>
-        <div style={{ display: "flex", gap: 12, flexWrap: "wrap", alignItems: "center" }}>
-          <div style={{ fontSize: 28, fontWeight: 700, letterSpacing: "-0.03em" }}>DPSPULSE</div>
-          <div style={{ fontSize: 14, color: muted }}>Live combat, exact numbers{liveUrl ? <> · <span className="dps-live-dot"/> LIVE</> : ""}</div>
-          <div style={{ flex: 1 }} />
-          {snap && <span style={{ fontSize: 13, color: muted }}>
-            {shownName} · {fmtN(lines)} lines · {fmtN(data.parse_health.parsed)} parsed, {fmtN(data.parse_health.dropped)} dropped
-          </span>}
-          {snap && sessionMode === "history" && pill("Clear", false, () => {
-            setHistorySnap(null); setFileName(""); resetViews();
-            setStatus("Drop a combat log to parse it locally.");
-          }, { key: "clear" })}
-          {pill("🔴 Live" + (liveSnap ? " (" + A(O(liveSnap.detail).encounters).length + " fights)" : ""),
-            sessionMode === "live", () => setSessionMode("live"),
-            { key: "sess-live", disabled: !liveSnap && !liveUrl,
-              title: liveUrl ? "Companion live stream" : "Live needs the companion (dpspulse.vercel.app/?live=…)" })}
-          {pill("🕘 Past Log" + (historySnap ? " (" + A(O(historySnap.detail).encounters).length + " fights)" : ""),
-            sessionMode === "history", () => setSessionMode("history"),
-            { key: "sess-hist", title: "Uploaded finished log — preserved while Live streams" })}
-          {helpBtn("live-vs-past", "Live or Past Log?",
-            "🔴 Live streams from the DPSPULSE companion while you play — numbers update as you fight. 🕘 Past Log is a finished combat .log you upload; it is parsed in your browser and never leaves this device. You can keep both and switch freely.")}
-          {pill("? Tour", false, () => setTourStep(0), { key: "tour", title: "Guided tour of DPSPULSE" })}
-          {pill("☰ Left nav" + (leftNav ? " ✓" : ""), leftNav, () => setLeftNav(!leftNav), { key: "leftnav" })}
-          {pill(dark ? "☀ Light" : "🌙 Dark", false, () => setMode(dark ? "light" : "dark"), { key: "mode" })}
+      <a className="dps-skip" href="#dps-main">Skip to dashboard</a>
+      <input ref={fileRef} type="file" accept=".log,.txt" style={{ display: "none" }}
+        aria-label="Choose combat log file" title="Choose combat log file"
+        onChange={e => onFile(e.target.files[0])} />
+      {/* ===== Top bar: source (Live | Past Log), Open Past Log, Settings ===== */}
+      <header style={{ display: "flex", alignItems: "center", gap: 16, padding: "12px 32px",
+        background: surface, borderBottom: "1px solid " + line, position: "sticky", top: 0, zIndex: 40,
+        flexWrap: "wrap" }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 12, minWidth: 200 }}>
+          <div style={{ width: 38, height: 38, borderRadius: 10, background: accent, color: accentInk,
+            display: "grid", placeItems: "center", fontWeight: 800, fontSize: 19 }}>∿</div>
+          <div>
+            <div style={{ fontWeight: 800, fontSize: 18, lineHeight: 1.1, letterSpacing: "-0.02em" }}>DPSPULSE</div>
+            <div style={{ fontSize: 12, color: muted }}>Live combat, exact numbers{liveUrl ? <> · <span className="dps-live-dot" /> LIVE</> : ""}</div>
+          </div>
         </div>
-        <div style={{ fontSize: 13, color: muted, padding: "8px 0 4px" }}>{status}</div>
+        <div role="tablist" aria-label="Source" style={{ display: "flex", border: "1px solid " + line,
+          borderRadius: 8, overflow: "hidden", background: subtle }}>
+          <button role="tab" aria-selected={sessionMode === "live"} style={{ ...segBtn(sessionMode === "live"),
+              opacity: !liveSnap && !liveUrl ? 0.55 : 1 }}
+            disabled={!liveSnap && !liveUrl}
+            title={liveUrl ? "Companion live stream" : "Live needs the companion (dpspulse.vercel.app/?live=…)"}
+            onClick={() => setSessionMode("live")}>● LIVE{liveSnap ? " (" + A(O(liveSnap.detail).encounters).length + ")" : ""}</button>
+          <button role="tab" aria-selected={sessionMode === "history"} style={segBtn(sessionMode === "history")}
+            title="Uploaded finished log — preserved while Live streams"
+            onClick={() => setSessionMode("history")}>🕘 PAST LOG{historySnap ? " (" + A(O(historySnap.detail).encounters).length + ")" : ""}</button>
+        </div>
+        <div style={{ fontSize: 13, color: muted, lineHeight: 1.4 }}>
+          {sessionMode === "live"
+            ? <><b style={{ color: dark ? "#2dd4bf" : "#047857" }}>● Recording</b> — new combat appears as it happens</>
+            : <><b style={{ color: ink }}>Past Log</b> — old fights from a log file; Live keeps recording</>}
+          {snap && <><br />{shownName} · {fmtN(lines)} lines · {fmtN(data.parse_health.parsed)} parsed, {fmtN(data.parse_health.dropped)} dropped</>}
+        </div>
+        {helpBtn("live-vs-past", "Live or Past Log?",
+          "🔴 Live streams from the DPSPULSE companion while you play — numbers update as you fight. 🕘 Past Log is a finished combat .log you upload; it is parsed in your browser and never leaves this device. You can keep both and switch freely.")}
+        <div style={{ flex: 1 }} />
+        <button className="dps-pill" onClick={() => fileRef.current.click()}
+          title="Open a finished combat .log file (parsed locally, never uploaded)"
+          aria-label="Open Past Log file"
+          style={{ ...actionBtn, border: "1.5px solid " + amber, fontWeight: 700 }}>📂 Open Past Log…</button>
+        <button className="dps-pill" style={actionBtn} title="Help — guided tour" aria-label="Help — guided tour"
+          onClick={() => setTourStep(0)}>? Help</button>
+        <div style={{ position: "relative" }}>
+          <button className="dps-pill" style={actionBtn} aria-haspopup="menu" aria-expanded={settingsOpen}
+            title="Settings — theme, text size, navigation" aria-label="Settings"
+            onClick={() => setSettingsOpen(!settingsOpen)}>⚙ Settings ▾</button>
+          {settingsOpen && (
+            <div role="menu" className="dps-help-pop" style={{ position: "absolute", right: 0,
+              top: "calc(100% + 8px)", width: 290, background: surface, color: ink,
+              border: "1px solid " + line, borderRadius: 12, padding: 16, zIndex: 50,
+              boxShadow: "0 16px 40px -12px rgba(15,27,45,.28)", fontSize: 14 }}>
+              <div style={{ fontWeight: 700, marginBottom: 8 }}>Settings</div>
+              {settingRow("Dark theme", dark, e => setMode(e.target.checked ? "dark" : "light"))}
+              {settingRow("Fewer sections", fewer, e => { setFewer(e.target.checked); setMoreTabs(false); })}
+              {settingRow("Left navigation", leftNav, e => setLeftNav(e.target.checked))}
+              {settingRow("Split pets", splitPets, e => setSplitPets(e.target.checked))}
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "7px 0" }}>
+                Text size
+                <span style={{ display: "flex", border: "1px solid " + line, borderRadius: 8, overflow: "hidden" }}>
+                  {["A", "A+", "A++"].map(t => (
+                    <button key={t} onClick={() => setTextSize(t)} aria-pressed={textSize === t}
+                      title={"Text size " + t} aria-label={"Text size " + t}
+                      style={{ padding: "4px 12px",
+                      border: "none", cursor: "pointer", fontFamily: "Inter, sans-serif",
+                      fontWeight: 600, fontSize: 13,
+                      background: textSize === t ? accent : "transparent",
+                      color: textSize === t ? accentInk : muted }}>{t}</button>))}
+                </span>
+              </div>
+              {snap && sessionMode === "history" && (
+                <button className="dps-pill" title="Clear the uploaded Past Log" aria-label="Clear Past Log"
+                  style={{ ...actionBtn, width: "100%", marginTop: 8 }}
+                  onClick={() => { setHistorySnap(null); setFileName(""); resetViews();
+                    setStatus("Drop a combat log to parse it locally."); setSettingsOpen(false); }}>
+                  Clear Past Log</button>)}
+              <div style={{ borderTop: "1px solid " + line, marginTop: 10, paddingTop: 10,
+                color: muted, fontSize: 13, lineHeight: 1.55 }}>
+                Diagnostics and exports live under Advanced in the left menu. Settings persist on this device. Shortcuts: Ctrl+1 Home · Ctrl+2 Players · Ctrl+3 Encounters · Ctrl+4 Compare · Ctrl+5 Rotation · Ctrl+6 Diagnostics (Alt+digit if your browser reserves Ctrl). Esc closes menus.
+              </div>
+            </div>)}
+        </div>
+      </header>
+      <div style={{ display: "flex", alignItems: "flex-start" }}>
+      {leftNav && leftNavEl()}
+      <main id="dps-main" style={{ flex: 1, minWidth: 0 }} aria-label="DPSPULSE dashboard">
+      <div style={{ maxWidth: "1240px", margin: "0 auto", padding: "24px 32px" }}>
+        <div role="status" aria-live="polite" style={{ fontSize: 13, color: muted, padding: "0 0 4px" }}>{status}</div>
 
         {!snap && !liveUrl && (
           <div>
             {flowSteps(pct !== null ? 2 : 1)}
             <div style={{ display: "flex", gap: 12, flexWrap: "wrap", marginTop: 12 }}>
-              <div style={{ flex: "1 1 320px", border: "1.5px dashed " + (drag ? accent : line), borderRadius: 16,
-                padding: "24px", textAlign: "center", background: drag ? (dark ? "#16161d" : "#fafaff") : paper }}>
+              <div role="region" aria-label="Drop combat log here" title="Drop your combat .log file here"
+                style={{ flex: "1 1 320px", border: "1.5px dashed " + (drag ? accent : line), borderRadius: 16,
+                padding: "24px", textAlign: "center", background: drag ? subtle : surface,
+                transition: "background .24s ease, border-color .24s ease" }}>
                 <div style={{ fontSize: 26 }}>🕘</div>
                 <div style={{ fontSize: 17, fontWeight: 700, marginTop: 4 }}>Past Log — analyse a finished fight</div>
                 <div style={{ fontSize: 13, color: muted, margin: "8px 0 16px", lineHeight: 1.65 }}>
@@ -2392,13 +2564,11 @@ function App() {
                   Parsed in your browser — your file never leaves this device. No upload, no server.
                 </div>
                 {blackBtn("Choose combat log", () => fileRef.current.click(), { key: "choose" })}
-                <input ref={fileRef} type="file" accept=".log,.txt" style={{ display: "none" }}
-                  onChange={e => onFile(e.target.files[0])} />
                 {pct !== null && (
-                  <span style={{ marginLeft: 12, fontSize: 13 }}>
-                    Parsing… {pct}%{" "}
-                    {pill("Cancel", false, () => { workerRef.current && workerRef.current.terminate(); setPct(null); setStatus("Parse cancelled."); }, { key: "cancel" })}
-                  </span>
+                  <div style={{ marginTop: 16, textAlign: "left" }}>
+                    {progressBar(pct, "Parsing in your browser…")}
+                    <div style={{ marginTop: 8 }}>{pill("Cancel parse", false, () => { workerRef.current && workerRef.current.terminate(); setPct(null); setStatus("Parse cancelled."); }, { key: "cancel", title: "Cancel parsing" })}</div>
+                  </div>
                 )}
                 <div style={{ fontSize: 12, color: muted, marginTop: 16, lineHeight: 1.6 }}>
                   How to get a log: type <code>/combatlog 1</code> in game chat, play, then <code>/combatlog 0</code>.<br />
@@ -2425,36 +2595,40 @@ function App() {
               pill("? Take the 30-second tour", false, () => setTourStep(0), { key: "empty-tour" }))}
           </div>
         )}
-        {!snap && liveUrl && <div>{flowSteps(2)}
+        {!snap && liveUrl && <div>{flowSteps(2)}{skeleton("Waiting for companion — dashboard loading…")}
           {emptyState("🔴", "Waiting for the DPSPULSE companion…",
             "Keep companion.exe running and allow Local Network if your browser asks. As soon as combat lines arrive, your Home dashboard appears here automatically.",
             pill("? Take the 30-second tour", false, () => setTourStep(0), { key: "live-tour" }))}</div>}
-        {snap && pct !== null && note("Parsing… " + pct + "%")}
+        {snap && pct !== null && <div style={{ margin: "12px 0" }}>{progressBar(pct, "Parsing new log…")}</div>}
 
         {snap && (
           <div>
             {crumbs()}
-            {flowSteps(3)}
-            {bar([
-              pill("🏠 Home", activeTab === "dashboard", goHome, { key: "t-dash", title: "Home · Overview — start here" }),
+            <h1 style={{ fontSize: 28, fontWeight: 800, margin: "8px 0 2px", letterSpacing: "-0.02em" }}>
+              {activeTab === "dashboard" ? (sessionMode === "live" ? "Live combat" : "Past Log — session summary")
+                : activeTab === "encounters" ? "Encounters"
+                : activeTab === "diagnostics" ? "Diagnostics · Advanced"
+                : view === "compare" ? "Compare players"
+                : view === "rotation" ? "Party Rotation"
+                : view === "player" ? "Player detail"
+                : view === "pet" ? "Pet detail" : "Players"}
+            </h1>
+            <p style={{ margin: "0 0 6px", color: muted, fontSize: 14 }}>
+              Party first, then players, rotation and encounters — in that order, every time.
+              {!leftNav && " Use the section row below (left navigation is off in Settings)."}
+            </p>
+            {!leftNav && bar([
+              pill("⌂ Home", activeTab === "dashboard", goHome, { key: "t-dash" }),
               pill("Players (" + players.length + ")", activeTab === "players" && view === "party",
                 () => { setTab("players"); setView("party"); }, { key: "t-players" }),
               pill("Encounters (" + encounters.length + ")", activeTab === "encounters",
                 () => setTab("encounters"), { key: "t-enc" }),
-              (!fewer || moreTabs) && pill("⚖️ Compare", activeTab === "players" && view === "compare",
+              pill("Compare", activeTab === "players" && view === "compare",
                 () => { setTab("players"); setView("compare"); }, { key: "t-compare" }),
-              (!fewer || moreTabs) && pill("🔁 Rotation", activeTab === "players" && view === "rotation",
+              pill("Party Rotation", activeTab === "players" && view === "rotation",
                 () => { setTab("players"); setView("rotation"); }, { key: "t-rot" }),
-
-              (!fewer || moreTabs) && pill("Diagnostics · Advanced", activeTab === "diagnostics",
+              pill("Diagnostics", activeTab === "diagnostics",
                 () => setTab("diagnostics"), { key: "t-diag" }),
-              fewer && pill(moreTabs ? "Show fewer" : "+3 more", moreTabs, () => setMoreTabs(!moreTabs),
-                { key: "t-more", title: "Compare, Rotation, Diagnostics · Advanced (Home, Players, Encounters always shown)" }),
-              pill("Fewer tabs" + (fewer ? " ✓" : ""), fewer, () => { setFewer(!fewer); setMoreTabs(false); },
-                { key: "t-fewer", title: "Top: Home/Players/Encounters (+3 more) · Detail: Overview/Timeline/Damage Out/Deaths (+6 more)" }),
-              !liveUrl && pill("Choose another log", false, () => fileRef.current.click(), { key: "t-choose" }),
-              <input key="file" ref={fileRef} type="file" accept=".log,.txt" style={{ display: "none" }}
-                onChange={e => onFile(e.target.files[0])} />,
             ])}
             {!data.hasDetail && emptyState("⏳", "Waiting for combat data…",
               "Connected, but no fight lines yet. In game type /combatlog 1 and start fighting — Players, Encounters, Compare and Rotation fill in as lines arrive.")}
@@ -2497,7 +2671,7 @@ function App() {
       </div>
 
       {snap && activeTab === "dashboard" && (
-        <div style={{ maxWidth: "1240px", margin: "0 auto", padding: "0 40px" }}>
+        <div style={{ maxWidth: "1240px", margin: "0 auto", padding: "0 32px" }}>
           {bar([label13("🏠 Home · Overview — start here, then drill in"),
             helpBtn("home", "Home · Overview",
               "The whole run at a glance: party damage, combat time, top Combat DPS, leaderboard, party DPS graph, top powers and recent fights. Combat DPS = damage ÷ encounter time (idle excluded); DPS includes idle. Click Players or Encounters to drill in."),
@@ -2522,7 +2696,7 @@ function App() {
         <div><RotationLanes />{dashRenderer(rotationLang(), "rotation-page")}</div>
       )}
       {snap && activeTab === "players" && view === "rotation" && !data.hasDetail && (
-        <div style={{ maxWidth: "1240px", margin: "0 auto", padding: "0 40px" }}>
+        <div style={{ maxWidth: "1240px", margin: "0 auto", padding: "0 32px" }}>
           {emptyState("🔁", "No rotation data yet", "Cast-by-cast lanes need detailed combat lines. They appear automatically once fighting starts (Live) or a full Past Log is parsed.")}
         </div>
       )}
@@ -2547,13 +2721,13 @@ function App() {
         </div>
       )}
 
-      <div style={{ maxWidth: "1240px", margin: "0 auto", padding: "28px 40px", fontSize: 12, color: muted, lineHeight: 1.7 }}>
+      <div style={{ maxWidth: "1240px", margin: "0 auto", padding: "24px 32px 32px", fontSize: 12, color: muted, lineHeight: 1.7 }}>
         DPS = damage / wall-clock duration (idle included) · Combat DPS = damage / sum of encounter durations
         the player was active in — one denominator everywhere. 🔥 boss · 🐾 pet · 🔵 Combat Advantage ·
         🟡 Crit · ⚪ Deflected · 🟣/🟩 approx debuff glow/window (debuffs not in log). DPSPULSE is an unofficial fan tool, not affiliated with Cryptic Studios or
         Perfect World. Power/class icons via Official Neverwinter Wiki; layout inspired by NW Hub (nw-hub.com). Logs are parsed locally in your browser.
       </div>
-      </div>
+      </main>
       </div>
       {tourOverlay()}
     </div>

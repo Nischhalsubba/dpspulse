@@ -1,40 +1,62 @@
 //! Native egui dashboard — entire NW Hub-style breakdown inside the exe.
-//! No browser, no webview: Rust + egui painter, OpenUI light tokens, Inter.
-//! OpenUI language: 16px-radius white cards on #FAFAFA, soft shadow, generous
-//! spacing, indigo accent, streaming build-in (staggered fade/slide), animated
-//! KPI numbers, custom-painter area/bar/donut/segmented charts with hover
-//! tooltips, hover states on rows and buttons.
+//! No browser, no webview: Rust + egui painter, Inter.
+//! Approved OpenUI design (openui/design-preview.jsx): enterprise
+//! navy/indigo/teal/amber; light page #edf1f7, ink #0f1b2d, accent
+//! #4f46e5; dark page #0b1220, surface #111a2e, accent #818cf8.
+//! Rectangular segmented controls + radius-8 chips (NO pills), radius-16
+//! cards, left tree nav (Overview/Combat/Advanced), breadcrumbs.
 use eframe::egui;
 use nw_core::{powerdb, Aggregator, EncPlayer, Encounter, EncounterClass, EncounterOutcome, PlayerStats};
 use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
-pub const BG: egui::Color32 = egui::Color32::from_rgb(250, 250, 250);
+pub const BG: egui::Color32 = egui::Color32::from_rgb(237, 241, 247); // #edf1f7
 pub const SURFACE: egui::Color32 = egui::Color32::WHITE;
-pub const BORDER: egui::Color32 = egui::Color32::from_rgb(229, 229, 229);
-pub const INK: egui::Color32 = egui::Color32::from_rgb(23, 23, 23);
-pub const MUTED: egui::Color32 = egui::Color32::from_rgb(82, 82, 91); // >=7:1 on white
-pub const ACCENT: egui::Color32 = egui::Color32::from_rgb(79, 70, 229); // indigo-600
-pub const EMBER: egui::Color32 = egui::Color32::from_rgb(255, 110, 40);
-pub const GOOD: egui::Color32 = egui::Color32::from_rgb(7, 148, 85);
-pub const GOLD: egui::Color32 = egui::Color32::from_rgb(217, 119, 6);
+pub const BORDER: egui::Color32 = egui::Color32::from_rgb(216, 222, 233);
+pub const INK: egui::Color32 = egui::Color32::from_rgb(15, 27, 45); // #0f1b2d
+pub const MUTED: egui::Color32 = egui::Color32::from_rgb(71, 85, 105); // slate-600, AA on white/page
+pub const ACCENT: egui::Color32 = egui::Color32::from_rgb(79, 70, 229); // #4f46e5 light accent
+pub const EMBER: egui::Color32 = egui::Color32::from_rgb(245, 158, 11); // #f59e0b amber
+pub const GOOD: egui::Color32 = egui::Color32::from_rgb(4, 120, 87); // #047857
+pub const GOLD: egui::Color32 = egui::Color32::from_rgb(180, 83, 9); // #b45309
 pub const CA_BLUE: egui::Color32 = egui::Color32::from_rgb(2, 132, 199);
-const HOVER_BG: egui::Color32 = egui::Color32::from_rgb(245, 245, 250);
-const ZEBRA: egui::Color32 = egui::Color32::from_rgb(250, 250, 252);
+const HOVER_BG: egui::Color32 = egui::Color32::from_rgb(238, 242, 255);
+const ZEBRA: egui::Color32 = egui::Color32::from_rgb(248, 250, 252);
 /// OpenUI-ish categorical palette (indigo first).
 pub const PALETTE: [egui::Color32; 10] = [
-    egui::Color32::from_rgb(79, 70, 229),   // indigo
-    egui::Color32::from_rgb(255, 110, 40),  // ember
-    egui::Color32::from_rgb(13, 148, 136),  // teal
-    egui::Color32::from_rgb(217, 119, 6),   // gold
-    egui::Color32::from_rgb(2, 132, 199),   // blue (CA)
-    egui::Color32::from_rgb(147, 51, 234),  // purple
-    egui::Color32::from_rgb(219, 39, 119),  // pink
-    egui::Color32::from_rgb(7, 148, 85),    // green
+    egui::Color32::from_rgb(79, 70, 229),   // indigo #4f46e5
+    egui::Color32::from_rgb(13, 148, 136),  // teal #0d9488
+    egui::Color32::from_rgb(245, 158, 11),  // amber #f59e0b
+    egui::Color32::from_rgb(225, 29, 99),   // #e11d63
+    egui::Color32::from_rgb(2, 132, 199),   // #0284c7
+    egui::Color32::from_rgb(234, 88, 12),   // #ea580c
+    egui::Color32::from_rgb(124, 58, 237),  // #7c3aed
+    egui::Color32::from_rgb(8, 145, 178),   // #0891b2
     egui::Color32::from_rgb(100, 116, 139), // slate
-    egui::Color32::from_rgb(180, 83, 9),    // brown
+    egui::Color32::from_rgb(180, 83, 9),    // brown/amber-700
 ];
 pub fn palette(i: usize) -> egui::Color32 { PALETTE[i % PALETTE.len()] }
+
+/// Visible keyboard focus ring for painter rows (Tab navigation).
+fn focus_ring(ui: &egui::Ui, rect: egui::Rect, resp: &egui::Response) {
+    if resp.has_focus() {
+        ui.painter().rect_stroke(rect.shrink(1.0), 8.0,
+            egui::Stroke::new(2.0_f32, th_accent()),
+            egui::StrokeKind::Inside);
+    }
+}
+/// Consistent empty state: icon, title, what-to-do-next (never blank).
+fn empty_state(ui: &mut egui::Ui, icon: &str, title: &str, body: &str) {
+    ui.vertical_centered(|ui| {
+        ui.add_space(16.0);
+        ui.label(egui::RichText::new(icon).size(28.0).color(th_accent()));
+        ui.add_space(8.0);
+        ui.label(egui::RichText::new(title).size(16.0).strong().color(th_ink()));
+        ui.add_space(8.0);
+        ui.label(egui::RichText::new(body).size(14.0).color(th_muted()));
+        ui.add_space(16.0);
+    });
+}
 
 // ---------- theme (OpenUI light default, dark toggle; overlay stays dark) ----------
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -42,18 +64,26 @@ static DARK: AtomicBool = AtomicBool::new(false);
 pub fn set_dark(dark: bool) { DARK.store(dark, Ordering::SeqCst); }
 pub fn is_dark() -> bool { DARK.load(Ordering::SeqCst) }
 fn rgb(r: u8, g: u8, b: u8) -> egui::Color32 { egui::Color32::from_rgb(r, g, b) }
-pub fn th_bg() -> egui::Color32 { if is_dark() { rgb(13, 13, 16) } else { BG } }
-pub fn th_surface() -> egui::Color32 { if is_dark() { rgb(24, 24, 28) } else { SURFACE } }
-pub fn th_border() -> egui::Color32 { if is_dark() { rgb(46, 46, 54) } else { BORDER } }
-pub fn th_ink() -> egui::Color32 { if is_dark() { rgb(245, 245, 245) } else { INK } }
-pub fn th_muted() -> egui::Color32 { if is_dark() { rgb(196, 196, 205) } else { MUTED } }
-pub fn th_on_ink() -> egui::Color32 { if is_dark() { rgb(13, 13, 16) } else { egui::Color32::WHITE } }
-pub fn th_hover() -> egui::Color32 { if is_dark() { rgb(34, 34, 40) } else { HOVER_BG } }
-pub fn th_zebra() -> egui::Color32 { if is_dark() { rgb(28, 28, 33) } else { ZEBRA } }
-pub fn th_chart_bg() -> egui::Color32 { if is_dark() { rgb(20, 20, 24) } else { rgb(248, 248, 252) } }
-pub fn th_grid() -> egui::Color32 { if is_dark() { rgb(40, 40, 48) } else { rgb(234, 234, 240) } }
-pub fn th_track() -> egui::Color32 { if is_dark() { rgb(44, 44, 52) } else { rgb(238, 238, 238) } }
-pub fn th_sel_bg() -> egui::Color32 { if is_dark() { rgb(38, 36, 72) } else { rgb(238, 242, 255) } }
+pub fn th_bg() -> egui::Color32 { if is_dark() { rgb(11, 18, 32) } else { BG } } // dark #0b1220
+pub fn th_surface() -> egui::Color32 { if is_dark() { rgb(17, 26, 46) } else { SURFACE } } // dark #111a2e
+pub fn th_border() -> egui::Color32 { if is_dark() { rgb(51, 65, 85) } else { BORDER } }
+pub fn th_ink() -> egui::Color32 { if is_dark() { rgb(241, 245, 249) } else { INK } } // dark #f1f5f9
+pub fn th_muted() -> egui::Color32 { if is_dark() { rgb(148, 163, 184) } else { MUTED } }
+#[allow(dead_code)] // theme token, parity with th_accent_ink
+pub fn th_on_ink() -> egui::Color32 { if is_dark() { rgb(11, 18, 32) } else { egui::Color32::WHITE } }
+/// Theme accent: #4f46e5 light, #818cf8 dark (approved preview tokens).
+pub fn th_accent() -> egui::Color32 { if is_dark() { rgb(129, 140, 248) } else { ACCENT } }
+pub fn th_accent_ink() -> egui::Color32 { if is_dark() { rgb(11, 18, 32) } else { egui::Color32::WHITE } }
+pub fn th_amber() -> egui::Color32 { if is_dark() { rgb(251, 191, 36) } else { EMBER } } // #fbbf24 / #f59e0b
+/// Amber as TEXT: #b45309 light (AA on white; #f59e0b is fill/outline only).
+pub fn th_amber_text() -> egui::Color32 { if is_dark() { rgb(251, 191, 36) } else { GOLD } }
+pub fn th_teal() -> egui::Color32 { if is_dark() { rgb(45, 212, 191) } else { GOOD } } // text-safe teal both modes
+pub fn th_hover() -> egui::Color32 { if is_dark() { rgb(30, 41, 59) } else { HOVER_BG } }
+pub fn th_zebra() -> egui::Color32 { if is_dark() { rgb(15, 23, 42) } else { ZEBRA } }
+pub fn th_chart_bg() -> egui::Color32 { if is_dark() { rgb(15, 23, 42) } else { rgb(230, 235, 242) } } // section band / grid #e6ebf2
+pub fn th_grid() -> egui::Color32 { if is_dark() { rgb(51, 65, 85) } else { rgb(230, 235, 242) } }
+pub fn th_track() -> egui::Color32 { if is_dark() { rgb(51, 65, 85) } else { rgb(226, 232, 240) } }
+pub fn th_sel_bg() -> egui::Color32 { if is_dark() { rgb(30, 27, 75) } else { rgb(238, 242, 255) } }
 pub fn th_shadow() -> egui::Color32 {
     // BUGFIX 2026-12-28: light branch previously called th_shadow() itself
     // (infinite recursion) — first light-mode frame never finished, window
@@ -67,7 +97,7 @@ pub const DEBUFF_APPROX_LABEL: &str = "approx \u{2014} debuffs not in log";
 
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub enum Tab { Dashboard, Players, Compare, Rotation, Encounters, Diagnostics }
+pub enum Tab { Dashboard, Players, Compare, Rotation, Encounters, Diagnostics, Exports }
 #[derive(Clone, Copy, PartialEq)]
 pub enum SegmentMode { Encounter, Boss, Min1, Min5, Min15, Session }
 impl SegmentMode {
@@ -151,7 +181,7 @@ pub struct DashState {
     pub ui_scale: f32,
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum CompareSubtab { Timeline, Category, Activations, Powers, PerEncounter }
 impl CompareSubtab {
     pub fn label(self) -> &'static str {
@@ -170,10 +200,10 @@ impl CompareSubtab {
 pub fn visible_top_tabs(fewer: bool, expanded: bool) -> Vec<Tab> {
     if fewer && !expanded { vec![Tab::Dashboard, Tab::Players, Tab::Encounters] }
     else { vec![Tab::Dashboard, Tab::Players, Tab::Encounters, Tab::Compare,
-                Tab::Rotation, Tab::Diagnostics] }
+                Tab::Rotation, Tab::Diagnostics, Tab::Exports] }
 }
 pub fn hidden_tab_count(fewer: bool, expanded: bool) -> usize {
-    if fewer && !expanded { 3 } else { 0 }
+    if fewer && !expanded { 4 } else { 0 }
 }
 impl Default for DashState {
     fn default() -> Self { Self { tab: Tab::Dashboard, segment: SegmentMode::Encounter,
@@ -184,7 +214,7 @@ impl Default for DashState {
         had_data: false, card_idx: 0, tweens: HashMap::new(),
         last_frame: Instant::now(), dt: 0.016, export_msg: None,
         sort_key: "Damage", sort_asc: false, pets_included: true,
-        dark: false, fewer_tabs: false, show_more_tabs: false, left_rail: false,
+        dark: false, fewer_tabs: false, show_more_tabs: false, left_rail: true,
         focus_enc: None, show_non_boss: false, compare_focus_enc: None,
         compare_show_non_boss: false, enc_filter: HashSet::new(), selected_pet: None,
         rot_pan: 0.0, show_dot: false, compare_subtab: CompareSubtab::Timeline,
@@ -192,7 +222,7 @@ impl Default for DashState {
         timeline_chip: "All", dmg_cat_filter: None, drill_power: None,
         timing_include_encounter: false, enc_class_filter: None,
         mob_query: String::new(), expanded_enc: None,
-        nav_open: ["Parse", "Players"].into_iter().collect(),
+        nav_open: ["Overview", "Combat", "Advanced"].into_iter().collect(),
         detail_section: None, debuff: nw_core::DebuffSettings::default(),
         ca_mult: 1.15, enc_combined: HashSet::new(), enc_split: HashMap::new(),
         enc_window_filter: None, compare_act_power: None, ui_scale: 1.0 } }
@@ -306,14 +336,15 @@ pub fn class_of(p: &PlayerStats) -> &'static str {
 
 // ---------- animation primitives (pure, tested) ----------
 pub fn ease_out_cubic(t: f32) -> f32 { let t = t.clamp(0.0, 1.0); 1.0 - (1.0 - t).powi(3) }
-/// Streaming build-in: card `idx` starts 70ms after the previous, 420ms ease.
+/// Streaming build-in: card `idx` starts 40ms after the previous,
+/// 320ms ease-out (motion budget 200-400ms everywhere).
 pub fn stagger_progress(elapsed_s: f32, idx: usize) -> f32 {
-    ease_out_cubic((elapsed_s - idx as f32 * 0.07) / 0.42)
+    ease_out_cubic((elapsed_s - idx as f32 * 0.04) / 0.32)
 }
 /// Exponential KPI number tween toward target (frame-rate independent).
 pub fn tween_step(cur: f64, target: f64, dt: f32) -> f64 {
     if (target - cur).abs() <= target.abs().max(1.0) * 0.0005 { return target; }
-    cur + (target - cur) * (1.0 - (-dt.max(0.0) * 7.0).exp() as f64)
+    cur + (target - cur) * (1.0 - (-dt.max(0.0) * 9.0).exp() as f64) // ~95% in 330ms
 }
 pub fn share_fractions(values: &[f64]) -> Vec<f64> {
     let total: f64 = values.iter().map(|v| v.max(0.0)).sum();
@@ -982,7 +1013,7 @@ impl DashState {
             // stall a frame. Pack b64 decode also happens on first use here,
             // after the shell has painted.
             if self.icon_decodes_this_frame >= 6 {
-                ui.ctx().request_repaint_after(std::time::Duration::from_millis(50));
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(16));
                 return None;
             }
             self.icon_decodes_this_frame += 1;
@@ -996,7 +1027,7 @@ impl DashState {
     fn icon(&mut self, ui: &mut egui::Ui, key: &str, size: f32, label: &str) {
         let _ = self.icon_texture(ui, key);
         match self.textures.get(key).and_then(|t| t.as_ref()) {
-            Some(t) => { ui.add(egui::Image::new((t.id(), egui::vec2(size, size))).corner_radius(6)); }
+            Some(t) => { ui.add(egui::Image::new((t.id(), egui::vec2(size, size))).corner_radius(8)); }
             None => {
                 // Initials fallback (no wiki art in pack for this power):
                 // honest placeholder, listed in Diagnostics fallback list.
@@ -1023,13 +1054,13 @@ impl DashState {
         stagger_progress(self.anim_start.elapsed().as_secs_f32(), idx)
     }
     fn progress(&self) -> f32 {
-        ease_out_cubic(self.anim_start.elapsed().as_secs_f32() / 0.6)
+        ease_out_cubic(self.anim_start.elapsed().as_secs_f32() / 0.36)
     }
     /// Animated KPI number: tweens toward target, repaints while moving.
     fn tween(&mut self, ui: &egui::Ui, key: &str, target: f64) -> f64 {
         let cur = *self.tweens.entry(key.to_string()).or_insert(0.0);
         let next = tween_step(cur, target, self.dt);
-        if next != target { ui.ctx().request_repaint_after(std::time::Duration::from_millis(50)); }
+        if next != target { ui.ctx().request_repaint_after(std::time::Duration::from_millis(16)); }
         self.tweens.insert(key.to_string(), next);
         next
     }
@@ -1038,9 +1069,11 @@ impl DashState {
         let shown = self.tween(ui, key, target);
         card_frame(ui, self.card_progress(), |ui| {
             caption(ui, label);
-            ui.add_space(4.0);
-            ui.label(egui::RichText::new(fmt(shown)).size(28.0).strong().color(th_ink()));
-            ui.add_space(2.0);
+            ui.add_space(8.0);
+            ui.label(egui::RichText::new(fmt(shown)).size(28.0).strong().color(th_ink()))
+                .on_hover_text(format!("{label}: {} (exact from log) · {hint}",
+                    fmt_full(target)));
+            ui.add_space(8.0);
             muted(ui, hint.to_string());
         });
     }
@@ -1049,7 +1082,7 @@ impl DashState {
 
 /// OpenUI card frame: white, radius 16, soft shadow, fade/slide by progress.
 fn card_frame(ui: &mut egui::Ui, p: f32, add: impl FnOnce(&mut egui::Ui)) {
-    if p < 1.0 { ui.ctx().request_repaint_after(std::time::Duration::from_millis(50)); ui.add_space((1.0 - p) * 12.0); }
+    if p < 1.0 { ui.ctx().request_repaint_after(std::time::Duration::from_millis(16)); ui.add_space((1.0 - p) * 12.0); }
     ui.scope(|ui| {
         ui.set_opacity(p.max(0.02));
         egui::Frame::new().fill(th_surface()).corner_radius(16)
@@ -1106,20 +1139,52 @@ fn bar(ui: &mut egui::Ui, frac: f64, color: egui::Color32) {
     let mut f = rect; f.set_width(rect.width() * frac.clamp(0.0, 1.0) as f32);
     p.rect_filled(f, 3.0, color);
 }
-/// Pill chip button with hover state; returns clicked.
+/// Rectangular chip (radius 8, NO pill) with hover state; returns clicked.
 fn chip(ui: &mut egui::Ui, label: &str, selected: bool) -> bool {
-    let btn = egui::Button::new(egui::RichText::new(label).size(12.0).strong()
-        .color(if selected { th_on_ink() } else { th_ink() }))
-        .fill(if selected { th_ink() } else { th_surface() }).corner_radius(255)
-        .stroke(egui::Stroke::new(1.0_f32, if selected { th_ink() } else { th_border() }))
+    let btn = egui::Button::new(egui::RichText::new(label).size(12.5).strong()
+        .color(if selected { th_accent_ink() } else { th_ink() }))
+        .fill(if selected { th_accent() } else { th_surface() }).corner_radius(8)
+        .stroke(egui::Stroke::new(1.0_f32, if selected { th_accent() } else { th_border() }))
         .min_size(egui::vec2(0.0, 32.0));
-    ui.add(btn).clicked()
+    ui.add(btn).on_hover_text(label).clicked()
+}
+/// Joined rectangular segmented control (radius 8 outer corners only).
+/// Returns clicked index. Used for Compare subtabs / section switches —
+/// never a row of pills.
+fn segmented(ui: &mut egui::Ui, labels: &[&str], selected: usize) -> Option<usize> {
+    let mut clicked = None;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        for (i, label) in labels.iter().enumerate() {
+            let sel = i == selected;
+            let radius = egui::CornerRadius {
+                nw: if i == 0 { 8 } else { 0 }, sw: if i == 0 { 8 } else { 0 },
+                ne: if i + 1 == labels.len() { 8 } else { 0 },
+                se: if i + 1 == labels.len() { 8 } else { 0 } };
+            let btn = egui::Button::new(egui::RichText::new(*label).size(13.0).strong()
+                .color(if sel { th_accent_ink() } else { th_muted() }))
+                .fill(if sel { th_accent() } else { th_chart_bg() })
+                .corner_radius(radius)
+                .stroke(egui::Stroke::new(1.0_f32, th_border()))
+                .min_size(egui::vec2(0.0, 36.0));
+            if ui.add(btn).on_hover_text(*label).clicked() { clicked = Some(i); }
+        }
+    });
+    clicked
+}
+/// OpenUI section band (preview: grey-blue strip above each section).
+fn section_band(ui: &mut egui::Ui, label: &str) {
+    egui::Frame::new().fill(th_chart_bg()).corner_radius(12)
+        .inner_margin(egui::Margin::symmetric(16, 12)).show(ui, |ui| {
+            ui.label(egui::RichText::new(label).size(15.0).strong().color(th_ink()));
+        });
+    ui.add_space(12.0);
 }
 fn ghost_button(ui: &mut egui::Ui, label: &str) -> bool {
-    ui.add(egui::Button::new(egui::RichText::new(label).size(12.0).strong().color(th_ink()))
-        .fill(th_surface()).corner_radius(255)
+    ui.add(egui::Button::new(egui::RichText::new(label).size(12.5).strong().color(th_ink()))
+        .fill(th_surface()).corner_radius(8)
         .stroke(egui::Stroke::new(1.0_f32, th_border()))
-        .min_size(egui::vec2(0.0, 32.0))).clicked()
+        .min_size(egui::vec2(0.0, 32.0))).on_hover_text(label).clicked()
 }
 
 // ---------- custom-painter charts (hover tooltips) ----------
@@ -1128,7 +1193,7 @@ struct ChartItem { label: String, value: f64, color: egui::Color32 }
 /// Indigo area chart over 5s buckets, gridlines, hover crosshair + tooltip.
 fn area_chart(ui: &mut egui::Ui, series: &[(String, Vec<f64>, egui::Color32)], height: f32, progress: f32) {
     let n = series.iter().map(|(_, v, _)| v.len()).max().unwrap_or(0);
-    if n == 0 { muted(ui, "No timeline yet".into()); return; }
+    if n == 0 { empty_state(ui, "◉", "No timeline yet", "Fight with /combatlog 1 on, or Open Past Log — DPS buckets appear here."); return; }
     let max = series.iter().flat_map(|(_, v, _)| v.iter()).cloned().fold(1.0, f64::max);
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), height), egui::Sense::hover());
     let painter = ui.painter_at(rect);
@@ -1186,7 +1251,7 @@ fn area_chart(ui: &mut egui::Ui, series: &[(String, Vec<f64>, egui::Color32)], h
 
 /// Vertical bar chart, animated grow, hover tooltip per bar.
 fn bar_chart(ui: &mut egui::Ui, items: &[ChartItem], height: f32, progress: f32) {
-    if items.is_empty() { muted(ui, "No data yet".into()); return; }
+    if items.is_empty() { empty_state(ui, "◎", "No data yet", "No counted damage in this view yet — fight, or clear the encounter filter."); return; }
     let max = items.iter().map(|i| i.value).fold(1.0, f64::max);
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), height), egui::Sense::hover());
     let painter = ui.painter_at(rect);
@@ -1223,7 +1288,7 @@ fn bar_chart(ui: &mut egui::Ui, items: &[ChartItem], height: f32, progress: f32)
 
 /// Donut chart with center total, hover slice tooltip + legend.
 fn donut_chart(ui: &mut egui::Ui, items: &[ChartItem], size: f32, progress: f32) {
-    if items.is_empty() { muted(ui, "No data yet".into()); return; }
+    if items.is_empty() { empty_state(ui, "◎", "No data yet", "No counted damage in this view yet — fight, or clear the encounter filter."); return; }
     let total: f64 = items.iter().map(|i| i.value.max(0.0)).sum();
     ui.horizontal(|ui| {
         let (rect, resp) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
@@ -1282,7 +1347,7 @@ fn donut_chart(ui: &mut egui::Ui, items: &[ChartItem], size: f32, progress: f32)
 
 /// Segmented share bar (OpenUI SegmentedBar): one bar, proportional segments.
 fn segmented_bar(ui: &mut egui::Ui, items: &[ChartItem], progress: f32) {
-    if items.is_empty() { muted(ui, "No data yet".into()); return; }
+    if items.is_empty() { empty_state(ui, "◎", "No data yet", "No counted damage in this view yet — fight, or clear the encounter filter."); return; }
     let total: f64 = items.iter().map(|i| i.value.max(0.0)).sum();
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 22.0), egui::Sense::hover());
     let painter = ui.painter_at(rect);
@@ -1309,7 +1374,7 @@ fn segmented_bar(ui: &mut egui::Ui, items: &[ChartItem], progress: f32) {
                 if total > 0.0 { item.value / total * 100.0 } else { 0.0 }));
         });
     }
-    ui.add_space(6.0);
+    ui.add_space(8.0);
     ui.horizontal_wrapped(|ui| {
         for item in items {
             let (r, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
@@ -1397,79 +1462,36 @@ pub fn debuff_settings_ui(ui: &mut egui::Ui, st: &mut DashState) {
     });
     st.debuff = st.debuff.clamped();
 }
+/// Fallback section nav when Left navigation is off in Settings:
+/// one joined rectangular segmented row. Theme/fewer/left-nav/text-size/
+/// overlay/exports deliberately do NOT live here — single Settings menu
+/// (top-right) + Advanced > Exports in the tree own them.
 pub fn tab_bar(ui: &mut egui::Ui, st: &mut DashState, snap: Option<&Snap>) {
     set_dark(st.dark);
     let (np, ne) = snap.map(|s| (s.players.len(), s.encounters.len())).unwrap_or((0, 0));
-    let label = |tab: Tab| match tab {
+    let tabs = visible_top_tabs(st.fewer_tabs, st.show_more_tabs);
+    let labels: Vec<String> = tabs.iter().map(|tab| match tab {
         Tab::Players => format!("Players ({np})"),
         Tab::Compare => "Compare".to_string(),
         Tab::Rotation => "Party Rotation".to_string(),
         Tab::Encounters => format!("Encounters ({ne})"),
-        Tab::Diagnostics => "Diagnostics · Advanced".to_string(),
-        Tab::Dashboard => "🏠 Home".to_string(),
-    };
+        Tab::Diagnostics => "Diagnostics".to_string(),
+        Tab::Exports => "Exports".to_string(),
+        Tab::Dashboard => "Home".to_string(),
+    }).collect();
+    let refs: Vec<&str> = labels.iter().map(|l| l.as_str()).collect();
+    let sel = tabs.iter().position(|t| *t == st.tab).unwrap_or(0);
     ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing.x = 10.0;
-        for tab in visible_top_tabs(st.fewer_tabs, st.show_more_tabs) {
-            let sel = st.tab == tab;
-            let btn = egui::Button::new(egui::RichText::new(label(tab)).size(14.0).strong()
-                .color(if sel { th_on_ink() } else { th_ink() }))
-                .fill(if sel { th_ink() } else { th_surface() }).corner_radius(255)
-                .stroke(egui::Stroke::new(1.0_f32, th_border()))
-                .min_size(egui::vec2(0.0, 38.0));
-            let tip = match tab {
-                Tab::Players => "Everyone's damage, DPS and Combat DPS. Click a player for their full breakdown. (Ctrl+1)",
-                Tab::Compare => "Pick 2 or more players and compare them side by side. (Ctrl+2)",
-                Tab::Rotation => "Every cast on a timeline, one row per player. (Ctrl+3)",
-                Tab::Encounters => "Each fight. Check fights to filter everything else. Ctrl+click combines, Shift+click splits. (Ctrl+4)",
-                Tab::Diagnostics => "Parse health: dropped lines, unknown powers, pets, class detection. (Ctrl+5)",
-                Tab::Dashboard => "Start here: party overview, top players, latest fight. (Ctrl+1)",
-            };
-            if ui.add(btn).on_hover_text(tip).clicked() {
-                st.tab = tab;
-                if tab != Tab::Players { st.selected_player = None; st.selected_pet = None; }
-            }
+        if let Some(i) = segmented(ui, &refs, sel) {
+            st.tab = tabs[i];
+            if st.tab != Tab::Players { st.selected_player = None; st.selected_pet = None; }
         }
         let hidden = hidden_tab_count(st.fewer_tabs, st.show_more_tabs);
-        if hidden > 0 && chip(ui, &format!("+{hidden} more"), false) {
+        if hidden > 0 && chip(ui, &format!("+{hidden} more sections"), false) {
             st.show_more_tabs = true;
         }
         if st.fewer_tabs && st.show_more_tabs && chip(ui, "Show fewer", false) {
             st.show_more_tabs = false;
-        }
-    });
-    // Actions on their OWN wrapped row: right_to_left inside
-    // horizontal_wrapped overlapped tabs at 1100px (user screenshot).
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing.x = 10.0;
-        {
-            if chip(ui, if st.dark { "\u{2600} Light" } else { "\u{1f319} Dark" }, st.dark) {
-                st.dark = !st.dark; set_dark(st.dark);
-            }
-            if chip(ui, "Fewer tabs", st.fewer_tabs) {
-                st.fewer_tabs = !st.fewer_tabs;
-                if !st.fewer_tabs { st.show_more_tabs = false; }
-            }
-            if chip(ui, "Left nav", st.left_rail) { st.left_rail = !st.left_rail; }
-            for (label, scale) in [("A", 1.0f32), ("A+", 1.15), ("A++", 1.3)] {
-                if chip(ui, label, (st.ui_scale - scale).abs() < 0.01) {
-                    st.ui_scale = scale;
-                }
-            }
-            if let Some(snap) = snap {
-                if ghost_button(ui, "Export JSON") {
-                    let c = diagnostics_json(snap);
-                    do_export(st, "dpspulse-diagnostics.json", &c);
-                }
-                if ghost_button(ui, "Export CSV") {
-                    let c = players_csv(snap);
-                    do_export(st, "dpspulse-players.csv", &c);
-                }
-                if ghost_button(ui, "Copy CSV") {
-                    ui.ctx().copy_text(players_csv(snap));
-                    st.export_msg = Some("Players CSV copied to clipboard".into());
-                }
-            }
         }
     });
 }
@@ -1489,9 +1511,9 @@ fn focus_chips(ui: &mut egui::Ui, snap: &Snap, focus: &mut Option<usize>,
             let label = if boss { format!("\u{1f525} {name}") } else { name };
             let sel = *focus == Some(i);
             let btn = egui::Button::new(egui::RichText::new(label).size(12.0).strong()
-                .color(if sel { egui::Color32::WHITE } else { EMBER }))
-                .fill(if sel { EMBER } else { th_surface() }).corner_radius(255)
-                .stroke(egui::Stroke::new(1.0_f32, EMBER))
+                .color(if sel { egui::Color32::from_rgb(15, 27, 45) } else { th_amber_text() }))
+                .fill(if sel { th_amber() } else { th_surface() }).corner_radius(8)
+                .stroke(egui::Stroke::new(1.0_f32, th_amber()))
                 .min_size(egui::vec2(0.0, 32.0));
             if ui.add(btn).clicked() { *focus = if sel { None } else { Some(i) }; }
         }
@@ -1505,7 +1527,11 @@ fn focus_chips(ui: &mut egui::Ui, snap: &Snap, focus: &mut Option<usize>,
     });
 }
 
-// ---------- left-nav accordion (NW Hub tree, pure model + render) ----------
+// ---------- left tree nav (approved OpenUI hierarchy) ----------
+// Overview > Home; Combat > Players / Encounters / Compare / Party
+// Rotation (drill-down children: players + their sections, boss
+// encounter filters, compare subtabs); Advanced > Diagnostics / Exports.
+// Fewer-sections hides Compare/Rotation/Advanced behind "+N more".
 pub const DETAIL_SECTIONS: [&str; 10] = ["Overview", "Timeline & Powers",
     "Damage Out", "Deaths", "Healing", "Damage Taken", "Shielding",
     "Timing", "Positioning", "Other"];
@@ -1519,65 +1545,100 @@ pub fn detail_any_visible(selected: Option<&str>, sections: &[&str]) -> bool {
 pub enum NavAction {
     Tab(Tab), Player(String), Section(Option<&'static str>),
     EncounterFilter(usize), ToggleSplitPets, ClearEncFilter,
+    CompareSubtab(CompareSubtab), ShowMore, ShowFewer,
 }
 #[derive(Debug, Clone, PartialEq)]
-pub struct NavItem { pub label: String, pub action: NavAction, pub selected: bool }
+pub struct NavItem { pub label: String, pub action: NavAction,
+                     pub selected: bool, pub depth: u8 }
 #[derive(Debug, Clone, PartialEq)]
 pub struct NavGroup { pub title: &'static str, pub items: Vec<NavItem> }
-/// Full NW Hub left-nav tree: Parse / Players (every player, name+handle)
-/// / Player detail sections (when a player is open) / Encounters (boss
-/// filter toggles) / Log. Pure + tested; render only applies actions.
+/// Pure + tested tree model; render only applies actions. Drill-down
+/// children appear under the active section (preview behaviour), so the
+/// tree stays short until you open Players/Encounters/Compare.
 pub fn nav_model(snap: &Snap, st: &DashState) -> Vec<NavGroup> {
     let item = |label: String, action: NavAction, selected: bool|
-        NavItem { label, action, selected };
-    let mut groups = vec![
-        NavGroup { title: "Parse", items: vec![
-            item("🏠 Home".into(), NavAction::Tab(Tab::Dashboard), st.tab == Tab::Dashboard),
-            item(format!("Players ({})", snap.players.len()), NavAction::Tab(Tab::Players),
-                 st.tab == Tab::Players && st.selected_player.is_none()),
-            item("Compare Players".into(), NavAction::Tab(Tab::Compare), st.tab == Tab::Compare),
-            item("Party Rotation".into(), NavAction::Tab(Tab::Rotation), st.tab == Tab::Rotation),
-        ]},
-        NavGroup { title: "Players", items: snap.players.iter().map(|pl| {
+        NavItem { label, action, selected, depth: 0 };
+    let child = |label: String, action: NavAction, selected: bool, depth: u8|
+        NavItem { label, action, selected, depth };
+    let fewer = st.fewer_tabs && !st.show_more_tabs;
+    let mut combat = vec![
+        item(format!("◉  Players ({})", snap.players.len()),
+             NavAction::Tab(Tab::Players),
+             st.tab == Tab::Players && st.selected_player.is_none()
+                 && st.selected_pet.is_none())];
+    if st.tab == Tab::Players || st.selected_player.is_some() {
+        for pl in &snap.players {
             let label = if pl.handle.is_empty() { pl.name.clone() }
                         else { format!("{} {}", pl.name, pl.handle) };
-            item(format!("{label} · {}", fmt_short(pl.damage)),
-                 NavAction::Player(pl.key()),
-                 st.selected_player.as_deref() == Some(pl.key().as_str()))
-        }).chain([item(format!("{} Split Pets", if st.split_pets { "☑" } else { "☐" }),
-                       NavAction::ToggleSplitPets, st.split_pets)]).collect() },
-    ];
-    if let Some(key) = &st.selected_player {
-        if let Some(pl) = snap.players.iter().find(|pl| &pl.key() == key) {
-            let mut items = vec![item(format!("{} — all sections", pl.name),
-                NavAction::Section(None), st.detail_section.is_none())];
-            for sec in DETAIL_SECTIONS {
-                items.push(item(sec.to_string(), NavAction::Section(Some(sec)),
-                                st.detail_section == Some(sec)));
+            let is_sel = st.selected_player.as_deref() == Some(pl.key().as_str());
+            combat.push(child(format!("{label} · {}", fmt_short(pl.damage)),
+                NavAction::Player(pl.key()), is_sel, 1));
+            if is_sel {
+                // player sections: vertical subnav in the tree
+                combat.push(child(format!("{} — all sections", pl.name),
+                    NavAction::Section(None), st.detail_section.is_none(), 2));
+                for sec in DETAIL_SECTIONS {
+                    combat.push(child(sec.to_string(),
+                        NavAction::Section(Some(sec)),
+                        st.detail_section == Some(sec), 2));
+                }
             }
-            groups.push(NavGroup { title: "Player detail", items });
         }
+        combat.push(child(format!("{} Split Pets",
+            if st.split_pets { "☑" } else { "☐" }),
+            NavAction::ToggleSplitPets, st.split_pets, 1));
     }
-    let mut enc_items = vec![
-        item(format!("Encounters ({})", snap.encounters.len()),
-             NavAction::Tab(Tab::Encounters), st.tab == Tab::Encounters)];
-    for (i, e) in snap.encounters.iter().enumerate() {
-        if e.class != EncounterClass::Boss { continue; }
-        enc_items.push(item(
-            format!("{} 🔥 #{} {}{}", if st.enc_filter.contains(&i) { "☑" } else { "☐" },
+    combat.push(item(format!("⚔  Encounters ({})", snap.encounters.len()),
+        NavAction::Tab(Tab::Encounters), st.tab == Tab::Encounters));
+    if st.tab == Tab::Encounters || !st.enc_filter.is_empty() {
+        for (i, e) in snap.encounters.iter().enumerate() {
+            if e.class != EncounterClass::Boss { continue; }
+            combat.push(child(
+                format!("{} 🔥 #{} {}{}",
+                    if st.enc_filter.contains(&i) { "☑" } else { "☐" },
                     i + 1, e.top_target,
                     if e.extra > 0 { format!(" +{}", e.extra) } else { String::new() }),
-            NavAction::EncounterFilter(i), st.enc_filter.contains(&i)));
+                NavAction::EncounterFilter(i), st.enc_filter.contains(&i), 1));
+        }
+        if !st.enc_filter.is_empty() {
+            combat.push(child("Clear encounter filter".into(),
+                NavAction::ClearEncFilter, false, 1));
+        }
     }
-    if !st.enc_filter.is_empty() {
-        enc_items.push(item("Clear encounter filter".into(),
-                            NavAction::ClearEncFilter, false));
+    if !fewer {
+        combat.push(item("⇄  Compare".into(), NavAction::Tab(Tab::Compare),
+                         st.tab == Tab::Compare));
+        if st.tab == Tab::Compare {
+            for sub in CompareSubtab::ALL {
+                combat.push(child(sub.label().to_string(),
+                    NavAction::CompareSubtab(sub),
+                    st.compare_subtab == sub, 1));
+            }
+        }
+        combat.push(item("↻  Party Rotation".into(),
+            NavAction::Tab(Tab::Rotation), st.tab == Tab::Rotation));
+    } else {
+        combat.push(item(format!("+{} more sections…",
+            hidden_tab_count(true, false)), NavAction::ShowMore, false));
     }
-    groups.push(NavGroup { title: "Encounters", items: enc_items });
-    groups.push(NavGroup { title: "Log", items: vec![
-        item("Diagnostics".into(), NavAction::Tab(Tab::Diagnostics),
-             st.tab == Tab::Diagnostics),
-    ]});
+    if st.fewer_tabs && st.show_more_tabs {
+        combat.push(item("Show fewer sections".into(),
+            NavAction::ShowFewer, false));
+    }
+    let mut groups = vec![
+        NavGroup { title: "Overview", items: vec![
+            item("⌂  Home".into(), NavAction::Tab(Tab::Dashboard),
+                 st.tab == Tab::Dashboard)] },
+        NavGroup { title: "Combat", items: combat },
+    ];
+    if !fewer {
+        groups.push(NavGroup { title: "Advanced", items: vec![
+            item("◎  Diagnostics".into(), NavAction::Tab(Tab::Diagnostics),
+                 st.tab == Tab::Diagnostics),
+            item("⇩  Exports".into(), NavAction::Tab(Tab::Exports),
+                 st.tab == Tab::Exports),
+        ]});
+    }
     groups
 }
 pub fn nav_toggle(open: &mut HashSet<&'static str>, title: &'static str) {
@@ -1592,7 +1653,7 @@ fn apply_nav(st: &mut DashState, action: NavAction) {
         NavAction::Player(key) => {
             st.tab = Tab::Players; st.selected_pet = None;
             st.selected_player = Some(key);
-            st.nav_open.insert("Player detail");
+            st.nav_open.insert("Combat");
         }
         NavAction::Section(sec) => {
             st.detail_section = sec;
@@ -1603,35 +1664,103 @@ fn apply_nav(st: &mut DashState, action: NavAction) {
         }
         NavAction::ToggleSplitPets => { st.split_pets = !st.split_pets; st.tab = Tab::Players; }
         NavAction::ClearEncFilter => st.enc_filter.clear(),
+        NavAction::CompareSubtab(sub) => {
+            st.tab = Tab::Compare; st.compare_subtab = sub;
+        }
+        NavAction::ShowMore => st.show_more_tabs = true,
+        NavAction::ShowFewer => st.show_more_tabs = false,
     }
 }
-fn left_nav(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap) {
-    card_frame(ui, 1.0, |ui| {
+/// Breadcrumb segments (source added by caller): Home > section > drill.
+pub fn breadcrumb(st: &DashState) -> Vec<String> {
+    let mut crumbs = vec!["Home".to_string()];
+    match st.tab {
+        Tab::Dashboard => {}
+        Tab::Players => {
+            crumbs.push("Players".into());
+            if let Some((_, pet)) = &st.selected_pet {
+                crumbs.push(format!("🐾 {pet}"));
+            } else if let Some(n) = &st.selected_player {
+                crumbs.push(n.split(['|', '\u{1}']).next().unwrap_or(n).to_string());
+                if let Some(sec) = st.detail_section { crumbs.push(sec.into()); }
+            }
+        }
+        Tab::Encounters => crumbs.push("Encounters".into()),
+        Tab::Compare => {
+            crumbs.push("Compare".into());
+            crumbs.push(st.compare_subtab.label().into());
+        }
+        Tab::Rotation => crumbs.push("Party Rotation".into()),
+        Tab::Diagnostics => crumbs.push("Diagnostics".into()),
+        Tab::Exports => crumbs.push("Exports".into()),
+    }
+    crumbs
+}
+fn left_nav(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap, source: &str) {
+    egui::Frame::new().fill(th_surface()).corner_radius(12)
+        .stroke(egui::Stroke::new(1.0_f32, th_border()))
+        .inner_margin(egui::Margin::same(16)).show(ui, |ui| {
         for group in nav_model(snap, st) {
             let open = st.nav_open.contains(group.title);
             let header = egui::Button::new(egui::RichText::new(
-                format!("{} {}", if open { "▾" } else { "▸" }, group.title))
-                .size(13.0).strong().color(th_ink())).frame(false);
+                format!("{}  {}", if open { "▾" } else { "▸" },
+                        group.title.to_uppercase()))
+                .size(11.5).strong().color(th_muted())).frame(false);
             if ui.add(header).clicked() { nav_toggle(&mut st.nav_open, group.title); }
+            ui.add_space(8.0);
             if open {
                 for it in group.items {
-                    let btn = egui::Button::new(egui::RichText::new(&it.label)
-                        .size(12.5).color(if it.selected { ACCENT } else { th_ink() })
-                        .strong()).frame(false);
-                    if ui.add(btn).on_hover_text(&it.label).clicked() {
+                    let width = ui.available_width();
+                    let h = if it.depth == 0 { 38.0 } else { 32.0 };
+                    let (rect, resp) = ui.allocate_exact_size(
+                        egui::vec2(width, h), egui::Sense::click());
+                    let painter = ui.painter_at(rect);
+                    if it.selected {
+                        painter.rect_filled(rect, 8.0, th_sel_bg());
+                        let mut bar = rect; bar.set_width(3.0);
+                        painter.rect_filled(bar, 2.0, th_accent());
+                    } else if resp.hovered() {
+                        painter.rect_filled(rect, 8.0, th_hover());
+                    }
+                    if resp.hovered() {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                    }
+                    let clip = painter.with_clip_rect(rect.shrink2(egui::vec2(6.0, 0.0)));
+                    clip.text(
+                        egui::pos2(rect.left() + 12.0 + it.depth as f32 * 18.0,
+                                   rect.center().y),
+                        egui::Align2::LEFT_CENTER, &it.label,
+                        egui::FontId::proportional(
+                            if it.depth == 0 { 15.0 } else { 13.0 }),
+                        if it.selected { th_ink() } else { th_muted() });
+                    focus_ring(ui, rect, &resp);
+                    if resp.on_hover_text(&it.label).clicked() {
                         apply_nav(st, it.action);
                     }
+                    ui.add_space(8.0);
                 }
             }
-            ui.add_space(8.0);
+            ui.add_space(16.0);
         }
-        muted(ui, "NW Hub left-nav accordion; top tabs stay available.".into());
+        // "Where am I?" card (preview sidebar footer)
+        egui::Frame::new().fill(th_sel_bg()).corner_radius(12)
+            .inner_margin(egui::Margin::same(16)).show(ui, |ui| {
+            ui.label(egui::RichText::new("Where am I?").size(13.0).strong()
+                .color(th_ink()));
+            ui.label(egui::RichText::new(format!("{} › {}. Pick Players or \
+                Encounters on the left; click a name to drill into its detail.",
+                source, breadcrumb(st).join(" › ")))
+                .size(13.0).color(th_muted()));
+        });
     });
 }
 
-pub fn show(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap, live_status: &str) {
+/// `source` = "Live" or "Past Log" (top segmented control in main.rs);
+/// breadcrumb = source › Home › section › drill-down, with parse-health
+/// accuracy label top-right (preview header).
+pub fn show(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap,
+            live_status: &str, source: &str) {
     set_dark(st.dark);
-    // frame timing for tweens; restart build-in on tab switch / first data
     let now = Instant::now();
     st.dt = now.duration_since(st.last_frame).as_secs_f32().clamp(0.001, 0.1);
     st.last_frame = now;
@@ -1641,53 +1770,87 @@ pub fn show(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap, live_status: &st
         st.last_tab = st.tab;
     }
     st.had_data = has_data;
-    // Keyboard navigation: Ctrl+1..6 switches tabs (Tab/Shift+Tab and
-    // Enter/Space work on every button via egui focus).
+    // Keyboard: Ctrl+1..7 switches sections in tree order.
     let tab_key = ui.ctx().input(|i| {
         if !i.modifiers.ctrl { return None; }
-        [egui::Key::Num1, egui::Key::Num2, egui::Key::Num3,
-         egui::Key::Num4, egui::Key::Num5, egui::Key::Num6]
+        [egui::Key::Num1, egui::Key::Num2, egui::Key::Num3, egui::Key::Num4,
+         egui::Key::Num5, egui::Key::Num6, egui::Key::Num7]
             .iter().position(|k| i.key_pressed(*k))
     });
     if let Some(i) = tab_key {
         st.tab = [Tab::Dashboard, Tab::Players, Tab::Encounters,
-                  Tab::Compare, Tab::Rotation, Tab::Diagnostics][i];
+                  Tab::Compare, Tab::Rotation, Tab::Diagnostics,
+                  Tab::Exports][i];
         if st.tab != Tab::Players { st.selected_player = None; st.selected_pet = None; }
     }
     st.card_idx = 0;
     st.icon_decodes_this_frame = 0;
     ui.spacing_mut().item_spacing = egui::vec2(12.0, 8.0);
-    { // Breadcrumb + one-line "where am I / what is this" on every page.
-        let (crumb, desc) = match st.tab {
-            Tab::Dashboard => ("Home".to_string(), "Start here. Party totals, top damage, latest fight — then click a player or a fight to drill in."),
-            Tab::Players => (match &st.selected_player {
-                Some(n) => format!("Home  ›  Players  ›  {}", n.split('|').next().unwrap_or(n)),
-                None => "Home  ›  Players".to_string() },
-                "Everyone ranked. Click a player row for their powers, healing, deaths and rotation."),
-            Tab::Encounters => ("Home  ›  Encounters".into(), "Every fight (boss / medium / trash). Tick fights to filter Players & Compare to just those fights."),
-            Tab::Compare => ("Home  ›  Compare".into(), "Tick 2+ players to compare DPS, powers, categories and per-fight results side by side."),
-            Tab::Rotation => ("Home  ›  Party Rotation".into(), "When each power was cast, one lane per player. Use SHOW chips to reveal at-wills etc."),
-            Tab::Diagnostics => ("Home  ›  Diagnostics · Advanced".into(), "Parse health for power users: dropped lines, unknown powers, pets, exports. You can ignore this day-to-day."),
-        };
-        ui.horizontal_wrapped(|ui| {
-            ui.label(egui::RichText::new(crumb).size(13.0).strong().color(th_muted()));
-            ui.label(egui::RichText::new("?").size(13.0).strong().color(ACCENT))
-                .on_hover_text(desc);
+    if st.left_rail {
+        ui.horizontal_top(|ui| {
+            ui.allocate_ui(egui::vec2(264.0, 0.0),
+                |ui| left_nav(ui, st, snap, source));
+            ui.add_space(8.0);
+            ui.vertical(|ui| show_main(ui, st, snap, live_status, source));
         });
-        ui.label(egui::RichText::new(desc).size(13.0).color(th_muted()));
-        ui.add_space(8.0);
+    } else {
+        show_main(ui, st, snap, live_status, source);
     }
+}
+
+fn show_main(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap,
+             live_status: &str, source: &str) {
+    let past = source == "Past Log";
+    let (title, desc): (String, &str) = match st.tab {
+        Tab::Dashboard => (
+            if past { "Past Log — session summary".into() }
+            else { "Live combat".into() },
+            "Party first, then players, rotation and encounters — in that order, every time."),
+        Tab::Players => (
+            st.selected_player.as_ref()
+                .map(|n| n.split(['|', '\u{1}']).next().unwrap_or(n).to_string())
+                .unwrap_or_else(|| "Players".into()),
+            "Everyone ranked. Click a player for powers, healing, shielding, deaths and timing — sections in the left subnav."),
+        Tab::Encounters => ("Encounters".into(),
+            "Every fight (boss / medium / trash). Tick fights to filter Players & Compare. Kill / wipe is detected from the log, labelled as such."),
+        Tab::Compare => ("Compare".into(),
+            "Tick 2+ players; subtabs (timeline / category / activations / powers / per-encounter) in the segmented control and left tree."),
+        Tab::Rotation => ("Party Rotation".into(),
+            "When each power was cast, one lane per player. Debuff windows are approx — debuffs are not in the log."),
+        Tab::Diagnostics => ("Diagnostics".into(),
+            "Parse health for power users: dropped lines, unknown powers, pets, class detection (guessed from signature powers). Safe to ignore day-to-day."),
+        Tab::Exports => ("Exports".into(),
+            "CSV / JSON / improvement bundle. Per-player and compare exports also stay on their pages."),
+    };
+    ui.horizontal_wrapped(|ui| {
+        ui.label(egui::RichText::new(format!("{} {}  ›  {}",
+            if past { "🕘" } else { "●" }, source,
+            breadcrumb(st).join("  ›  ")))
+            .size(13.5).color(th_muted()));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.label(egui::RichText::new(format!(
+                "Parse health: {} parsed · {} dropped · exact",
+                fmt_full(snap.parsed as f64), fmt_full(snap.dropped as f64)))
+                .size(13.0).color(th_muted()))
+                .on_hover_text("Every dropped line is counted, never silently \
+                    ignored. Damage/healing from the log are exact; debuff \
+                    windows and kill/wipe are detected/approx and labelled.");
+        });
+    });
+    ui.label(egui::RichText::new(title).size(28.0).strong().color(th_ink()));
+    ui.label(egui::RichText::new(desc).size(15.0).color(th_muted()));
+    ui.add_space(16.0);
     if let Some(msg) = st.export_msg.clone() {
         ui.horizontal(|ui| {
-            ui.label(egui::RichText::new(msg).size(12.0).color(GOOD).strong());
+            ui.label(egui::RichText::new(msg).size(12.0).color(th_teal()).strong());
             if ui.small_button("✕").clicked() { st.export_msg = None; }
         });
-        ui.add_space(6.0);
+        ui.add_space(8.0);
     }
     if let Some((_, _, label)) = st.enc_window_filter.clone() {
         egui::Frame::new().fill(th_sel_bg()).corner_radius(12)
-            .stroke(egui::Stroke::new(1.0_f32, EMBER))
-            .inner_margin(egui::Margin::symmetric(14, 8)).show(ui, |ui| {
+            .stroke(egui::Stroke::new(1.0_f32, th_amber()))
+            .inner_margin(egui::Margin::symmetric(16, 8)).show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label(egui::RichText::new(format!(
                     "Filtered to {label} \u{2014} Players/detail/Compare rescoped to that exact time window"))
@@ -1701,8 +1864,8 @@ pub fn show(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap, live_status: &st
     }
     if !st.enc_filter.is_empty() {
         egui::Frame::new().fill(th_sel_bg()).corner_radius(12)
-            .stroke(egui::Stroke::new(1.0_f32, EMBER))
-            .inner_margin(egui::Margin::symmetric(14, 8)).show(ui, |ui| {
+            .stroke(egui::Stroke::new(1.0_f32, th_amber()))
+            .inner_margin(egui::Margin::symmetric(16, 8)).show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label(egui::RichText::new(format!(
                     "Filtered to {} encounter(s) \u{2014} Players/detail/Compare rescoped by encounter time windows (exact from timestamped events; approx only past per-player caps)",
@@ -1714,16 +1877,7 @@ pub fn show(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap, live_status: &st
         });
         ui.add_space(12.0);
     }
-    // NW Hub left-nav accordion (full tree; top pill tabs remain).
-    if st.left_rail {
-        ui.horizontal_top(|ui| {
-            ui.allocate_ui(egui::vec2(236.0, 0.0), |ui| left_nav(ui, st, snap));
-            ui.add_space(4.0);
-            ui.vertical(|ui| show_tab(ui, st, snap, live_status));
-        });
-    } else {
-        show_tab(ui, st, snap, live_status);
-    }
+    show_tab(ui, st, snap, live_status);
 }
 
 fn show_tab(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap, live_status: &str) {
@@ -1742,6 +1896,7 @@ fn show_tab(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap, live_status: &st
         Tab::Rotation => rotation(ui, st, snap),
         Tab::Encounters => encounters(ui, st, snap),
         Tab::Diagnostics => diagnostics(ui, st, snap),
+        Tab::Exports => exports(ui, st, snap),
     }
 }
 
@@ -1755,36 +1910,64 @@ fn party_series(snap: &Snap) -> Vec<f64> {
 fn dashboard(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap, live_status: &str) {
     let combat = snap.combat_time();
     let top_dps = snap.players.iter().map(|p| snap.combat_dps_player(p)).fold(0.0, f64::max);
-    let healing: f64 = snap.players.iter().map(|p| p.healing).sum();
-    ui.columns(4, |cols| {
-        st.kpi(&mut cols[0], "party-damage", "Party damage", snap.party_damage(), fmt_short,
-               &format!("{} players", snap.players.len()));
-        st.kpi(&mut cols[1], "combat-time", "Combat time", combat, fmt_dur,
-               &format!("{} encounters", snap.encounters.len()));
-        st.kpi(&mut cols[2], "top-dps", "Top Combat DPS", top_dps, fmt_short,
-               COMBAT_DPS_LABEL);
-        st.kpi(&mut cols[3], "healing", "Healing", healing, fmt_short, live_status);
+    let top_healer = snap.players.iter()
+        .max_by(|a, b| a.healing.partial_cmp(&b.healing).unwrap());
+    let boss_n = snap.encounters.iter()
+        .filter(|e| e.class == EncounterClass::Boss).count();
+    let latest = snap.encounters.last()
+        .map(|e| e.top_target.clone()).unwrap_or_default();
+    section_band(ui, &if latest.is_empty() {
+        format!("{} encounters · {} boss", snap.encounters.len(), boss_n)
+    } else {
+        format!("{} — {} encounters · {} boss", latest,
+                snap.encounters.len(), boss_n)
     });
+    // One KPI card, four divided columns (preview), numbers tween.
+    let kpis: [(&str, &str, f64, fn(f64) -> String, String); 4] = [
+        ("party-damage", "Party damage", snap.party_damage(), fmt_short,
+         format!("{} encounters · {} boss", snap.encounters.len(), boss_n)),
+        ("combat-time", "Combat time", combat, fmt_dur,
+         format!("of {} logged", fmt_dur((snap.last_t - snap.first_t).max(0.0)))),
+        ("top-dps", "Top Combat DPS", top_dps, fmt_short,
+         "damage / in-combat time (exact)".into()),
+        ("healing", "Top healing",
+         top_healer.map(|p| p.healing).unwrap_or(0.0), fmt_short,
+         top_healer.map(|p| format!("{} · {} · shields counted apart",
+             p.name, class_of(p)))
+             .unwrap_or_else(|| "shields counted apart".into())),
+    ];
+    let shown: Vec<f64> = kpis.iter()
+        .map(|(key, _, target, _, _)| st.tween(ui, key, *target)).collect();
+    card_frame(ui, st.card_progress(), |ui| {
+        ui.columns(4, |cols| {
+            for (i, (_, label, target, fmt, hint)) in kpis.iter().enumerate() {
+                caption(&mut cols[i], label);
+                cols[i].add_space(8.0);
+                cols[i].label(egui::RichText::new(fmt(shown[i])).size(28.0)
+                    .strong().color(th_ink()))
+                    .on_hover_text(format!("{label}: {} (exact from log) · {hint}",
+                        fmt_full(*target)));
+                cols[i].add_space(8.0);
+                muted(&mut cols[i], hint.clone());
+            }
+        });
+    });
+    ui.add_space(8.0);
+    muted(ui, live_status.to_string());
     ui.add_space(16.0);
     if snap.players.is_empty() {
         card_frame(ui, st.card_progress(), |ui| {
-            heading(ui, "Waiting for combat");
-            muted(ui, "Live: type /combatlog 1 in game, then fight. Past log: Open Past Log at the top, then History tab. Everything stays inside the app — no browser needed.".into());
+            empty_state(ui, "◉", "Waiting for combat",
+                "Live: type /combatlog 1 in game, then fight. Past Log: Open Past Log (amber, top right). Everything stays inside the app — no browser needed.");
         });
         return;
     }
     let progress = st.progress();
-    card_frame(ui, st.card_progress(), |ui| {
-        heading(ui, "Damage share");
-        ui.add_space(8.0);
-        let items: Vec<ChartItem> = snap.players.iter().take(10).enumerate()
-            .map(|(i, p)| ChartItem { label: p.name.clone(), value: p.damage, color: palette(i) }).collect();
-        segmented_bar(ui, &items, progress);
-    });
-    ui.add_space(16.0);
+    section_band(ui, "Players");
     ui.columns(2, |cols| {
         card_frame(&mut cols[0], st.card_progress(), |ui| {
-            heading(ui, "Damage leaderboard");
+            heading(ui, "Party ranking");
+            muted(ui, "Pets folded into owner · click a player to drill down".into());
             ui.add_space(8.0);
             let top = snap.players[0].damage.max(1.0);
             let party = snap.party_damage().max(1.0);
@@ -1792,49 +1975,74 @@ fn dashboard(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap, live_status: &s
                 let class = class_of(p);
                 ui.horizontal(|ui| {
                     st.class_icon(ui, class);
-                    if ui.add(egui::Button::new(egui::RichText::new(&p.name).size(14.0).strong().color(th_ink()))
-                        .frame(false)).clicked() {
+                    if ui.add(egui::Button::new(egui::RichText::new(&p.name)
+                        .size(14.0).strong().color(th_ink())).frame(false))
+                        .on_hover_text(format!("Open {} detail", p.name)).clicked() {
                         st.selected_player = Some(p.key()); st.tab = Tab::Players;
                     }
                     muted(ui, class.to_string());
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.with_layout(egui::Layout::right_to_left(
+                        egui::Align::Center), |ui| {
                         muted(ui, format!("{:.1}%", p.damage / party * 100.0));
-                        ui.label(egui::RichText::new(fmt_short(p.damage)).size(14.0).strong());
+                        ui.label(egui::RichText::new(fmt_short(p.damage))
+                            .size(14.0).strong().color(th_ink()))
+                            .on_hover_text(format!("{} damage · {} Combat DPS",
+                                fmt_full(p.damage),
+                                fmt_short(snap.combat_dps_player(p))));
                     });
                 });
                 bar(ui, p.damage / top * progress as f64, palette(i));
-                ui.add_space(6.0);
+                ui.add_space(8.0);
             }
-            ui.add_space(8.0);
-            heading(ui, "Damage by player");
-            ui.add_space(6.0);
-            let items: Vec<ChartItem> = snap.players.iter().take(8).enumerate()
-                .map(|(i, p)| ChartItem { label: p.name.clone(), value: p.damage, color: palette(i) }).collect();
-            bar_chart(ui, &items, 170.0, progress);
         });
         card_frame(&mut cols[1], st.card_progress(), |ui| {
-            heading(ui, "Party DPS (5s buckets)");
+            heading(ui, "Damage leaderboard");
+            muted(ui, "Total damage".into());
             ui.add_space(8.0);
-            area_chart(ui, &[("Party".into(), party_series(snap), ACCENT)], 190.0, progress);
+            let items: Vec<ChartItem> = snap.players.iter().take(8).enumerate()
+                .map(|(i, p)| ChartItem { label: p.name.clone(),
+                    value: p.damage, color: palette(i) }).collect();
+            bar_chart(ui, &items, 170.0, progress);
             ui.add_space(12.0);
-            heading(ui, "Damage by category");
+            heading(ui, "Damage share");
             ui.add_space(8.0);
-            let items: Vec<ChartItem> = party_category_totals(snap).into_iter().take(8).enumerate()
-                .map(|(i, (c, v))| ChartItem { label: c.to_string(), value: v, color: palette(i) }).collect();
-            donut_chart(ui, &items, 170.0, progress);
+            segmented_bar(ui, &items, progress);
+        });
+    });
+    ui.add_space(16.0);
+    section_band(ui, "Party Rotation");
+    ui.columns(2, |cols| {
+        card_frame(&mut cols[0], st.card_progress(), |ui| {
+            heading(ui, "Party DPS over time");
+            muted(ui, "5s buckets from log timestamps (exact). Artifact/debuff windows are detected/approx, labelled in Party Rotation.".into());
+            ui.add_space(8.0);
+            area_chart(ui, &[("Party".into(), party_series(snap), th_accent())],
+                       190.0, progress);
             ui.add_space(12.0);
             heading(ui, "Parse health");
-            muted(ui, format!("Parsed {} · Dropped {} · Span {}",
+            muted(ui, format!("Parsed {} · Dropped {} · Span {} · exact — every dropped line counted",
                 fmt_full(snap.parsed as f64), fmt_full(snap.dropped as f64),
                 fmt_dur((snap.last_t - snap.first_t).max(0.0))));
+        });
+        card_frame(&mut cols[1], st.card_progress(), |ui| {
+            heading(ui, "Damage by category");
             ui.add_space(8.0);
+            let items: Vec<ChartItem> = party_category_totals(snap)
+                .into_iter().take(8).enumerate()
+                .map(|(i, (c, v))| ChartItem { label: c.to_string(),
+                    value: v, color: palette(i) }).collect();
+            donut_chart(ui, &items, 170.0, progress);
+            ui.add_space(12.0);
             heading(ui, "Recent segments");
-            for (name, s, e, d, boss, _gap) in segments(snap, st.segment).iter().rev().take(6) {
+            for (name, s0, e, d, boss, _gap) in
+                segments(snap, st.segment).iter().rev().take(6) {
                 ui.horizontal(|ui| {
-                    if *boss { ui.label(egui::RichText::new("🔥").size(12.0)); }
-                    ui.label(egui::RichText::new(name).size(12.0));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        muted(ui, format!("{} · {}", fmt_dur(e - s), fmt_short(*d)));
+                    if *boss { ui.label(egui::RichText::new("🔥").size(12.0))
+                        .on_hover_text("Boss fight (detected)"); }
+                    ui.label(egui::RichText::new(name).size(12.0).color(th_ink()));
+                    ui.with_layout(egui::Layout::right_to_left(
+                        egui::Align::Center), |ui| {
+                        muted(ui, format!("{} · {}", fmt_dur(e - s0), fmt_short(*d)));
                     });
                 });
             }
@@ -1853,7 +2061,7 @@ fn player_row(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap, i: usize, p: &
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, 56.0), egui::Sense::click());
     let bg = if resp.hovered() { th_hover() } else if i % 2 == 1 { th_zebra() } else { th_surface() };
     let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, 10.0, bg);
+    painter.rect_filled(rect, 8.0, bg);
     if resp.hovered() { ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand); }
     let cols = fixed_columns(rect.right() - 16.0, &party_columns(width));
     let name_right = cols.first().map(|c| c.1 - 16.0).unwrap_or(rect.right() - 16.0);
@@ -1874,7 +2082,7 @@ fn player_row(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap, i: usize, p: &
         egui::pos2(name_right.max(name_x + 40.0), rect.bottom()));
     let np = painter.with_clip_rect(clip);
     np.text(egui::pos2(name_x, rect.top() + 18.0), egui::Align2::LEFT_CENTER,
-        &p.name, egui::FontId::proportional(15.0), ACCENT);
+        &p.name, egui::FontId::proportional(15.0), th_accent());
     let sub = if p.handle.is_empty() { class.to_string() }
               else { format!("{class} · {}", p.handle) };
     np.text(egui::pos2(name_x, rect.top() + 38.0), egui::Align2::LEFT_CENTER,
@@ -1899,7 +2107,8 @@ fn player_row(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap, i: usize, p: &
         painter.text(egui::pos2(x1 - 8.0, rect.top() + 38.0), egui::Align2::RIGHT_CENTER,
             v, egui::FontId::proportional(if strong { 16.0 } else { 14.0 }), th_ink());
     }
-    resp.on_hover_text("Open player detail").clicked()
+    focus_ring(ui, rect, &resp);
+    resp.on_hover_text(format!("Open {} detail — powers, healing, deaths, timing", p.name)).clicked()
 }
 
 fn players(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap) {
@@ -1932,23 +2141,23 @@ fn players(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap) {
                 }
             }
         });
-        ui.add_space(10.0);
+        ui.add_space(12.0);
         if scoped.is_empty() {
-            muted(ui, "No fights here yet. Live tab: in game type /combatlog 1, then fight — players appear automatically. Past fight: click Open Past Log at the top (or drag & drop a .log) and check the History tab.".into());
+            empty_state(ui, "◉", "No players yet", "Live: type /combatlog 1 in game, then fight — players appear automatically. Past fight: Open Past Log (amber, top right) or drag & drop a .log.");
         }
         let mut clicked: Option<String> = None;
         let mut clicked_pet: Option<(String, String)> = None;
         if st.split_pets {
             // Owners reduced by pet damage, pet rows interleaved + clickable.
             muted(ui, "Split Pets: owner damage excludes companions; click a companion row for its breakdown.".into());
-            ui.add_space(6.0);
+            ui.add_space(8.0);
             for (i, (is_pet, owner, name, damage, hits)) in
                 split_pet_rows(snap).into_iter().enumerate() {
                 if is_pet {
                     let width = ui.available_width();
                     let (rect, resp) = ui.allocate_exact_size(
                         egui::vec2(width, 48.0), egui::Sense::click());
-                    ui.painter().rect_filled(rect, 10.0,
+                    ui.painter().rect_filled(rect, 8.0,
                         if resp.hovered() { th_hover() } else if i % 2 == 1 { th_zebra() } else { th_surface() });
                     if resp.hovered() { ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand); }
                     let cols = fixed_columns(rect.right() - 16.0, &party_columns(width));
@@ -1983,7 +2192,7 @@ fn players(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap) {
                             egui::Align2::RIGHT_CENTER, v,
                             egui::FontId::proportional(14.0), th_ink());
                     }
-                    if resp.on_hover_text("Open companion detail").clicked() {
+                    if resp.on_hover_text(format!("Open companion {name} detail")).clicked() {
                         clicked_pet = Some((owner.clone(), name.clone()));
                     }
                 } else if let Some(pl) = scoped.iter().find(|pl| pl.key() == *owner) {
@@ -2005,14 +2214,14 @@ fn players(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap) {
                         clicked = Some(owner.clone());
                     }
                 }
-                ui.add_space(2.0);
+                ui.add_space(8.0);
             }
         } else {
             let mut rows: Vec<PlayerStats> = scoped.clone();
             sort_players(&mut rows, snap, st.sort_key, st.sort_asc);
             for (i, pl) in rows.iter().enumerate() {
                 if player_row(ui, st, snap, i, pl, windows.as_deref()) { clicked = Some(pl.key()); }
-                ui.add_space(2.0);
+                ui.add_space(8.0);
             }
         }
         if !scoped.is_empty() {
@@ -2063,7 +2272,7 @@ fn pet_detail(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap,
                &format!("max hit {}", fmt_short(ps.max_hit)));
         card_frame(&mut cols[3], st.card_progress(), |ui| {
             caption(ui, "Crit / CA");
-            ui.add_space(4.0);
+            ui.add_space(8.0);
             ui.label(egui::RichText::new(format!("{:.1}% / {:.1}%",
                 if ps.hits > 0 { ps.crits as f64 / ps.hits as f64 * 100.0 } else { 0.0 },
                 if ps.hits > 0 { ps.flanks as f64 / ps.hits as f64 * 100.0 } else { 0.0 }))
@@ -2140,7 +2349,7 @@ fn compare(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap) {
             muted(ui, "Focus active: KPI / category / timeline / healing / taken / shielding rescoped by encounter time windows (exact from timestamped events; approx only past per-player caps).".into());
         }
         muted(ui, COMBAT_DPS_LABEL.into());
-        ui.add_space(10.0);
+        ui.add_space(12.0);
         for (i, pl) in snap.players.iter().enumerate() {
             let p = scoped_of(pl);
             let selected = st.compare.contains(&pl.key());
@@ -2149,7 +2358,7 @@ fn compare(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap) {
             let bg = if selected { th_sel_bg() }
                      else if resp.hovered() { th_hover() }
                      else if i % 2 == 1 { th_zebra() } else { th_surface() };
-            ui.painter().rect_filled(rect, 10.0, bg);
+            ui.painter().rect_filled(rect, 8.0, bg);
             if resp.hovered() { ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand); }
             let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(egui::vec2(12.0, 6.0))));
             child.horizontal(|ui| {
@@ -2166,20 +2375,22 @@ fn compare(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap) {
                     ui.label(egui::RichText::new(fmt_short(p.damage)).size(13.0).color(th_ink()));
                 });
             });
-            if resp.clicked() {
+            focus_ring(ui, rect, &resp);
+            if resp.on_hover_text(format!("{} {} for comparison",
+                if selected { "Remove" } else { "Tick" }, pl.name)).clicked() {
                 if selected { st.compare.remove(&pl.key()); } else { st.compare.insert(pl.key()); }
             }
-            ui.add_space(2.0);
+            ui.add_space(8.0);
         }
-        if snap.players.is_empty() { muted(ui, "Waiting for combat — players appear here live.".into()); }
+        if snap.players.is_empty() { empty_state(ui, "⇄", "Waiting for combat", "Players appear here live once damage is recorded, or open a Past Log."); }
     });
     let chosen: Vec<PlayerStats> = snap.players.iter()
         .filter(|pl| st.compare.contains(&pl.key())).map(|pl| scoped_of(pl)).collect();
     if chosen.len() < 2 {
         ui.add_space(16.0);
         card_frame(ui, st.card_progress(), |ui| {
-            heading(ui, "Select 2 or more players");
-            muted(ui, "KPI cards, DPS timeline, category totals, activations, powers and per-encounter tables appear here once two players are selected.".into());
+            empty_state(ui, "⇄", "Select 2 or more players",
+                "Tick players above — KPI cards, DPS timeline, category totals, activations, powers and per-encounter tables appear here.");
         });
         return;
     }
@@ -2227,13 +2438,15 @@ fn compare(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap) {
     ui.add_space(16.0);
     let progress = st.progress();
     card_frame(ui, st.card_progress(), |ui| {
-        ui.horizontal_wrapped(|ui| {
-            for sub in CompareSubtab::ALL {
-                if chip(ui, sub.label(), st.compare_subtab == sub) {
-                    st.compare_subtab = sub;
-                }
+        {
+            let labels: Vec<&str> = CompareSubtab::ALL.iter()
+                .map(|s| s.label()).collect();
+            let sel = CompareSubtab::ALL.iter()
+                .position(|s| *s == st.compare_subtab).unwrap_or(0);
+            if let Some(i) = segmented(ui, &labels, sel) {
+                st.compare_subtab = CompareSubtab::ALL[i];
             }
-        });
+        }
         ui.add_space(12.0);
         match st.compare_subtab {
             CompareSubtab::Timeline => {
@@ -2276,7 +2489,7 @@ fn compare(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap) {
                 }); });
                 ui.add_space(12.0);
                 heading(ui, "Category damage — first selected vs rest");
-                ui.add_space(6.0);
+                ui.add_space(8.0);
                 let items: Vec<ChartItem> = cats.iter().enumerate().map(|(i, c)| ChartItem {
                     label: c.to_string(),
                     value: category_totals(&chosen[0]).iter().find(|(k, _)| k == c).map(|(_, v)| *v).unwrap_or(0.0),
@@ -2326,7 +2539,7 @@ fn compare(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap) {
                         st.compare_act_power = None;
                     }
                 });
-                ui.add_space(10.0);
+                ui.add_space(12.0);
                 for (i, p) in chosen.iter().enumerate() {
                     let acts: Vec<&nw_core::Activation> = p.activations.iter()
                         .filter(|a| st.compare_act_cat.map(|c| a.category == c).unwrap_or(true))
@@ -2342,7 +2555,7 @@ fn compare(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap) {
                     let (rect, resp) = ui.allocate_exact_size(
                         egui::vec2(ui.available_width(), 84.0), egui::Sense::hover());
                     let painter = ui.painter_at(rect);
-                    painter.rect_filled(rect, 10.0, th_chart_bg());
+                    painter.rect_filled(rect, 8.0, th_chart_bg());
                     if !acts.is_empty() {
                         let max_d = acts.iter().map(|a| a.damage).fold(1.0, f64::max);
                         let (t0, t1) = (acts.first().unwrap().t, acts.last().unwrap().t.max(acts.first().unwrap().t + 1.0));
@@ -2399,7 +2612,7 @@ fn compare(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap) {
                             });
                         }
                     });
-                    ui.add_space(10.0);
+                    ui.add_space(12.0);
                 }
             }
             CompareSubtab::Powers => {
@@ -2477,7 +2690,7 @@ fn compare(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap) {
                         ui.end_row();
                     }
                 }); });
-                if snap.encounters.is_empty() { muted(ui, "No encounters yet".into()); }
+                if snap.encounters.is_empty() { empty_state(ui, "⚔", "No encounters yet", "Encounters close after a 5s combat gap; boss pulls are detected and labelled."); }
             }
         }
     });
@@ -2517,7 +2730,7 @@ fn rotation(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap) {
                 ("Deflected", egui::Color32::from_rgb(203, 213, 225)),
                 ("Debuff glow (approx)", egui::Color32::from_rgb(147, 51, 234)),
                 ("Debuff window (approx)", egui::Color32::from_rgb(34, 197, 94)),
-                ("Other", ACCENT)] {
+                ("Other", th_accent())] {
                 let (r, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
                 ui.painter().circle_filled(r.center(), 5.0, color);
                 ui.label(egui::RichText::new(label).size(12.5).color(th_muted()));
@@ -2541,12 +2754,12 @@ fn rotation(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap) {
             }
         });
         muted(ui, "NW Hub default: Encounters, Dailies, Artifacts, Mount and Belt on; At-Wills, Procs, Pets, Unknown and DoT ticks off.".into());
-        ui.add_space(6.0);
+        ui.add_space(8.0);
         debuff_settings_ui(ui, st);
     });
     ui.add_space(16.0);
     if snap.players.is_empty() {
-        card_frame(ui, st.card_progress(), |ui| { heading(ui, "Waiting for combat"); muted(ui, "Rotation lanes appear once activations are recorded.".into()); });
+        card_frame(ui, st.card_progress(), |ui| { empty_state(ui, "↻", "Waiting for combat", "Rotation lanes appear once activations are recorded — /combatlog 1, then fight, or Open Past Log."); });
         return;
     }
     let t0 = snap.first_t;
@@ -2658,7 +2871,7 @@ fn rotation(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap) {
                             egui::Color32::from_rgba_unmultiplied(147, 51, 234, 110));
                     }
                     let color = if a.deflected { egui::Color32::from_rgb(203, 213, 225) }
-                        else if a.crit { GOLD } else if a.flank { CA_BLUE } else { ACCENT };
+                        else if a.crit { GOLD } else if a.flank { CA_BLUE } else { th_accent() };
                     match power_tex.get(&a.power) {
                         Some(tex) => {
                             // Power icon per cast, sized by damage.
@@ -2699,7 +2912,7 @@ fn rotation(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap) {
                                 ui.horizontal(|ui| {
                                     if let Some(tex) = hover_tex {
                                         ui.add(egui::Image::new((tex, egui::vec2(28.0, 28.0)))
-                                            .corner_radius(6));
+                                            .corner_radius(8));
                                     }
                                     ui.label(egui::RichText::new(power).size(12.0).strong());
                                 });
@@ -2719,7 +2932,7 @@ fn rotation(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap) {
                     }
                 }
             });
-            ui.add_space(4.0);
+            ui.add_space(8.0);
         }
         if drag_dx != 0.0 { st.rot_pan = (st.rot_pan - drag_dx).clamp(0.0, max_pan); }
         if wheel_pan != 0.0 { st.rot_pan = (st.rot_pan - wheel_pan).clamp(0.0, max_pan); }
@@ -2749,7 +2962,7 @@ fn heatmap(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap, p: &PlayerStats) 
         if *v > max_v { max_v = *v; }
     }
     muted(ui, format!("Top {} powers × {}s buckets (raw hits)", powers.len(), bucket_s as u64));
-    ui.add_space(6.0);
+    ui.add_space(8.0);
     let label_w = 170.0f32;
     let cell_w = ((ui.available_width() - label_w) / n_buckets as f32).max(3.0);
     let cell_h = 20.0f32;
@@ -2830,7 +3043,7 @@ fn amount_section(ui: &mut egui::Ui, st: &mut DashState, title: &str,
         .map(|(i, (name, s))| ChartItem {
             label: (*name).clone(), value: s.amount, color: palette(i) }).collect();
     bar_chart(ui, &items, 150.0, progress);
-    ui.add_space(10.0);
+    ui.add_space(12.0);
     egui::ScrollArea::horizontal().id_salt(format!("amount-{title}")).show(ui, |ui| {
     egui::Grid::new(format!("amount-grid-{title}")).striped(true)
         .spacing([18.0, 12.0]).show(ui, |ui| {
@@ -2853,7 +3066,57 @@ fn amount_section(ui: &mut egui::Ui, st: &mut DashState, title: &str,
     }); });
 }
 
+/// Drill-down: vertical section subnav (left) + detail content (right).
+/// Same sections as the tree children under the selected player.
 fn player_detail(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap, orig: &PlayerStats) {
+    ui.horizontal_top(|ui| {
+        ui.allocate_ui(egui::vec2(196.0, 0.0), |ui| {
+            egui::Frame::new().fill(th_surface()).corner_radius(12)
+                .stroke(egui::Stroke::new(1.0_f32, th_border()))
+                .inner_margin(egui::Margin::same(12)).show(ui, |ui| {
+                caption(ui, "Player sections");
+                ui.add_space(8.0);
+                let mut rows: Vec<(String, Option<&'static str>)> =
+                    vec![("All sections".into(), None)];
+                for sec in DETAIL_SECTIONS {
+                    rows.push((sec.to_string(), Some(sec)));
+                }
+                for (label, sec) in rows {
+                    let sel = st.detail_section == sec;
+                    let width = ui.available_width();
+                    let (rect, resp) = ui.allocate_exact_size(
+                        egui::vec2(width, 34.0), egui::Sense::click());
+                    let painter = ui.painter_at(rect);
+                    if sel {
+                        painter.rect_filled(rect, 8.0, th_sel_bg());
+                        let mut bar = rect; bar.set_width(3.0);
+                        painter.rect_filled(bar, 2.0, th_accent());
+                    } else if resp.hovered() {
+                        painter.rect_filled(rect, 8.0, th_hover());
+                    }
+                    if resp.hovered() {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                    }
+                    painter.with_clip_rect(rect.shrink2(egui::vec2(6.0, 0.0)))
+                        .text(egui::pos2(rect.left() + 12.0, rect.center().y),
+                            egui::Align2::LEFT_CENTER, &label,
+                            egui::FontId::proportional(13.5),
+                            if sel { th_ink() } else { th_muted() });
+                    focus_ring(ui, rect, &resp);
+                    if resp.on_hover_text(&label).clicked() {
+                        st.detail_section = sec;
+                        if sec.is_some() { st.detail_more = true; }
+                    }
+                    ui.add_space(8.0);
+                }
+            });
+        });
+        ui.add_space(8.0);
+        ui.vertical(|ui| player_detail_content(ui, st, snap, orig));
+    });
+}
+
+fn player_detail_content(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap, orig: &PlayerStats) {
     // Focus rescope: All + boss encounters (+ non-boss), or the encounter
     // multi-filter. Powers/deaths/timeline/healing/taken/shielding exact
     // from timestamped core events; archived encounters exact via
@@ -2877,11 +3140,11 @@ fn player_detail(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap, orig: &Play
         if ghost_button(ui, "← Players") { st.selected_player = None; }
         st.class_icon(ui, class);
         ui.label(egui::RichText::new(&p.name).size(22.0).strong().color(th_ink()));
-        ui.label(egui::RichText::new(class).size(12.0).color(ACCENT).strong());
+        ui.label(egui::RichText::new(class).size(12.0).color(th_accent()).strong());
         if !p.handle.is_empty() { muted(ui, p.handle.clone()); }
         if p.deaths > 0 {
             egui::Frame::new().fill(egui::Color32::from_rgb(220, 38, 38))
-                .corner_radius(255).inner_margin(egui::Margin::symmetric(8, 2))
+                .corner_radius(8).inner_margin(egui::Margin::symmetric(12, 8))
                 .show(ui, |ui| {
                     ui.label(egui::RichText::new(format!("☠ {}", p.deaths))
                         .size(12.5).color(egui::Color32::WHITE).strong());
@@ -2907,7 +3170,7 @@ fn player_detail(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap, orig: &Play
             ui.checkbox(&mut st.pets_included, "Pets Included");
         });
     });
-    ui.add_space(10.0);
+    ui.add_space(12.0);
     focus_chips(ui, snap, &mut st.focus_enc, &mut st.show_non_boss);
     if windows.is_some() {
         muted(ui, if enc.is_some() {
@@ -2930,7 +3193,7 @@ fn player_detail(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap, orig: &Play
                &format!("max {} ({})", fmt_short(p.max_hit), p.max_hit_power));
         card_frame(&mut cols[3], st.card_progress(), |ui| {
             caption(ui, "Crit / CA");
-            ui.add_space(4.0);
+            ui.add_space(8.0);
             ui.label(egui::RichText::new(format!("{:.1}% / {:.1}%",
                 p.crit_rate() * 100.0, p.ca_rate() * 100.0)).size(24.0).strong().color(th_ink()));
             muted(ui, format!("avg mult {:.2}×", p.avg_mult()));
@@ -2971,8 +3234,8 @@ fn player_detail(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap, orig: &Play
                     nowrap(ui, fmt_short(s.damage), 13.0, th_ink(), true);
                 });
             });
-            bar(ui, s.damage / top_d * progress as f64, ACCENT);
-            ui.add_space(6.0);
+            bar(ui, s.damage / top_d * progress as f64, th_accent());
+            ui.add_space(8.0);
         }
         if top.is_empty() { muted(ui, "No powers yet".into()); }
     });
@@ -3088,14 +3351,14 @@ fn player_detail(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap, orig: &Play
                     .collect::<Vec<_>>().join(", ")));
         } else {
             area_chart(ui, &[("DPS".into(),
-                p.timeline.iter().map(|v| v / 5.0).collect(), ACCENT)], 170.0, progress);
+                p.timeline.iter().map(|v| v / 5.0).collect(), th_accent())], 170.0, progress);
         }
         ui.add_space(12.0);
         heading(ui, "Heatmap");
         heatmap(ui, st, snap, p);
         ui.add_space(12.0);
         heading(ui, "Usage frequency");
-        ui.add_space(6.0);
+        ui.add_space(8.0);
         let mut usage: HashMap<&str, (usize, f64, f64, u64)> = HashMap::new();
         for a in &p.activations {
             let e = usage.entry(a.power.as_str()).or_insert((0, a.t, a.t, 0));
@@ -3147,7 +3410,7 @@ fn player_detail(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap, orig: &Play
         }).collect();
         acts.sort_by(|a, b| b.t.partial_cmp(&a.t).unwrap());
         muted(ui, format!("{} activations (full list, scroll) — click one for raw hits", acts.len()));
-        ui.add_space(6.0);
+        ui.add_space(8.0);
         if acts.is_empty() { muted(ui, "No activations match".into()); }
         egui::ScrollArea::vertical().id_salt("acts-scroll").max_height(420.0)
             .show_rows(ui, 30.0, acts.len(), |ui, range| {
@@ -3185,7 +3448,7 @@ fn player_detail(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap, orig: &Play
                 .filter(|h| h.power == drill).collect();
             hits.sort_by(|a, b| b.t.partial_cmp(&a.t).unwrap());
             muted(ui, format!("{} raw hits", hits.len()));
-            ui.add_space(6.0);
+            ui.add_space(8.0);
             egui::ScrollArea::vertical().id_salt("raw-hits-scroll").max_height(360.0)
                 .show_rows(ui, 26.0, hits.len(), |ui, range| {
                 for idx in range {
@@ -3216,7 +3479,7 @@ fn player_detail(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap, orig: &Play
             heading(ui, "Deaths");
             if p.deaths > 0 {
                 egui::Frame::new().fill(egui::Color32::from_rgb(220, 38, 38))
-                    .corner_radius(255).inner_margin(egui::Margin::symmetric(8, 2))
+                    .corner_radius(8).inner_margin(egui::Margin::symmetric(12, 8))
                     .show(ui, |ui| {
                         ui.label(egui::RichText::new(format!("{}", p.deaths))
                             .size(12.5).color(egui::Color32::WHITE).strong());
@@ -3226,7 +3489,7 @@ fn player_detail(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap, orig: &Play
         ui.add_space(8.0);
         heading(ui, "Incoming damage timeline");
         incoming_chart(ui, snap, p);
-        ui.add_space(10.0);
+        ui.add_space(12.0);
         heading(ui, "Death log");
         if p.death_log.is_empty() { muted(ui, "No deaths 🎉".into()); }
         for (t, killer) in p.death_log.iter().rev() {
@@ -3335,7 +3598,7 @@ fn player_detail(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap, orig: &Play
                 nowrap(ui, format!("{:.1}s", r.est_cooldown_s), 13.0, th_ink(), false);
                 nowrap(ui, format!("{:.1}s", r.avg_interval_s), 13.0, th_ink(), false);
                 ui.label(egui::RichText::new(format!("{:.1}%", r.efficiency * 100.0))
-                    .strong().color(if r.efficiency >= 0.9 { GOOD }
+                    .strong().color(if r.efficiency >= 0.9 { th_teal() }
                         else if r.efficiency >= 0.7 { GOLD }
                         else { egui::Color32::from_rgb(220, 38, 38) }));
                 nowrap(ui, format!("{:.1}s", r.idle_s), 13.0, th_ink(), false);
@@ -3359,7 +3622,7 @@ fn player_detail(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap, orig: &Play
                 fmt_full(pos.ca_hits as f64), fmt_full(pos.hits as f64)));
             ui.add_space(8.0);
             bar(ui, p.ca_rate() * progress as f64, CA_BLUE);
-            ui.add_space(10.0);
+            ui.add_space(12.0);
             ui.horizontal(|ui| {
                 ui.label(egui::RichText::new("CA multiplier").size(13.0).color(th_muted()))
                     .on_hover_text("How much extra damage Combat Advantage gives you. NW Hub default 1.15×. Edit it to match your build.");
@@ -3403,11 +3666,11 @@ fn player_detail(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap, orig: &Play
                     });
                 });
                 bar(ui, frac * progress as f64, CA_BLUE);
-                ui.add_space(6.0);
+                ui.add_space(8.0);
             }
             ui.add_space(8.0);
             heading(ui, "CA vs non-CA damage");
-            ui.add_space(6.0);
+            ui.add_space(8.0);
             let ca_d = pos.ca_damage_share * p.damage;
             donut_chart(ui, &[
                 ChartItem { label: "In CA".into(), value: ca_d, color: CA_BLUE },
@@ -3536,12 +3799,12 @@ fn encounters(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap) {
         let segs = segments(snap, st.segment);
         muted(ui, format!("{} segments · combat {} · check encounters to filter Players/detail/Compare by their time windows (exact) · leave /combatlog 1 on all day, segments stay bounded in RAM",
             segs.len(), fmt_dur(snap.combat_time())));
-        ui.add_space(10.0);
+        ui.add_space(12.0);
         if !segs.is_empty() {
             let items: Vec<ChartItem> = segs.iter().rev().take(12).rev().enumerate()
                 .map(|(i, (name, _, _, d, boss, _))| ChartItem {
                     label: name.clone(), value: *d,
-                    color: if *boss { EMBER } else { palette(i) } }).collect();
+                    color: if *boss { th_amber() } else { palette(i) } }).collect();
             bar_chart(ui, &items, 170.0, progress);
             ui.add_space(12.0);
         }
@@ -3573,8 +3836,8 @@ fn encounters(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap) {
                     .filter_map(|i| snap.encounters.get(*i).cloned()).collect();
                 if let Some(m) = nw_core::combine_encounters(&parts) {
                     egui::Frame::new().fill(th_sel_bg()).corner_radius(12)
-                        .stroke(egui::Stroke::new(1.0_f32, EMBER))
-                        .inner_margin(egui::Margin::symmetric(14, 10)).show(ui, |ui| {
+                        .stroke(egui::Stroke::new(1.0_f32, th_amber()))
+                        .inner_margin(egui::Margin::symmetric(16, 12)).show(ui, |ui| {
                         ui.horizontal_wrapped(|ui| {
                             ui.label(egui::RichText::new(format!(
                                 "Combined {} fights: {} · {} damage · {} (incl. idle between pulls) · {} Combat DPS",
@@ -3608,7 +3871,7 @@ fn encounters(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap) {
                     Some((i, e.clone(), gap))
                 }).collect();
             if rows.is_empty() {
-                muted(ui, "No fights match — clear the fight-type / mob filter, or fight something.".into());
+                empty_state(ui, "⚔", "No fights match", "Clear the fight-type / mob filter above, or fight something with /combatlog 1 on.");
             }
             for (group_label, group_class) in [("🔥 Boss fights", EncounterClass::Boss),
                     ("Medium fights", EncounterClass::Medium),
@@ -3617,12 +3880,12 @@ fn encounters(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap) {
                     .filter(|(_, e, _)| e.class == group_class).collect();
                 if group.is_empty() { continue; }
                 let group_dmg: f64 = group.iter().map(|(_, e, _)| e.damage).sum();
-                ui.add_space(10.0);
+                ui.add_space(12.0);
                 ui.horizontal(|ui| {
                     heading(ui, group_label);
                     muted(ui, format!("{} fights · {} damage", group.len(), fmt_short(group_dmg)));
                 });
-                ui.add_space(6.0);
+                ui.add_space(8.0);
                 for (row_i, (i, e, gap)) in group.iter().rev().enumerate() {
                     let (i, e, gap) = (*i, e, *gap);
                     let boss = e.class == EncounterClass::Boss;
@@ -3631,7 +3894,7 @@ fn encounters(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap) {
                     let width = ui.available_width();
                     let (rect, resp) = ui.allocate_exact_size(
                         egui::vec2(width, 48.0), egui::Sense::click());
-                    ui.painter().rect_filled(rect, 10.0,
+                    ui.painter().rect_filled(rect, 8.0,
                         if selected { th_sel_bg() }
                         else if resp.hovered() { th_hover() }
                         else if row_i % 2 == 1 { th_zebra() } else { th_surface() });
@@ -3647,7 +3910,7 @@ fn encounters(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap) {
                             if e.extra > 0 { format!(" +{} mob types", e.extra) } else { String::new() }),
                             13.0, th_ink(), true);
                         ui.label(egui::RichText::new(e.class_label()).size(12.5).strong()
-                            .color(if boss { EMBER } else { th_muted() }));
+                            .color(if boss { th_amber_text() } else { th_muted() }));
                         let outcome_color = match e.outcome {
                             EncounterOutcome::KillDetected =>
                                 egui::Color32::from_rgb(7, 148, 85),
@@ -3674,7 +3937,8 @@ fn encounters(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap) {
                             muted(ui, fmt_dur(e.duration()));
                         });
                     });
-                    if resp.clicked() {
+                    focus_ring(ui, rect, &resp);
+                    if resp.clone().on_hover_text("Click: mob breakdown · checkbox: filter all pages · Ctrl+click: combine · Shift+click: split").clicked() {
                         let (ctrl, shift) = ui.ctx().input(|inp|
                             (inp.modifiers.ctrl || inp.modifiers.command,
                              inp.modifiers.shift));
@@ -3748,7 +4012,7 @@ fn encounters(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap) {
                     if expanded {
                         // Mob-type breakdown for this fight.
                         egui::Frame::new().fill(th_chart_bg()).corner_radius(10)
-                            .inner_margin(egui::Margin::symmetric(16, 10))
+                            .inner_margin(egui::Margin::symmetric(16, 12))
                             .show(ui, |ui| {
                                 caption(ui, "Mob breakdown — damage taken by enemy type");
                                 if e.targets.is_empty() {
@@ -3761,7 +4025,7 @@ fn encounters(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap) {
                                         trunc_label(ui, t.type_label(), 12.0, th_ink(), t.boss);
                                         if t.boss {
                                             ui.label(egui::RichText::new("BOSS").size(12.0)
-                                                .strong().color(EMBER));
+                                                .strong().color(th_amber()));
                                         }
                                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                             muted(ui, format!("{} hits", fmt_full(t.hits as f64)));
@@ -3776,19 +4040,19 @@ fn encounters(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap) {
                                     let mut fill = bar;
                                     fill.set_width(bar.width() * share as f32);
                                     ui.painter().rect_filled(fill, 2.0,
-                                        if t.boss { EMBER } else { ACCENT });
-                                    ui.add_space(4.0);
+                                        if t.boss { th_amber() } else { th_accent() });
+                                    ui.add_space(8.0);
                                 }
                             });
                     }
-                    ui.add_space(2.0);
+                    ui.add_space(8.0);
                 }
             }
         } else {
             for (i, (name, s0, e0, d, boss, gap)) in segs.iter().rev().enumerate() {
                 let width = ui.available_width();
                 let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, 44.0), egui::Sense::hover());
-                ui.painter().rect_filled(rect, 10.0,
+                ui.painter().rect_filled(rect, 8.0,
                     if resp.hovered() { th_hover() } else if i % 2 == 1 { th_zebra() } else { th_surface() });
                 let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(egui::vec2(12.0, 6.0))));
                 child.horizontal(|ui| {
@@ -3801,11 +4065,64 @@ fn encounters(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap) {
                         muted(ui, fmt_dur(e0 - s0));
                     });
                 });
-                ui.add_space(2.0);
+                ui.add_space(8.0);
             }
             if segs.is_empty() { muted(ui, "No encounters yet — fight something.".into()); }
             muted(ui, "Click-filter checkboxes are on Encounter / Boss pull segment modes.".into());
         }
+    });
+}
+
+/// Advanced > Exports: every export in one place (also kept in-context
+/// on Players/Compare/Encounters/player detail/diagnostics pages).
+fn exports(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap) {
+    card_frame(ui, st.card_progress(), |ui| {
+        heading(ui, "Exports");
+        muted(ui, format!("{} players · {} encounters · {} parsed · {} dropped (exact). Files save next to DPSPULSE.exe; copy puts CSV/JSON on the clipboard.",
+            snap.players.len(), snap.encounters.len(),
+            fmt_full(snap.parsed as f64), fmt_full(snap.dropped as f64)));
+        ui.add_space(12.0);
+        ui.horizontal_wrapped(|ui| {
+            if ghost_button(ui, "Export Players CSV") {
+                let c = players_csv(snap); do_export(st, "dpspulse-players.csv", &c);
+            }
+            if ghost_button(ui, "Copy Players CSV") {
+                ui.ctx().copy_text(players_csv(snap));
+                st.export_msg = Some("Players CSV copied to clipboard".into());
+            }
+            if ghost_button(ui, "Export Encounters CSV") {
+                let c = encounters_csv(snap); do_export(st, "dpspulse-encounters.csv", &c);
+            }
+            if ghost_button(ui, "Copy Encounters CSV") {
+                ui.ctx().copy_text(encounters_csv(snap));
+                st.export_msg = Some("Encounters CSV copied to clipboard".into());
+            }
+        });
+        ui.add_space(8.0);
+        ui.horizontal_wrapped(|ui| {
+            if ghost_button(ui, "Export Compare CSV") {
+                let c = compare_csv(snap, &st.compare);
+                do_export(st, "dpspulse-compare.csv", &c);
+            }
+            if ghost_button(ui, "Export Diagnostics JSON") {
+                let c = diagnostics_json(snap);
+                do_export(st, "dpspulse-diagnostics.json", &c);
+            }
+            if ghost_button(ui, "Copy Diagnostics JSON") {
+                ui.ctx().copy_text(diagnostics_json(snap));
+                st.export_msg = Some("Diagnostics JSON copied to clipboard".into());
+            }
+            if ghost_button(ui, "Export improvement bundle") {
+                let c = bundle_json_from_snap(snap);
+                do_export(st, "dpspulse-improvement-bundle.json", &c);
+            }
+            if ghost_button(ui, "Copy bundle") {
+                ui.ctx().copy_text(bundle_json_from_snap(snap));
+                st.export_msg = Some("Improvement bundle copied to clipboard".into());
+            }
+        });
+        ui.add_space(12.0);
+        muted(ui, "Per-player powers CSV + NW Hub simulator handoff: open a player (Players → name). Timing CSV: player → Timing section.".into());
     });
 }
 
@@ -3842,7 +4159,7 @@ fn diagnostics(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap) {
         muted(ui, format!("Parsed {} · Dropped {} · Players {} · Encounters {} · {}",
             fmt_full(snap.parsed as f64), fmt_full(snap.dropped as f64),
             snap.players.len(), snap.encounters.len(), COMBAT_DPS_LABEL));
-        ui.add_space(10.0);
+        ui.add_space(12.0);
 
         // 1 · Parse Stats
         egui::CollapsingHeader::new("Parse Stats").default_open(true).show(ui, |ui| {
@@ -3971,7 +4288,7 @@ fn diagnostics(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap) {
                     st.class_icon(ui, class);
                     trunc_label(ui, name.clone(), 13.0, th_ink(), true);
                     ui.label(egui::RichText::new(*class).size(13.0).strong()
-                        .color(if *class == "?" { GOLD } else { ACCENT }));
+                        .color(if *class == "?" { GOLD } else { th_accent() }));
                 });
                 if ev.is_empty() {
                     muted(ui, "    no signature powers seen".into());
@@ -4260,39 +4577,67 @@ mod tests {
         let mut snap = snap_with(vec![a, b]);
         snap.encounters = vec![enc(0.0, 10.0, true), enc(20.0, 30.0, false)];
         let mut st = DashState::default();
+        // approved tree: Overview > Home, Combat > Players/Encounters/
+        // Compare/Rotation, Advanced > Diagnostics/Exports; left on default
+        assert!(st.left_rail);
         let groups = nav_model(&snap, &st);
         let titles: Vec<_> = groups.iter().map(|g| g.title).collect();
-        assert_eq!(titles, ["Parse", "Players", "Encounters", "Log"]);
+        assert_eq!(titles, ["Overview", "Combat", "Advanced"]);
+        assert!(groups[0].items[0].label.contains("Home"));
+        assert!(groups[2].items.iter().any(|i| i.label.contains("Diagnostics")));
+        assert!(groups[2].items.iter().any(|i| i.label.contains("Exports")));
+        // drill-down children only under the active section
+        assert!(!groups[1].items.iter().any(|i| i.label.contains("Hero @one")));
+        apply_nav(&mut st, NavAction::Tab(Tab::Players));
+        let groups = nav_model(&snap, &st);
+        let players: Vec<_> = groups[1].items.iter()
+            .filter(|i| i.depth == 1 && i.label.contains("Hero")).collect();
         // same name, different handles: two distinct nav entries/keys
-        let players = &groups[1].items;
         assert!(players[0].label.contains("Hero @one"));
         assert!(players[1].label.contains("Hero @two"));
         assert_ne!(players[0].action, players[1].action);
-        // boss encounter filter item, trash excluded
-        assert!(groups[2].items.iter().any(|i| i.label.contains("🔥 #1")));
-        assert!(!groups[2].items.iter().any(|i| i.label.contains("#2")));
-        // open player -> detail section group with all 10 sections + all
-        apply_nav(&mut st, players[0].action.clone());
+        // boss encounter filter child, trash excluded
+        apply_nav(&mut st, NavAction::Tab(Tab::Encounters));
+        let groups = nav_model(&snap, &st);
+        assert!(groups[1].items.iter().any(|i| i.label.contains("🔥 #1")));
+        assert!(!groups[1].items.iter().any(|i| i.label.contains("#2")));
+        // compare subtabs are tree children too
+        apply_nav(&mut st, NavAction::Tab(Tab::Compare));
+        let groups = nav_model(&snap, &st);
+        for sub in CompareSubtab::ALL {
+            assert!(groups[1].items.iter().any(|i| i.label == sub.label()));
+        }
+        // open player -> section subnav children (depth 2): all 10 + all
+        apply_nav(&mut st, NavAction::Player(snap.players[0].key()));
         assert_eq!(st.selected_player.as_deref(), Some(snap.players[0].key().as_str()));
         let groups = nav_model(&snap, &st);
-        let detail = groups.iter().find(|g| g.title == "Player detail").unwrap();
-        assert_eq!(detail.items.len(), DETAIL_SECTIONS.len() + 1);
+        let detail: Vec<_> = groups[1].items.iter()
+            .filter(|i| i.depth == 2).collect();
+        assert_eq!(detail.len(), DETAIL_SECTIONS.len() + 1);
+        assert_eq!(breadcrumb(&st),
+                   vec!["Home", "Players", snap.players[0].name.as_str()]);
         apply_nav(&mut st, NavAction::Section(Some("Healing")));
         assert_eq!(st.detail_section, Some("Healing"));
         assert!(detail_visible(st.detail_section, "Healing"));
         assert!(!detail_visible(st.detail_section, "Overview"));
         assert!(detail_any_visible(st.detail_section, &["Healing", "Other"]));
         // accordion toggle
-        nav_toggle(&mut st.nav_open, "Parse");
-        assert!(!st.nav_open.contains("Parse"));
-        nav_toggle(&mut st.nav_open, "Parse");
-        assert!(st.nav_open.contains("Parse"));
+        nav_toggle(&mut st.nav_open, "Combat");
+        assert!(!st.nav_open.contains("Combat"));
+        nav_toggle(&mut st.nav_open, "Combat");
+        assert!(st.nav_open.contains("Combat"));
         // encounter filter toggle + clear item appears
         apply_nav(&mut st, NavAction::EncounterFilter(0));
         assert!(st.enc_filter.contains(&0));
         let groups = nav_model(&snap, &st);
-        assert!(groups.iter().find(|g| g.title == "Encounters").unwrap()
-            .items.iter().any(|i| i.label.contains("Clear")));
+        assert!(groups[1].items.iter().any(|i| i.label.contains("Clear")));
+        // fewer sections: Advanced + Compare/Rotation hidden, expandable
+        st.fewer_tabs = true; st.show_more_tabs = false;
+        let groups = nav_model(&snap, &st);
+        assert_eq!(groups.len(), 2);
+        assert!(groups[1].items.iter().any(|i| i.label.contains("more sections")));
+        apply_nav(&mut st, NavAction::ShowMore);
+        assert_eq!(nav_model(&snap, &st).len(), 3);
     }
     #[test]
     fn icon_initials_and_fallback_list() {
@@ -4311,24 +4656,29 @@ mod tests {
     }
     #[test]
     fn fewer_tabs_hides_and_expands() {
-        assert_eq!(visible_top_tabs(false, false).len(), 6);
+        assert_eq!(visible_top_tabs(false, false).len(), 7);
         assert_eq!(visible_top_tabs(true, false),
                    vec![Tab::Dashboard, Tab::Players, Tab::Encounters]);
-        assert_eq!(hidden_tab_count(true, false), 3);
-        assert_eq!(visible_top_tabs(true, true).len(), 6);
+        assert_eq!(hidden_tab_count(true, false), 4);
+        assert_eq!(visible_top_tabs(true, true).len(), 7);
         assert_eq!(hidden_tab_count(true, true), 0);
     }
     #[test]
     fn theme_light_default_dark_differs() {
         set_dark(false);
         assert!(!is_dark());
-        assert_eq!(th_bg(), BG);
-        assert_eq!(th_ink(), INK);
+        // approved tokens: light #edf1f7 / #0f1b2d / #4f46e5
+        assert_eq!(th_bg(), egui::Color32::from_rgb(237, 241, 247));
+        assert_eq!(th_ink(), egui::Color32::from_rgb(15, 27, 45));
+        assert_eq!(th_accent(), egui::Color32::from_rgb(79, 70, 229));
         let light_surface = th_surface();
         set_dark(true);
         assert!(is_dark());
+        // dark #0b1220 / #111a2e / #818cf8
+        assert_eq!(th_bg(), egui::Color32::from_rgb(11, 18, 32));
+        assert_eq!(th_surface(), egui::Color32::from_rgb(17, 26, 46));
+        assert_eq!(th_accent(), egui::Color32::from_rgb(129, 140, 248));
         assert_ne!(th_surface(), light_surface);
-        assert_ne!(th_ink(), INK);
         set_dark(false); // restore light default for other tests
     }
     #[test]
