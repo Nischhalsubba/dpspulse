@@ -19,7 +19,72 @@ import ICONS from "./icons.js";
 
 const params = new URLSearchParams(location.search);
 const liveUrl = params.get("live") || (typeof window !== "undefined" ? window.__DPSPULSE_LIVE__ : null);
-const theme = { radius: "16px", radiusMd: "12px", radiusSm: "8px", spaceXs: "8px", spaceSm: "12px", spaceMd: "16px", spaceLg: "20px", spaceXl: "24px" };
+// OpenUI dashboard-library tokens (installed defaultThemes, indigo-led):
+// series1 indigo drives area/bar/donut/segmented/leaderboard + hover tooltips.
+const themeBase = { radius: "16px", radiusMd: "12px", radiusSm: "8px",
+  spaceXs: "8px", spaceSm: "12px", spaceMd: "16px", spaceLg: "20px", spaceXl: "24px", space2xl: "36px" };
+const lightTheme = { ...themeBase, page: "#ffffff", surface: "#ffffff",
+  surfaceSubtle: "rgba(97,85,232,0.04)", border: "rgba(13,13,13,0.08)", borderStrong: "rgba(13,13,13,0.14)",
+  ink: "#0d0d0d", inkSecondary: "rgba(13,13,13,0.64)", inkMuted: "rgba(13,13,13,0.52)", grid: "#f1f1f4",
+  accent: "#6155e8", accentInk: "#ffffff",
+  series1: "#6155e8", series2: "#16b76f", series3: "#ffc700", series4: "#df507b",
+  series5: "#3894ff", series6: "#ff8000", series7: "#a0522d", series8: "#00cbd9",
+  areaWash: "0.14", areaDot: "0.45",
+  shadow: "0 3px 8px -3px rgba(13,13,13,0.06), 0 1px 2px -2px rgba(13,13,13,0.04)",
+  shadowPop: "0 6px 12px -6px rgba(97,85,232,0.18), 0 10px 40px -8px rgba(13,13,13,0.10)" };
+const darkTheme = { ...themeBase, page: "#141414", surface: "#151515",
+  surfaceSubtle: "rgba(123,114,242,0.08)", border: "rgba(255,255,255,0.08)", borderStrong: "rgba(255,255,255,0.16)",
+  ink: "#fafafa", inkSecondary: "rgba(250,250,250,0.62)", inkMuted: "rgba(250,250,250,0.5)",
+  grid: "rgba(255,255,255,0.05)", accent: "#7b72f2", accentInk: "#ffffff",
+  series1: "#7b72f2", series2: "#16b76f", series3: "#ffc700", series4: "#df507b",
+  series5: "#3894ff", series6: "#ff8000", series7: "#b8693a", series8: "#00cbd9",
+  areaWash: "0.06", areaDot: "0.16",
+  shadow: "0 2px 6px -2px rgba(0,0,0,0.28), 0 3px 10px -3px rgba(0,0,0,0.20)",
+  shadowPop: "0 10px 28px -8px rgba(0,0,0,0.5), 0 20px 56px -12px rgba(0,0,0,0.35)" };
+// Host chrome follows the same tokens + Inter scale (12/13/14/16/20/28).
+const HOST_CSS = `
+*{box-sizing:border-box} body{margin:0;-webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility}
+::selection{background:rgba(97,85,232,.28)}
+.dps-root{font-family:Inter,system-ui,sans-serif;font-feature-settings:"cv11","ss01";letter-spacing:-0.011em}
+.dps-num{font-variant-numeric:tabular-nums}
+.dps-pill{transition:transform .16s ease,box-shadow .16s ease,background .16s ease,color .16s ease,border-color .16s ease}
+.dps-pill:hover:not(:disabled){transform:translateY(-1px);box-shadow:0 4px 14px -6px rgba(97,85,232,.45);border-color:#6155e8!important}
+.dps-pill:active:not(:disabled){transform:translateY(0)}
+.dps-pill:focus-visible,.dps-root input:focus-visible,.dps-root select:focus-visible{outline:2px solid #6155e8;outline-offset:2px}
+@keyframes dpsFadeUp{from{opacity:0;transform:translateY(14px)}to{opacity:1;transform:none}}
+@keyframes dpsPulse{0%,100%{opacity:1}50%{opacity:.35}}
+.dps-stream>*{animation:dpsFadeUp .55s cubic-bezier(.22,1,.36,1) both}
+.dps-stream>*:nth-child(2){animation-delay:.07s}.dps-stream>*:nth-child(3){animation-delay:.14s}
+.dps-stream>*:nth-child(4){animation-delay:.21s}.dps-stream>*:nth-child(5){animation-delay:.28s}
+.dps-stream>*:nth-child(6){animation-delay:.35s}.dps-stream>*:nth-child(n+7){animation-delay:.42s}
+.dps-card{box-shadow:0 3px 8px -3px rgba(13,13,13,.06),0 1px 2px -2px rgba(13,13,13,.04);transition:box-shadow .2s ease,transform .2s ease}
+.dps-card:hover{box-shadow:0 6px 12px -6px rgba(97,85,232,.18),0 10px 40px -8px rgba(13,13,13,.10)}
+.dps-row{transition:background .14s ease}
+.dps-row:hover{background:rgba(97,85,232,.07)!important}
+.dps-row:hover img{transform:scale(1.08)}
+.dps-row img{transition:transform .18s ease}
+.dps-th{cursor:pointer;user-select:none}.dps-th:hover{color:#6155e8!important}
+.dps-live-dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:#16b76f;animation:dpsPulse 1.6s ease-in-out infinite}
+@media (prefers-reduced-motion:reduce){.dps-stream>*,.dps-pill,.dps-card,.dps-row img{animation:none!important;transition:none!important}}
+`;
+// Animated number: eases from previous value (live ticks + first build-in).
+function AnimatedNumber({ value, format }) {
+  const [shown, setShown] = React.useState(0);
+  const prev = React.useRef(0);
+  React.useEffect(() => {
+    const from = prev.current, to = Number.isFinite(+value) ? +value : 0;
+    if (from === to) { setShown(to); return; }
+    let raf; const t0 = performance.now(), dur = from === 0 ? 900 : 550;
+    const tick = t => {
+      const k = Math.min(1, (t - t0) / dur), e = 1 - Math.pow(1 - k, 3);
+      setShown(from + (to - from) * e);
+      if (k < 1) raf = requestAnimationFrame(tick); else prev.current = to;
+    };
+    raf = requestAnimationFrame(tick);
+    return () => { cancelAnimationFrame(raf); prev.current = to; };
+  }, [value]);
+  return <span className="dps-num">{format ? format(shown) : Math.round(shown).toLocaleString("en-US")}</span>;
+}
 
 // ---------- defensive data helpers ----------
 const A = a => (Array.isArray(a) ? a : []);
@@ -357,6 +422,7 @@ function App() {
   const [dmgCat, setDmgCat] = React.useState("All");
   const [takenMode, setTakenMode] = React.useState("source");
   const [tlCats, setTlCats] = React.useState(["All"]);
+  const [tlMode, setTlMode] = React.useState("dps"); // dps | buff (CA/Crit cast rate)
   const [timingEnc, setTimingEnc] = React.useState(false);
   const [rotCats, setRotCats] = React.useState(ROT_CATS.filter(c => c !== "At-Wills"));
   const [zoom, setZoom] = React.useState(100);
@@ -425,29 +491,33 @@ function App() {
   const shownName = fileName || (snap && snap.log_file ? s(snap.log_file).split(/[\\/]/).pop() : liveUrl ? "Live companion" : "");
 
   // ---------- host chrome (black pills, Inter) ----------
-  const ink = dark ? "#f5f5f5" : "#111", paper = dark ? "#0b0b0f" : "#fff";
-  const muted = dark ? "#a3a3a3" : "#666", line = dark ? "#2a2a33" : "#ddd";
+  const ink = dark ? "#fafafa" : "#0d0d0d", paper = dark ? "#141414" : "#fff";
+  const surface = dark ? "#151515" : "#fff";
+  const muted = dark ? "rgba(250,250,250,0.55)" : "rgba(13,13,13,0.58)";
+  const line = dark ? "rgba(255,255,255,0.10)" : "rgba(13,13,13,0.10)";
+  const accent = dark ? "#7b72f2" : "#6155e8";
   const pill = (label, active, onClick, opts) => (
-    <button key={(opts && opts.key) || label} onClick={onClick} disabled={opts && opts.disabled}
+    <button key={(opts && opts.key) || label} className="dps-pill" onClick={onClick} disabled={opts && opts.disabled}
       title={opts && opts.title}
-      style={{ background: active ? (dark ? "#f5f5f5" : "#111") : (dark ? "#16161d" : "#fff"),
+      style={{ background: active ? (dark ? "#fafafa" : "#111") : surface,
         color: active ? (dark ? "#111" : "#fff") : ink,
-        border: "1px solid " + (active ? (dark ? "#f5f5f5" : "#111") : line), borderRadius: 999,
-        padding: "6px 14px", cursor: opts && opts.disabled ? "default" : "pointer",
-        opacity: opts && opts.disabled ? 0.45 : 1, fontFamily: "Inter, sans-serif", fontSize: 13,
-        fontWeight: active ? 600 : 400, whiteSpace: "nowrap" }}>{label}</button>
+        border: "1px solid " + (active ? (dark ? "#fafafa" : "#111") : line), borderRadius: 999,
+        padding: "7px 16px", cursor: opts && opts.disabled ? "default" : "pointer",
+        opacity: opts && opts.disabled ? 0.45 : 1, fontFamily: "Inter, sans-serif", fontSize: 14,
+        fontWeight: active ? 600 : 500, whiteSpace: "nowrap" }}>{label}</button>
   );
   const blackBtn = (label, onClick, opts) => (
-    <button key={(opts && opts.key) || label} onClick={onClick} disabled={opts && opts.disabled}
-      style={{ background: "#111", color: "#fff", border: "1px solid " + line, borderRadius: 999,
-        padding: "8px 18px", cursor: opts && opts.disabled ? "default" : "pointer",
-        opacity: opts && opts.disabled ? 0.45 : 1, fontFamily: "Inter, sans-serif", fontSize: 13 }}>{label}</button>
+    <button key={(opts && opts.key) || label} className="dps-pill" onClick={onClick} disabled={opts && opts.disabled}
+      style={{ background: accent, color: "#fff", border: "1px solid " + accent, borderRadius: 999,
+        padding: "8px 20px", cursor: opts && opts.disabled ? "default" : "pointer",
+        opacity: opts && opts.disabled ? 0.45 : 1, fontFamily: "Inter, sans-serif", fontSize: 14,
+        fontWeight: 600 }}>{label}</button>
   );
   const bar = children => (
-    <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center", margin: "12px 0 4px" }}>{children}</div>
+    <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center", margin: "16px 0 4px" }}>{children}</div>
   );
-  const label13 = text => <span style={{ fontSize: 13, color: muted, fontWeight: 600 }}>{text}</span>;
-  const note = text => <div style={{ fontSize: 12, color: muted, margin: "8px 0", lineHeight: 1.6 }}>{text}</div>;
+  const label13 = text => <span style={{ fontSize: 13, color: muted, fontWeight: 600, letterSpacing: "0.01em" }}>{text}</span>;
+  const note = text => <div style={{ fontSize: 13, color: muted, margin: "10px 0", lineHeight: 1.65 }}>{text}</div>;
   const toggleIn = (list, setList, v) => setList(list.includes(v) ? list.filter(x => x !== v) : [...list, v]);
   const copy = (text, what) => {
     if (navigator.clipboard) navigator.clipboard.writeText(text).then(() => setCopied(what));
@@ -542,6 +612,10 @@ function App() {
     const ds = downsample(partyTl, data.bucket_s||5, 60, 0);
     const boss = encounters.filter(isBoss);
     const recent = [...encounters].slice(-6).reverse();
+    const pwMap = new Map();
+    players.forEach(pl=>pl.powers.forEach(w=>pwMap.set(w.name,(pwMap.get(w.name)||0)+w.damage)));
+    const partyPowers = [...pwMap.entries()].map(([name,damage])=>({name,damage})).sort((a,b)=>b.damage-a.damage);
+    const partyCats = catTotals(players.flatMap(pl=>pl.powers));
     return dash([
       section("", [kpis([
         kpi("Party damage", total, FC, encounters.length+" encounters · "+boss.length+" boss"),
@@ -560,6 +634,10 @@ function App() {
           ["Encounters", encounters.length, FN],["Boss", boss.length, FN],
           ["Idle", fmtDur(data.idle_s), null],
         ])], "third"),
+      ])]),
+      section("Powers", [row([
+        card("Top party powers", [bars(partyPowers.slice(0,10).map(w=>w.name), [series("Damage", partyPowers.slice(0,10).map(w=>w.damage))], "horizontal")], "two-thirds", "Hover a bar for exact damage · full attack breakdown in Players"),
+        card("Damage by category", [donut(partyCats.map(c=>c.cat), partyCats.map(c=>c.damage), "Damage")], "third"),
       ])]),
       section("Encounters", [row([card("Recent segments", [tbl([
         {label:"Encounter", values:recent.map(encLabel), kind:"primary"},
@@ -648,7 +726,7 @@ function App() {
       const cats = [...new Set(sel.flatMap(p => catTotals(p.powers).map(c => c.cat)))];
       sections.push(section("Category Totals", [row([card("Damage by category",
         [bars(cats.length ? cats : ["—"], sel.map(p => series(p.name,
-          cats.map(c => (catTotals(p.powers).find(x => x.cat === c) || {}).damage || 0))), "horizontal")],
+          cats.map(c => (catTotals(p.powers).find(x => x.cat === c) || {}).damage || 0))), "horizontal", true)],
         "full")])]));
     } else if (compareSub === "Activations") {
       const acts = sel.flatMap(p => p.activations.map(a => ({ ...a, player: p.name })))
@@ -760,12 +838,23 @@ function App() {
         }
       });
       const recent = [...acts].sort((a, b) => b.damage - a.damage).slice(0, 100);
+      const buffDs = (() => { const W2 = 40, a0 = enc ? enc.start_rel : 0, a1 = enc ? enc.start_rel + enc.duration_s : Math.max(span, 1);
+        const labels = [], ca = [], crit = [];
+        for (let i = 0; i < W2; i++) { const lo = a0 + (a1 - a0) * i / W2, hi = a0 + (a1 - a0) * (i + 1) / W2;
+          const inW = acts.filter(a => a.t_rel >= lo && a.t_rel < hi);
+          labels.push(fmtClock(lo)); ca.push(inW.length ? 100 * inW.filter(a => a.flank).length / inW.length : 0);
+          crit.push(inW.length ? 100 * inW.filter(a => a.crit).length / inW.length : 0); }
+        return { labels, ca, crit }; })();
       S.push(section("Timeline & Powers", [
         kpis([kpi("Activations", acts.length, FN, "categorized casts shown"),
           kpi("All activations", p.activations.length, FN), kpi("Hits (raw events)", p.hits, FN),
           kpi("Peak bucket DPS", Math.max(0, ...slice), FC, data.bucket_s + "s buckets")]),
-        row([card("DPS timeline", [timeSeries(ds.labels, [series(p.name, ds.values)], "area")], "full",
-          data.hasDetail ? "per-" + data.bucket_s + "s bucket" : "live snapshot has no timeline yet")]),
+        row([card(tlMode === "buff" ? "Buff timeline — CA / Crit cast rate (approx)" : "DPS timeline",
+          [tlMode === "buff"
+            ? timeSeries(buffDs.labels, [series("🔵 CA %", buffDs.ca), series("🟡 Crit %", buffDs.crit)], "line")
+            : timeSeries(ds.labels, [series(p.name, ds.values)], "area")], "full",
+          tlMode === "buff" ? "% of categorized casts with Combat Advantage / Crit per window (debuff uptime not in snapshot)"
+            : data.hasDetail ? "per-" + data.bucket_s + "s bucket · hover for exact DPS" : "live snapshot has no timeline yet")]),
         row([card("Usage frequency", [tbl([
           { label: "Power", values: usageRows.map(u => u.power), kind: "primary" },
           { label: "Category", values: usageRows.map(u => u.cat), kind: "chip" },
@@ -795,6 +884,17 @@ function App() {
           card("Totals", [keyVals([["Damage", total, FC], ["Hits", p.hits, FN],
             ["Crit", 100 * p.crit_rate, FP], ["CA", 100 * p.ca_rate, FP],
             ["Max hit", p.max_hit, FC], ["Max power", p.max_hit_power || "—"]])], "half")]),
+        row([card("Damage Out — all powers", [tbl([
+          { label: "Power", values: rows.map(w => (w.pet ? "🐾 " : "") + w.name), kind: "primary" },
+          { label: "Category", values: rows.map(w => catKey(w.category)), kind: "chip" },
+          { label: "Hits", values: rows.map(w => w.hits), kind: "number", fmt: FN, total: "sum" },
+          { label: "Damage", values: rows.map(w => w.damage), kind: "bar", fmt: FC, total: "sum" },
+          { label: "%", values: rows.map(w => total ? 100 * w.damage / total : 0), kind: "number", fmt: FP, total: "sum" },
+          { label: "Avg", values: rows.map(w => w.avg), kind: "number", fmt: FC },
+          { label: "Max", values: rows.map(w => w.max), kind: "number", fmt: FC },
+          { label: "Crit", values: rows.map(w => 100 * w.crit_rate), kind: "number", fmt: FP },
+          { label: "CA", values: rows.map(w => 100 * w.ca_rate), kind: "number", fmt: FP },
+        ], Math.max(rows.length, 1), true)], "full", "NW Hub Damage Out columns · icons + Base in attack breakdown above")]),
       ]));
     } else if (tab === "Healing") {
       const rows = [...p.healing_powers].sort((a, b) => b.amount - a.amount);
@@ -940,7 +1040,11 @@ function App() {
           kpi("First death", log.length ? fmtClock(log[0].t_rel) : "—", null),
           kpi("Last death", log.length ? fmtClock(log[log.length - 1].t_rel) : "—", null)]),
         row([card("Deaths by encounter", [bars([...perEnc.keys()],
-          [series("Deaths", [...perEnc.values()])], "horizontal")], "full")]),
+          [series("Deaths", [...perEnc.values()])], "horizontal")], "half"),
+          card("Incoming deaths timeline (cumulative)", [timeSeries(
+            log.length ? log.map(d => fmtClock(d.t_rel)) : ["0:00"],
+            [series("Deaths", log.length ? log.map((d, i) => i + 1) : [0])], "area")], "half",
+            "each step = one death · killer in log below")]),
         row([card("Death log", [tbl([
           { label: "#", values: log.map((d, i) => i + 1), kind: "number", fmt: FN },
           { label: "Time", values: log.map(d => fmtClock(d.t_rel) + " (" + fmtDur(d.t_rel) + ")") },
@@ -1018,6 +1122,25 @@ function App() {
       kpis([kpi("Encounters", encounters.length, FN, boss + " boss 🔥"),
         kpi("Combat time", data.combat_time_s, FD, "sum of encounter durations"),
         kpi("Log span", span, FD), kpi("Idle", data.idle_s, FD), kpi("Segments", segs.length, FN, segMode), kpi("Idle gaps", segs.filter(x => x.idle_before_s > 5).length, FN, "gaps >5s between fights")]),
+      row([card("Segments — " + segMode, [tbl([
+        { label: "Segment", values: segs.map(g => (g.boss ? "🔥 " : "") + g.label), kind: "primary" },
+        { label: "Start", values: segs.map(g => fmtClock(g.start_rel)) },
+        { label: "Combat", values: segs.map(g => g.duration_s), kind: "number", fmt: FD, total: "sum" },
+        { label: "Span", values: segs.map(g => g.span_s), kind: "number", fmt: FD },
+        { label: "Idle before", values: segs.map(g => g.idle_before_s), kind: "number", fmt: FD },
+        { label: "Damage", values: segs.map(g => g.damage), kind: "bar", fmt: FC, total: "sum" },
+        { label: "DPS", values: segs.map(g => div(g.damage, g.duration_s)), kind: "number", fmt: FC },
+        { label: "Deaths", values: segs.map(g => g.deaths), kind: "number", fmt: FN, total: "sum" },
+      ], Math.max(segs.length, 1), true)], "full", "click a segment pill above to filter the whole parser to it")]),
+      row([
+        card("Damage by encounter (top 15)", [bars(
+          [...encounters].sort((a,b)=>b.damage-a.damage).slice(0,15).map(encLabel),
+          [series("Damage", [...encounters].sort((a,b)=>b.damage-a.damage).slice(0,15).map(e=>e.damage))], "horizontal")], "two-thirds"),
+        card("Encounter classes", [donut(["🔥 Boss","Medium","Trash","Other"],
+          [boss, encounters.filter(e=>s(e.class).toLowerCase()==="medium").length,
+           encounters.filter(e=>s(e.class).toLowerCase()==="trash").length,
+           Math.max(0, encounters.length-boss-encounters.filter(e=>["medium","trash"].includes(s(e.class).toLowerCase())).length)], "Fights")], "third"),
+      ]),
       ...(rows.length ? rows : [row([card("Encounters", [keyVals([["Encounters", 0, FN]])], "full",
         "no encounters in snapshot yet")])]),
     ], "Click an encounter below to filter the whole parser · checkboxes multi-select")]);
@@ -1048,6 +1171,17 @@ function App() {
           ["Combat time", data.combat_time_s, FD], ["Idle", data.idle_s, FD],
           ["Bucket size", data.bucket_s + "s"],
         ])], "half")]),
+      row([
+        card("Encounter class share", [segBar(["🔥 Boss", "Medium", "Trash", "Other"],
+          [boss, med, trash, Math.max(0, encounters.length - boss - med - trash)])], "half"),
+        card("Parse outcome", [donut(["Parsed", "Dropped"],
+          [n(data.parse_health.parsed), n(data.parse_health.dropped)], "Lines")], "half"),
+      ]),
+      row([card("Unknown / unmapped powers", [tbl([
+        { label: "Power", values: data.unknown_powers.map(u => u.name), kind: "primary" },
+        { label: "Hits", values: data.unknown_powers.map(u => u.hits), kind: "number", fmt: FN, total: "sum" },
+      ], Math.max(data.unknown_powers.length, 1), true)], "full",
+        data.unknown_powers.length ? "powers the parser could not map to a category" : "none — every power mapped")]),
       row([card("Encounters", [tbl([
         { label: "#", values: encounters.map(e => e.id), kind: "number", fmt: FN },
         { label: "Encounter", values: encounters.map(encLabel), kind: "primary" },
@@ -1106,19 +1240,15 @@ function App() {
       note: "Single-JSON improvement bundle (no zip dependency)." }, null, 2), "application/json");
 
   // ---------- render ----------
-  const [streamN, setStreamN] = React.useState(0);
-  React.useEffect(()=>{ setStreamN(0); const t=setInterval(()=>setStreamN(v=>v+1),120); const stop=setTimeout(()=>clearInterval(t),4000); return ()=>{clearInterval(t);clearTimeout(stop);}; },[tab]);
-  const dashRenderer = (lang, key) => {
-    const lines = String(lang).split("\n");
-    const shown = key==="dashboard" ? lines.slice(0, Math.max(3, streamN*2)).join("\n") : lang;
-    return (
-    <ThemeProvider key={key} mode={mode} lightTheme={theme} darkTheme={theme}>
-      <div style={{maxWidth:"1080px",margin:"0 auto",padding:"0 32px"}}>
-      <Renderer response={shown} library={library} isStreaming={key==="dashboard" && streamN*2<lines.length} />
+  // Streaming build-in: each view remounts (key) and sections fade-up staggered
+  // (OpenUI streaming feel); charts/tables/KPIs animate + hover via dashboard-library.
+  const dashRenderer = (lang, key) => (
+    <ThemeProvider key={key + "-" + mode} mode={mode} lightTheme={lightTheme} darkTheme={darkTheme}>
+      <div className="dps-stream" style={{maxWidth:"1240px",margin:"0 auto",padding:"0 40px"}}>
+        <Renderer response={lang} library={library} />
       </div>
     </ThemeProvider>
-    );
-  };
+  );
   const uiRenderer = (lang, key) => (
     <UITheme key={key} mode={mode}><Renderer response={lang} library={openuiLibrary} /></UITheme>
   );
@@ -1152,7 +1282,7 @@ function App() {
             <span key={r.key} style={{ display: "inline-flex", gap: 4, alignItems: "center" }}>
               {!r.pet && <input type="checkbox" checked={compareSel.includes(r.key)}
                 onChange={() => toggleIn(compareSel, setCompareSel, r.key)}
-                title={"Compare " + r.name} style={{ accentColor: "#111", width: 16, height: 16 }} />}
+                title={"Compare " + r.name} style={{ accentColor: "#6155e8", width: 16, height: 16 }} />}
               {pill(r.name, false, () => { const k = r.pet ? r.ownerKey : r.key; if (k) openPlayer(k); },
                 { key: "open-" + r.key, title: r.pet ? "Pet of " + r.handle + " — opens owner" : "Open " + r.name })}
             </span>
@@ -1222,6 +1352,12 @@ function App() {
           label13(base.name + (base.handle ? " @" + base.handle : "") + " · " + base.class),
           pill("Pets Included" + (petsIncluded ? " ✓" : ""), petsIncluded, () => setPetsIncluded(!petsIncluded),
             { key: "pets", title: "Off = pet powers filtered out (approx)" }),
+          blackBtn("Open in Simulator (copy powers)", () => copy(JSON.stringify({
+            player: base.name, handle: base.handle, class: base.class,
+            powers: p.powers.map(w => ({ name: w.name, category: catKey(w.category), pet: w.pet,
+              hits: w.hits, damage: Math.round(w.damage), crit_rate: w.crit_rate, ca_rate: w.ca_rate })),
+          }, null, 2), "Simulator powers"), { key: "sim" }),
+          copied === "Simulator powers" && <span key="simok" style={{ fontSize: 12, color: muted }}>Copied — paste into Simulator Power Matching import ✓</span>,
           fewer && pill("+7 more", false, () => setFewer(false), { key: "more" })])}
         {focusChips(playerFocus, setPlayerFocus)}
         {bar(tabs.map(t => pill(t === "Deaths" ? "🔴 Deaths (" + p.deaths + ")" : t,
@@ -1251,6 +1387,8 @@ function App() {
             "text/csv"), { key: "csv3" }),
         ])}
         {playerTab === "Timeline & Powers" && bar([
+          pill("DPS", tlMode === "dps", () => setTlMode("dps"), { key: "tlm-dps" }),
+          pill("Buffs (CA/Crit)", tlMode === "buff", () => setTlMode("buff"), { key: "tlm-buff" }),
           label13("Show"),
           ...["All", "Activated", ...ROT_CATS, "Pet", "Proc", "Pets"].map(c =>
             pill(c, tlCats.includes(c), () => {
@@ -1295,7 +1433,7 @@ function App() {
         <span key={e.id} style={{ display: "inline-flex", gap: 4, alignItems: "center" }}>
           <input type="checkbox" checked={encChecked.includes(e.id)}
             onChange={() => toggleIn(encChecked, setEncChecked, e.id)}
-            title={"Select " + encLabel(e)} style={{ accentColor: "#111", width: 16, height: 16 }} />
+            title={"Select " + encLabel(e)} style={{ accentColor: "#6155e8", width: 16, height: 16 }} />
           {pill(encLabel(e) + " · " + fmtDur(e.duration_s) + " · " + fmtC(e.damage),
             encFilter.length === 1 && encFilter[0] === e.id,
             () => { setEncFilter([e.id]); setTab("dashboard"); setView("party"); },
@@ -1308,18 +1446,21 @@ function App() {
 
   // NW Hub exact attack breakdown with power/class icons (host table, OpenUI tokens)
   const iconTable = (title, cols, rows, foot) => (
-    <div style={{maxWidth:"1080px",margin:"16px auto 0",padding:"0 32px"}}>
-      <div style={{border:"1px solid "+line,borderRadius:16,overflow:"hidden",background:paper}}>
-        <div style={{padding:"14px 16px",fontWeight:700,fontSize:15}}>{title}</div>
-        <div style={{overflowX:"auto"}}><table style={{width:"100%",borderCollapse:"collapse",fontSize:13}}>
-          <thead><tr>{cols.map(c=><th key={c} style={{textAlign:c==="Power"||c==="Player"||c==="Source"?"left":"right",padding:"8px 12px",color:muted,fontWeight:600,borderTop:"1px solid "+line,borderBottom:"1px solid "+line,whiteSpace:"nowrap"}}>{c}</th>)}</tr></thead>
+    <div style={{maxWidth:"1240px",margin:"16px auto 0",padding:"0 40px"}}>
+      <div className="dps-card" style={{border:"1px solid "+line,borderRadius:16,overflow:"hidden",background:surface}}>
+        <div style={{padding:"18px 20px 6px",fontWeight:700,fontSize:16,letterSpacing:"-0.015em"}}>{title}</div>
+        <div style={{overflowX:"auto"}}><table style={{width:"100%",borderCollapse:"collapse",fontSize:14}}>
+          <thead><tr>{cols.map(c=>{const label=typeof c==="string"?c:c.label;const sk=typeof c==="string"?null:c.sort;
+            return <th key={label} className={sk?"dps-th":""} title={sk?"Sort by "+label:undefined}
+              onClick={sk?()=>setSort(sort.key===sk?{key:sk,dir:-sort.dir}:{key:sk,dir:sk==="name"||sk==="class"?1:-1}):undefined}
+              style={{textAlign:label==="Power"||label==="Player"||label==="Source"?"left":"right",padding:"10px 14px",color:sk&&sort.key===sk?accent:muted,fontWeight:600,fontSize:13,borderBottom:"1px solid "+line,whiteSpace:"nowrap"}}>{label}{sk&&sort.key===sk?(sort.dir===-1?" ↓":" ↑"):""}</th>;})}</tr></thead>
           <tbody>{rows}</tbody>
-          {foot && <tfoot><tr>{foot.map((c,i)=><td key={i} style={{textAlign:i===0?"left":"right",padding:"10px 12px",fontWeight:700,borderTop:"2px solid "+line,whiteSpace:"nowrap"}}>{c}</td>)}</tr></tfoot>}
+          {foot && <tfoot><tr>{foot.map((c,i)=><td key={i} style={{textAlign:i===0?"left":"right",padding:"12px 14px",fontWeight:700,borderTop:"2px solid "+line,whiteSpace:"nowrap"}}>{c}</td>)}</tr></tfoot>}
         </table></div>
       </div>
     </div>
   );
-  const tdL={padding:"7px 12px",whiteSpace:"nowrap"}, tdR={padding:"7px 12px",textAlign:"right",whiteSpace:"nowrap",fontVariantNumeric:"tabular-nums"};
+  const tdL={padding:"9px 14px",whiteSpace:"nowrap"}, tdR={padding:"9px 14px",textAlign:"right",whiteSpace:"nowrap",fontVariantNumeric:"tabular-nums"};
   const powerCell=(w)=>(
     <span style={{display:"inline-flex",gap:10,alignItems:"center"}}>
       <PowerIcon name={w.name||w.power} category={w.category} pet={w.pet} size={30}/>
@@ -1332,12 +1473,12 @@ function App() {
     const p=scopedPlayer(base,enc,petsIncluded);
     const tab=fewer&&EXTRA_TABS.includes(playerTab)?"Overview":playerTab;
     const header=(
-      <div style={{maxWidth:"1080px",margin:"16px auto 0",padding:"0 32px"}}>
-        <div style={{display:"flex",gap:14,alignItems:"center",border:"1px solid "+line,borderRadius:16,padding:"16px",background:paper}}>
-          <ClassIcon cls={p.class} size={52}/>
-          <div style={{flex:1}}><div style={{fontSize:20,fontWeight:700}}>{p.name}{p.handle?" @"+p.handle:""}</div>
-          <div style={{fontSize:13,color:muted}}>{p.class} · {fmtC(p.damage)} damage · {fmtC(p.combat_dps)} Combat DPS · {fmtN(p.hits)} hits · {p.deaths} deaths</div></div>
-          <span style={{background:"#111",color:"#fff",borderRadius:999,padding:"6px 14px",fontSize:13,fontWeight:600}}>{p.class}</span>
+      <div style={{maxWidth:"1240px",margin:"16px auto 0",padding:"0 40px"}}>
+        <div className="dps-card" style={{display:"flex",gap:16,alignItems:"center",border:"1px solid "+line,borderRadius:16,padding:"20px",background:surface}}>
+          <ClassIcon cls={p.class} size={56}/>
+          <div style={{flex:1}}><div style={{fontSize:24,fontWeight:700,letterSpacing:"-0.02em"}}>{p.name}{p.handle?" @"+p.handle:""}</div>
+          <div style={{fontSize:14,color:muted,marginTop:2}}>{p.class} · <AnimatedNumber value={p.damage} format={fmtC}/> damage · <AnimatedNumber value={p.combat_dps} format={fmtC}/> Combat DPS · <AnimatedNumber value={p.hits}/> hits · {p.deaths} deaths</div></div>
+          <span style={{background:accent,color:"#fff",borderRadius:999,padding:"7px 16px",fontSize:13,fontWeight:600}}>{p.class}</span>
         </div>
       </div>);
     let table=null;
@@ -1346,7 +1487,7 @@ function App() {
       const shown=tab==="Overview"?rows.slice(0,8):rows;
       table=iconTable((tab==="Overview"?"Top 8 powers — attack breakdown":"Damage Out — "+rows.length+" powers"),
         ["Power","Category","Hits","Damage","%","Avg","Max","Crit","CA","Base"],
-        shown.map((w,i)=>(<tr key={i} title={w.name+" · "+catKey(w.category)+" · base "+fmtN(w.base)} style={{background:i%2?(dark?"#121218":"#fafafa"):"transparent"}}>
+        shown.map((w,i)=>(<tr key={i} className="dps-row" title={w.name+" · "+catKey(w.category)+" · base "+fmtN(w.base)} style={{background:i%2?(dark?"#121218":"#fafafa"):"transparent"}}>
           <td style={tdL}>{powerCell(w)}</td><td style={tdR}>{catKey(w.category)}</td><td style={tdR}>{fmtN(w.hits)}</td>
           <td style={{...tdR,fontWeight:700}}>{fmtC(w.damage)}</td><td style={tdR}>{fmtShare(w.damage,p.damage)}</td>
           <td style={tdR}>{fmtC(w.avg)}</td><td style={tdR}>{fmtC(w.max)}</td><td style={tdR}>{fmtPct(w.crit_rate)}</td>
@@ -1356,14 +1497,14 @@ function App() {
       const rows=[...(tab==="Healing"?p.healing_powers:p.shielding_powers)].sort((a,b)=>b.amount-a.amount);
       const tot=sum(rows,w=>w.amount);
       table=iconTable(tab+" powers",["Power","Hits","Amount","%","Avg","Max"],
-        rows.map((w,i)=>(<tr key={i}><td style={tdL}>{powerCell(w)}</td><td style={tdR}>{fmtN(w.hits)}</td>
+        rows.map((w,i)=>(<tr key={i} className="dps-row"><td style={tdL}>{powerCell(w)}</td><td style={tdR}>{fmtN(w.hits)}</td>
           <td style={{...tdR,fontWeight:700}}>{fmtC(w.amount)}</td><td style={tdR}>{fmtShare(w.amount,tot)}</td>
           <td style={tdR}>{fmtC(div(w.amount,w.hits))}</td><td style={tdR}>{fmtC(w.max)}</td></tr>)),
         ["Total",fmtN(sum(rows,w=>w.hits)),fmtC(tot),"100.0%","",""]);
     } else if(tab==="Damage Taken"){
       const rows=[...p.taken_by_source].sort((a,b)=>b.damage-a.damage);
       table=iconTable("Damage Taken — by source power",["Source","Power","Hits","Damage","%","Max"],
-        rows.map((w,i)=>(<tr key={i}><td style={tdL}>{w.source}</td><td style={tdL}>{powerCell(w)}</td>
+        rows.map((w,i)=>(<tr key={i} className="dps-row"><td style={tdL}>{w.source}</td><td style={tdL}>{powerCell(w)}</td>
           <td style={tdR}>{fmtN(w.hits)}</td><td style={{...tdR,fontWeight:700}}>{fmtC(w.damage)}</td>
           <td style={tdR}>{fmtShare(w.damage,p.incoming)}</td><td style={tdR}>{fmtC(w.max)}</td></tr>)),
         ["Total","",fmtN(sum(rows,w=>w.hits)),fmtC(p.incoming),"100.0%",""]);
@@ -1371,7 +1512,7 @@ function App() {
       const acts=[...p.activations].sort((a,b)=>a.t_rel-b.t_rel).slice(-200).reverse();
       table=iconTable("Timeline activations — latest "+acts.length+" casts (raw hits drilldown)",
         ["Time","Power","Category","Damage","Base","Mult","Flags"],
-        acts.map((a,i)=>(<tr key={i}><td style={tdR}>{fmtClock(a.t_rel)}</td><td style={tdL}>{powerCell(a)}</td>
+        acts.map((a,i)=>(<tr key={i} className="dps-row"><td style={tdR}>{fmtClock(a.t_rel)}</td><td style={tdL}>{powerCell(a)}</td>
           <td style={tdR}>{catKey(a.category)}</td><td style={{...tdR,fontWeight:700}}>{fmtC(a.damage)}</td>
           <td style={tdR}>{fmtC(a.base)}</td><td style={tdR}>{a.base?(a.damage/a.base).toFixed(2)+"x":"—"}</td>
           <td style={tdR}>{[a.flank?"🔵 CA":"",a.crit?"🟡 Crit":"",a.deflected?"⚪ Deflected":""].filter(Boolean).join(" ")||"—"}</td></tr>)),null);
@@ -1380,9 +1521,11 @@ function App() {
   }
   function partyIconTable() {
     const rows=partyRows();
-    return iconTable("Players — click a row for full attack breakdown",
-      ["#","Player","Class","Damage","DPS","Combat DPS","Hits","Crit","CA","Duration"],
-      rows.map((r,i)=>(<tr key={r.key} onClick={()=>{const k=r.pet?r.ownerKey:r.key; if(k)openPlayer(k);}}
+    return iconTable("Players — click a row for full attack breakdown · click a header to sort",
+      [{label:"#",sort:"damage"},{label:"Player",sort:"name"},{label:"Class",sort:"class"},
+       {label:"Damage",sort:"damage"},{label:"DPS",sort:"dps"},{label:"Combat DPS",sort:"combat_dps"},
+       {label:"Hits",sort:"hits"},"Crit","CA",{label:"Duration",sort:"duration_s"}],
+      rows.map((r,i)=>(<tr key={r.key} className="dps-row" onClick={()=>{const k=r.pet?r.ownerKey:r.key; if(k)openPlayer(k);}}
         style={{cursor:"pointer",background:i%2?(dark?"#121218":"#fafafa"):"transparent"}} title="Click to analyse">
         <td style={tdR}>{i+1}</td>
         <td style={tdL}><span style={{display:"inline-flex",gap:10,alignItems:"center"}}><ClassIcon cls={r.class} size={30}/>
@@ -1394,17 +1537,37 @@ function App() {
       ["","Total","",fmtC(sum(rows.filter(r=>!r.pet),r=>r.damage)),"","",fmtN(sum(rows.filter(r=>!r.pet),r=>r.hits)),"","",""]);
   }
 
+  function compareIconTables() {
+    const sel = comparePlayers();
+    if (!sel.length) return null;
+    return <div>{sel.map(p => {
+      const rows = [...p.powers].sort((a,b)=>b.damage-a.damage).slice(0,8);
+      return <div key={pkey(p)}>
+        <div style={{maxWidth:"1240px",margin:"20px auto 0",padding:"0 40px",display:"flex",gap:12,alignItems:"center"}}>
+          <ClassIcon cls={p.class} size={36}/>
+          <div><div style={{fontSize:18,fontWeight:700}}>{p.name}{p.handle?" @"+p.handle:""}</div>
+          <div style={{fontSize:13,color:muted}}>{p.class} · <AnimatedNumber value={p.damage} format={fmtC}/> damage · <AnimatedNumber value={p.combat_dps} format={fmtC}/> Combat DPS</div></div>
+        </div>
+        {iconTable(p.name+" — top 8 powers", ["Power","Category","Hits","Damage","%","Avg","Max","Crit","CA"],
+          rows.map((w,i)=>(<tr key={i} className="dps-row"><td style={tdL}>{powerCell(w)}</td><td style={tdR}>{catKey(w.category)}</td>
+            <td style={tdR}>{fmtN(w.hits)}</td><td style={{...tdR,fontWeight:700}}>{fmtC(w.damage)}</td>
+            <td style={tdR}>{fmtShare(w.damage,p.damage)}</td><td style={tdR}>{fmtC(w.avg)}</td>
+            <td style={tdR}>{fmtC(w.max)}</td><td style={tdR}>{fmtPct(w.crit_rate)}</td><td style={tdR}>{fmtPct(w.ca_rate)}</td></tr>)), null)}
+      </div>;
+    })}</div>;
+  }
   const activeTab = fewer && tab === "diagnostics" ? "players" : tab;
 
   return (
-    <div style={{ background: paper, color: ink, minHeight: "100vh", fontFamily: "Inter, sans-serif" }}
+    <div className="dps-root" style={{ background: paper, color: ink, minHeight: "100vh", fontSize: 14, lineHeight: 1.55 }}
       onDragOver={e => { if (!liveUrl) { e.preventDefault(); setDrag(true); } }}
       onDragLeave={() => setDrag(false)}
       onDrop={e => { if (!liveUrl) { e.preventDefault(); setDrag(false); onFile(e.dataTransfer.files[0]); } }}>
-      <div style={{ maxWidth: "1080px", margin: "0 auto", padding: "32px 32px 40px" }}>
+      <style>{HOST_CSS}</style>
+      <div style={{ maxWidth: "1240px", margin: "0 auto", padding: "40px 40px 32px" }}>
         <div style={{ display: "flex", gap: 12, flexWrap: "wrap", alignItems: "center" }}>
-          <div style={{ fontSize: 22, fontWeight: 700, letterSpacing: "-0.02em" }}>DPSPULSE</div>
-          <div style={{ fontSize: 13, color: muted }}>Live combat, exact numbers{liveUrl ? " · LIVE" : ""}</div>
+          <div style={{ fontSize: 28, fontWeight: 700, letterSpacing: "-0.03em" }}>DPSPULSE</div>
+          <div style={{ fontSize: 14, color: muted }}>Live combat, exact numbers{liveUrl ? <> · <span className="dps-live-dot"/> LIVE</> : ""}</div>
           <div style={{ flex: 1 }} />
           {snap && <span style={{ fontSize: 13, color: muted }}>
             {shownName} · {fmtN(lines)} lines · {fmtN(data.parse_health.parsed)} parsed, {fmtN(data.parse_health.dropped)} dropped
@@ -1476,12 +1639,14 @@ function App() {
 
       {snap && activeTab === "dashboard" && dashRenderer(dashboardLang(), "dashboard")}
       {snap && activeTab === "players" && view === "party" && partyIconTable()}
+      {snap && activeTab === "players" && view === "party" && dashRenderer(partyLang(), "party")}
       {snap && activeTab === "players" && view === "party" && data.hasDetail && (
         <div>
-          <div style={{ maxWidth: "1080px", margin: "0 auto", padding: "0 32px" }}>{rotationControls()}</div>
+          <div style={{ maxWidth: "1240px", margin: "0 auto", padding: "0 32px" }}>{rotationControls()}</div>
           {dashRenderer(rotationLang(), "rotation")}
         </div>
       )}
+      {snap && activeTab === "players" && view === "compare" && compareIconTables()}
       {snap && activeTab === "players" && view === "compare" && dashRenderer(compareLang(), "compare-" + compareSub)}
       {snap && activeTab === "players" && view === "player" && playerIconBreakdown()}
       {snap && activeTab === "players" && view === "player" && dashRenderer(playerLang(), "player-" + playerTab)}
@@ -1489,13 +1654,13 @@ function App() {
       {snap && activeTab === "diagnostics" && (
         <div>
           {dashRenderer(diagnosticsLang(), "diagnostics")}
-          <div style={{ maxWidth: "1080px", margin: "0 auto", padding: "0 32px" }}>
+          <div style={{ maxWidth: "1240px", margin: "0 auto", padding: "0 32px" }}>
             {uiRenderer(diagnosticsAccordionLang(), "diag-acc")}
           </div>
         </div>
       )}
 
-      <div style={{ maxWidth: "1080px", margin: "0 auto", padding: "24px 32px", fontSize: 12, color: muted, lineHeight: 1.7 }}>
+      <div style={{ maxWidth: "1240px", margin: "0 auto", padding: "28px 40px", fontSize: 12, color: muted, lineHeight: 1.7 }}>
         DPS = damage / wall-clock duration (idle included) · Combat DPS = damage / sum of encounter durations
         the player was active in — one denominator everywhere. 🔥 boss · 🐾 pet · 🔵 Combat Advantage ·
         🟡 Crit · ⚪ Deflected. DPSPULSE is an unofficial fan tool, not affiliated with Cryptic Studios or
