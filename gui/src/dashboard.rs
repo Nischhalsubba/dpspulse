@@ -134,6 +134,10 @@ pub struct DashState {
     pub dmg_cat_filter: Option<&'static str>,
     pub drill_power: Option<String>,
     pub timing_include_encounter: bool,
+    // encounters: class filter + mob-type search + expanded breakdown
+    pub enc_class_filter: Option<&'static str>,
+    pub mob_query: String,
+    pub expanded_enc: Option<usize>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -175,7 +179,8 @@ impl Default for DashState {
         rot_pan: 0.0, show_dot: true, compare_subtab: CompareSubtab::Timeline,
         compare_act_cat: None, detail_more: false, timeline_buffs: false,
         timeline_chip: "All", dmg_cat_filter: None, drill_power: None,
-        timing_include_encounter: false } }
+        timing_include_encounter: false, enc_class_filter: None,
+        mob_query: String::new(), expanded_enc: None } }
 }
 
 /// Owned snapshot cloned from the aggregator (lock held only for the clone).
@@ -698,11 +703,11 @@ fn decode_png(bytes: &[u8]) -> Option<egui::ColorImage> {
 impl DashState {
     fn icon_texture(&mut self, ui: &egui::Ui, key: &str) -> Option<egui::TextureId> {
         if !self.textures.contains_key(key) {
-            // Lazy + budgeted: at most 2 PNG decodes per frame, placeholder
+            // Lazy + budgeted: at most 6 PNG decodes per frame, placeholder
             // otherwise (retried next frame) — icon pack decode can never
             // stall a frame. Pack b64 decode also happens on first use here,
             // after the shell has painted.
-            if self.icon_decodes_this_frame >= 2 {
+            if self.icon_decodes_this_frame >= 6 {
                 ui.ctx().request_repaint_after(std::time::Duration::from_millis(50));
                 return None;
             }
@@ -1977,7 +1982,7 @@ fn rotation(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap) {
                 muted(ui, "Zoom".into());
             });
         });
-        muted(ui, format!("One lane per player, shared time axis. Bigger dot = more damage. Drag a lane to pan, Ctrl+wheel to zoom, Shift+wheel to pan. Green bands = debuff windows ({DEBUFF_APPROX_LABEL}); purple glow = cast inside a window. Hover a cast for details."));
+        muted(ui, format!("One lane per player, shared time axis. Each cast shows its power icon (bigger = more damage; gold ring = crit, blue ring = Combat Advantage). Drag a lane to pan, Ctrl+wheel to zoom, Shift+wheel to pan. Green bands = debuff windows ({DEBUFF_APPROX_LABEL}); purple glow = cast inside a window. Hover a cast for details."));
         ui.add_space(8.0);
         ui.horizontal_wrapped(|ui| {
             for (label, color) in [("CA", CA_BLUE), ("Crit", GOLD),
@@ -2017,6 +2022,21 @@ fn rotation(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap) {
         }).cloned().collect()
     };
     let total_visible: usize = snap.players.iter().map(|pl| visible_of(pl).len()).sum();
+    // Embedded power icons for every distinct visible cast (cached
+    // textures; budgeted decode fills over a few frames, dot fallback).
+    let mut power_tex: HashMap<String, egui::TextureId> = HashMap::new();
+    {
+        let mut distinct: Vec<String> = Vec::new();
+        for pl in &snap.players {
+            for a in visible_of(pl) {
+                if !distinct.contains(&a.power) { distinct.push(a.power); }
+            }
+        }
+        for power in distinct {
+            let key = format!("powers-{}", norm(&power));
+            if let Some(id) = st.icon_texture(ui, &key) { power_tex.insert(power, id); }
+        }
+    }
     card_frame(ui, st.card_progress(), |ui| {
         muted(ui, format!("{} activations shown · span {} · {} approx debuff windows",
             fmt_full(total_visible as f64), fmt_dur(t1 - t0), debuff_windows.len()));
@@ -2045,7 +2065,7 @@ fn rotation(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap) {
         for (pi, pl) in snap.players.iter().take(12).enumerate() {
             let visible = visible_of(pl);
             ui.horizontal(|ui| {
-                ui.allocate_ui(egui::vec2(160.0, 48.0), |ui| {
+                ui.allocate_ui(egui::vec2(160.0, 56.0), |ui| {
                     ui.horizontal(|ui| {
                         st.class_icon(ui, class_of(pl));
                         ui.vertical(|ui| {
@@ -2055,7 +2075,7 @@ fn rotation(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap) {
                     });
                 });
                 let (rect, resp) = ui.allocate_exact_size(
-                    egui::vec2(view_w, 48.0), egui::Sense::click_and_drag());
+                    egui::vec2(view_w, 56.0), egui::Sense::click_and_drag());
                 if resp.dragged() {
                     drag_dx += resp.drag_delta().x;
                     ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
@@ -2102,12 +2122,33 @@ fn rotation(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap) {
                     if x < rect.left() - 10.0 || x > rect.right() + 10.0 { continue; }
                     let r = 2.5 + 5.5 * (a.damage / max_d).sqrt() as f32;
                     if in_windows(a.t, &debuff_windows) {
-                        lane.circle_filled(egui::pos2(x, rect.center().y), r + 3.5,
+                        lane.circle_filled(egui::pos2(x, rect.center().y), r + 9.0,
                             egui::Color32::from_rgba_unmultiplied(147, 51, 234, 110));
                     }
                     let color = if a.deflected { egui::Color32::from_rgb(203, 213, 225) }
                         else if a.crit { GOLD } else if a.flank { CA_BLUE } else { ACCENT };
-                    lane.circle_filled(egui::pos2(x, rect.center().y), r, color);
+                    match power_tex.get(&a.power) {
+                        Some(tex) => {
+                            // Power icon per cast, sized by damage.
+                            let size = 16.0 + 14.0 * (a.damage / max_d).sqrt() as f32;
+                            let icon_rect = egui::Rect::from_center_size(
+                                egui::pos2(x, rect.center().y), egui::vec2(size, size));
+                            lane.image(*tex, icon_rect,
+                                egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                                if a.deflected {
+                                    egui::Color32::from_rgba_unmultiplied(255, 255, 255, 110)
+                                } else { egui::Color32::WHITE });
+                            if a.crit || a.flank {
+                                lane.rect_stroke(icon_rect.expand(1.5), 5.0,
+                                    egui::Stroke::new(1.8_f32, color),
+                                    egui::StrokeKind::Outside);
+                            }
+                        }
+                        None => {
+                            // No wiki art for this power: honest dot fallback.
+                            lane.circle_filled(egui::pos2(x, rect.center().y), r, color);
+                        }
+                    }
                 }
                 if let Some(pos) = resp.hover_pos() {
                     if let Some(a) = visible.iter().min_by(|a, b| {
@@ -2115,14 +2156,21 @@ fn rotation(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap) {
                     }) {
                         let x = x_at(a.t);
                         if (x - pos.x).abs() < 14.0 {
-                            lane.circle_stroke(egui::pos2(x, rect.center().y), 9.0,
+                            lane.circle_stroke(egui::pos2(x, rect.center().y), 17.0,
                                 egui::Stroke::new(1.5_f32, th_ink()));
                             let (power, cat, t, dmg, base, crit, flank, hits, dot) =
                                 (a.power.clone(), a.category, a.t, a.damage, a.base,
                                  a.crit, a.flank, a.hits, a.dot);
                             let in_window = in_windows(t, &debuff_windows);
+                            let hover_tex = power_tex.get(&power).copied();
                             resp.clone().on_hover_ui_at_pointer(|ui| {
-                                ui.label(egui::RichText::new(power).size(12.0).strong());
+                                ui.horizontal(|ui| {
+                                    if let Some(tex) = hover_tex {
+                                        ui.add(egui::Image::new((tex, egui::vec2(28.0, 28.0)))
+                                            .corner_radius(6));
+                                    }
+                                    ui.label(egui::RichText::new(power).size(12.0).strong());
+                                });
                                 ui.label(format!("{cat} · t +{} · {hits} hits{}", fmt_dur(t - t0),
                                     if dot { " · DoT" } else { "" }));
                                 ui.label(format!("This cast {} · {:.2}× base{}",
@@ -2829,6 +2877,21 @@ fn player_detail(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap, orig: &Play
     });
 }
 
+/// Encounter visibility under class filter + mob-type search (tested).
+pub fn enc_visible(e: &Encounter, class_filter: Option<&str>, mob_query: &str) -> bool {
+    class_filter.map(|c| e.class_label() == c).unwrap_or(true) && e.matches_mob(mob_query)
+}
+/// (Boss, Medium, Trash) counts for group headers / filter chips.
+pub fn enc_class_counts(encs: &[Encounter]) -> (usize, usize, usize) {
+    let (mut b, mut m, mut t) = (0, 0, 0);
+    for e in encs { match e.class {
+        EncounterClass::Boss => b += 1,
+        EncounterClass::Medium => m += 1,
+        EncounterClass::Trash => t += 1,
+    } }
+    (b, m, t)
+}
+
 fn encounters(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap) {
     let progress = st.progress();
     let fill_h = (ui.available_height() - 4.0).clamp(320.0, 2400.0);
@@ -2858,7 +2921,28 @@ fn encounters(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap) {
             ui.add_space(12.0);
         }
         if matches!(st.segment, SegmentMode::Encounter | SegmentMode::Boss) {
-            // Real encounter cards: checkbox multi-select click-filter.
+            // Separate by fight type: Boss / Medium / Trash groups, each
+            // encounter expandable to its mob-type breakdown.
+            let (nb, nm, nt) = enc_class_counts(&snap.encounters);
+            ui.horizontal_wrapped(|ui| {
+                caption(ui, "Fight type");
+                if chip(ui, &format!("All ({})", snap.encounters.len()),
+                        st.enc_class_filter.is_none()) { st.enc_class_filter = None; }
+                for (label, n) in [("Boss", nb), ("Medium", nm), ("Trash", nt)] {
+                    if chip(ui, &format!("{label} ({n})"),
+                            st.enc_class_filter == Some(label)) {
+                        st.enc_class_filter = Some(label);
+                    }
+                }
+                ui.label(egui::RichText::new("Mob type").size(12.0).color(th_muted()));
+                ui.add(egui::TextEdit::singleline(&mut st.mob_query)
+                    .hint_text("search boss / mob…").desired_width(180.0));
+                if !st.mob_query.is_empty() && ghost_button(ui, "Clear mob") {
+                    st.mob_query.clear();
+                }
+            });
+            muted(ui, "Click a fight to expand its mob breakdown · checkbox filters Players/detail/Compare · 🔥 = boss fight".into());
+            ui.add_space(8.0);
             let mut prev_end: Option<f64> = None;
             let rows: Vec<(usize, Encounter, f64)> = snap.encounters.iter()
                 .enumerate().filter_map(|(i, e)| {
@@ -2866,61 +2950,125 @@ fn encounters(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap) {
                     prev_end = Some(e.end);
                     if st.segment == SegmentMode::Boss
                         && e.class != EncounterClass::Boss { return None; }
+                    if !enc_visible(e, st.enc_class_filter, &st.mob_query) { return None; }
                     Some((i, e.clone(), gap))
                 }).collect();
-            for (row_i, (i, e, gap)) in rows.iter().rev().enumerate() {
-                let boss = e.class == EncounterClass::Boss;
-                let selected = st.enc_filter.contains(i);
-                let width = ui.available_width();
-                let (rect, resp) = ui.allocate_exact_size(
-                    egui::vec2(width, 48.0), egui::Sense::click());
-                ui.painter().rect_filled(rect, 10.0,
-                    if selected { th_sel_bg() }
-                    else if resp.hovered() { th_hover() }
-                    else if row_i % 2 == 1 { th_zebra() } else { th_surface() });
-                if resp.hovered() { ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand); }
-                let mut child = ui.new_child(
-                    egui::UiBuilder::new().max_rect(rect.shrink2(egui::vec2(12.0, 6.0))));
-                child.horizontal(|ui| {
-                    let mut checked = selected;
-                    ui.checkbox(&mut checked, "");
-                    if boss { ui.label("🔥"); }
-                    trunc_label(ui, format!("#{} {}{}", i + 1, e.top_target,
-                        if e.extra > 0 { format!(" +{}", e.extra) } else { String::new() }),
-                        13.0, th_ink(), true);
-                    let outcome_color = match e.outcome {
-                        EncounterOutcome::KillDetected =>
-                            egui::Color32::from_rgb(7, 148, 85),
-                        EncounterOutcome::WipeDetected =>
-                            egui::Color32::from_rgb(220, 38, 38),
-                        EncounterOutcome::Unknown => th_muted(),
-                    };
-                    ui.label(egui::RichText::new(outcome_label(e))
-                        .size(11.0).strong().color(outcome_color));
-                    if e.boss_killed {
-                        ui.label(egui::RichText::new("boss killed")
-                            .size(11.0).color(outcome_color));
-                    }
-                    if e.player_deaths > 0 {
-                        ui.label(egui::RichText::new(format!("☠ {}", e.player_deaths))
-                            .size(11.0).strong()
-                            .color(egui::Color32::from_rgb(220, 38, 38)));
-                    }
-                    if *gap > 5.0 { muted(ui, format!("idle {} before", fmt_dur(*gap))); }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        muted(ui, format!("{} DPS", fmt_short(
-                            if e.duration() > 0.0 { e.damage / e.duration() } else { 0.0 })));
-                        ui.label(egui::RichText::new(fmt_short(e.damage)).strong().color(th_ink()));
-                        muted(ui, fmt_dur(e.duration()));
-                    });
-                });
-                if resp.clicked() {
-                    if selected { st.enc_filter.remove(i); }
-                    else { st.enc_filter.insert(*i); }
-                }
-                ui.add_space(2.0);
+            if rows.is_empty() {
+                muted(ui, "No fights match — clear the fight-type / mob filter, or fight something.".into());
             }
-            if rows.is_empty() { muted(ui, "No encounters yet — fight something.".into()); }
+            for (group_label, group_class) in [("🔥 Boss fights", EncounterClass::Boss),
+                    ("Medium fights", EncounterClass::Medium),
+                    ("Trash / mob packs", EncounterClass::Trash)] {
+                let group: Vec<&(usize, Encounter, f64)> = rows.iter()
+                    .filter(|(_, e, _)| e.class == group_class).collect();
+                if group.is_empty() { continue; }
+                let group_dmg: f64 = group.iter().map(|(_, e, _)| e.damage).sum();
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    heading(ui, group_label);
+                    muted(ui, format!("{} fights · {} damage", group.len(), fmt_short(group_dmg)));
+                });
+                ui.add_space(6.0);
+                for (row_i, (i, e, gap)) in group.iter().rev().enumerate() {
+                    let (i, e, gap) = (*i, e, *gap);
+                    let boss = e.class == EncounterClass::Boss;
+                    let selected = st.enc_filter.contains(&i);
+                    let expanded = st.expanded_enc == Some(i);
+                    let width = ui.available_width();
+                    let (rect, resp) = ui.allocate_exact_size(
+                        egui::vec2(width, 48.0), egui::Sense::click());
+                    ui.painter().rect_filled(rect, 10.0,
+                        if selected { th_sel_bg() }
+                        else if resp.hovered() { th_hover() }
+                        else if row_i % 2 == 1 { th_zebra() } else { th_surface() });
+                    if resp.hovered() { ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand); }
+                    let mut child = ui.new_child(
+                        egui::UiBuilder::new().max_rect(rect.shrink2(egui::vec2(12.0, 6.0))));
+                    child.horizontal(|ui| {
+                        let mut checked = selected;
+                        ui.checkbox(&mut checked, "");
+                        ui.label(if expanded { "▾" } else { "▸" });
+                        if boss { ui.label("🔥"); }
+                        trunc_label(ui, format!("#{} {}{}", i + 1, e.top_target,
+                            if e.extra > 0 { format!(" +{} mob types", e.extra) } else { String::new() }),
+                            13.0, th_ink(), true);
+                        ui.label(egui::RichText::new(e.class_label()).size(11.0).strong()
+                            .color(if boss { EMBER } else { th_muted() }));
+                        let outcome_color = match e.outcome {
+                            EncounterOutcome::KillDetected =>
+                                egui::Color32::from_rgb(7, 148, 85),
+                            EncounterOutcome::WipeDetected =>
+                                egui::Color32::from_rgb(220, 38, 38),
+                            EncounterOutcome::Unknown => th_muted(),
+                        };
+                        ui.label(egui::RichText::new(outcome_label(e))
+                            .size(11.0).strong().color(outcome_color));
+                        if e.boss_killed {
+                            ui.label(egui::RichText::new("boss killed")
+                                .size(11.0).color(outcome_color));
+                        }
+                        if e.player_deaths > 0 {
+                            ui.label(egui::RichText::new(format!("☠ {}", e.player_deaths))
+                                .size(11.0).strong()
+                                .color(egui::Color32::from_rgb(220, 38, 38)));
+                        }
+                        if gap > 5.0 { muted(ui, format!("idle {} before", fmt_dur(gap))); }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            muted(ui, format!("{} DPS", fmt_short(
+                                if e.duration() > 0.0 { e.damage / e.duration() } else { 0.0 })));
+                            ui.label(egui::RichText::new(fmt_short(e.damage)).strong().color(th_ink()));
+                            muted(ui, fmt_dur(e.duration()));
+                        });
+                    });
+                    if resp.clicked() {
+                        // Left checkbox zone = filter; rest = expand mobs.
+                        let x = resp.interact_pointer_pos().map(|p| p.x).unwrap_or(0.0);
+                        if x < rect.left() + 44.0 {
+                            if selected { st.enc_filter.remove(&i); }
+                            else { st.enc_filter.insert(i); }
+                        } else {
+                            st.expanded_enc = if expanded { None } else { Some(i) };
+                        }
+                    }
+                    if expanded {
+                        // Mob-type breakdown for this fight.
+                        egui::Frame::new().fill(th_chart_bg()).corner_radius(10)
+                            .inner_margin(egui::Margin::symmetric(16, 10))
+                            .show(ui, |ui| {
+                                caption(ui, "Mob breakdown — damage taken by enemy type");
+                                if e.targets.is_empty() {
+                                    muted(ui, "No mob types recorded for this fight.".into());
+                                }
+                                for t in &e.targets {
+                                    let share = if e.damage > 0.0 { t.damage / e.damage } else { 0.0 };
+                                    ui.horizontal(|ui| {
+                                        if t.boss { ui.label("🔥"); }
+                                        trunc_label(ui, t.type_label(), 12.0, th_ink(), t.boss);
+                                        if t.boss {
+                                            ui.label(egui::RichText::new("BOSS").size(10.0)
+                                                .strong().color(EMBER));
+                                        }
+                                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                            muted(ui, format!("{} hits", fmt_full(t.hits as f64)));
+                                            muted(ui, format!("{:.1}%", share * 100.0));
+                                            ui.label(egui::RichText::new(fmt_short(t.damage))
+                                                .strong().color(th_ink()));
+                                        });
+                                    });
+                                    let (bar, _) = ui.allocate_exact_size(
+                                        egui::vec2(ui.available_width(), 4.0), egui::Sense::hover());
+                                    ui.painter().rect_filled(bar, 2.0, th_track());
+                                    let mut fill = bar;
+                                    fill.set_width(bar.width() * share as f32);
+                                    ui.painter().rect_filled(fill, 2.0,
+                                        if t.boss { EMBER } else { ACCENT });
+                                    ui.add_space(4.0);
+                                }
+                            });
+                    }
+                    ui.add_space(2.0);
+                }
+            }
         } else {
             for (i, (name, s0, e0, d, boss, gap)) in segs.iter().rev().enumerate() {
                 let width = ui.available_width();
@@ -3248,12 +3396,31 @@ mod tests {
         assert_eq!(SHOW_CATS.len(), 9);
     }
 
+    #[test]
+    fn encounter_class_filter_and_mob_search() {
+        let mut boss = enc(0.0, 60.0, true);
+        boss.top_target = "Herleifr".into();
+        boss.targets = vec![nw_core::EncounterTarget {
+            name: "Herleifr".into(), internal: "Boss_Herleifr".into(),
+            damage: 900.0, hits: 9, boss: true },
+            nw_core::EncounterTarget {
+            name: "Frost Giant".into(), internal: "Giant_Frost".into(),
+            damage: 100.0, hits: 2, boss: false }];
+        let trash = enc(100.0, 120.0, false);
+        assert_eq!(enc_class_counts(&[boss.clone(), trash.clone()]), (1, 0, 1));
+        assert!(enc_visible(&boss, Some("Boss"), ""));
+        assert!(!enc_visible(&boss, Some("Trash"), ""));
+        assert!(enc_visible(&boss, None, "frost"));
+        assert!(enc_visible(&boss, None, "Boss_Herleifr"));
+        assert!(!enc_visible(&trash, None, "herleifr"));
+    }
+
     fn enc(start: f64, end: f64, boss: bool) -> Encounter {
         Encounter { start, end, damage: 1000.0, top_target: "Target".into(),
             extra: 0,
             class: if boss { EncounterClass::Boss } else { EncounterClass::Trash },
             outcome: EncounterOutcome::Unknown, player_deaths: 0,
-            boss_killed: false }
+            boss_killed: false, targets: vec![] }
     }
     fn raw(t: f64, power: &str, applied: f64) -> nw_core::RawHit {
         nw_core::RawHit { t, power: power.into(), target: "Target".into(),

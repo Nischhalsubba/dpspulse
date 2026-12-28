@@ -8,7 +8,7 @@
 use eframe::egui;
 mod dashboard;
 mod icons;
-use nw_companion::{gen_pairing_code, newest_log, serve_ws, tail_file, tail_folder, Shared, WsConfig};
+use nw_companion::{gen_pairing_code, newest_log, serve_ws, tail_file_mode, tail_folder_mode, Shared, StartMode, WsConfig};
 use std::io::Write;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -41,7 +41,7 @@ impl LogChoice {
     }
 }
 pub fn parse_config(s: &str) -> Option<LogChoice> {
-    let t = s.trim();
+    let t = s.lines().next().unwrap_or("").trim();
     if t.is_empty() { return None; }
     if let Some(p) = t.strip_prefix("file\t") { return Some(LogChoice::File(PathBuf::from(p.trim()))); }
     if let Some(p) = t.strip_prefix("folder\t") { return Some(LogChoice::Folder(PathBuf::from(p.trim()))); }
@@ -49,22 +49,33 @@ pub fn parse_config(s: &str) -> Option<LogChoice> {
     let p = PathBuf::from(t);
     if p.is_dir() { Some(LogChoice::Folder(p)) } else { Some(LogChoice::File(p)) }
 }
-fn load_config() -> Option<LogChoice> {
-    let c = parse_config(&std::fs::read_to_string(config_dir().join("config.txt")).ok()?)?;
+/// Startup mode from config line 2 (`mode\t<live|existing|last-fight>`).
+pub fn parse_config_mode(s: &str) -> StartMode {
+    for line in s.lines() {
+        if let Some(m) = line.strip_prefix("mode\t") { return StartMode::from_str(m); }
+    }
+    StartMode::LiveFromNow
+}
+fn load_config() -> (Option<LogChoice>, StartMode) {
+    let Ok(text) = std::fs::read_to_string(config_dir().join("config.txt")) else {
+        return (None, StartMode::LiveFromNow);
+    };
+    let mode = parse_config_mode(&text);
+    let Some(c) = parse_config(&text) else { return (None, mode) };
     match &c {
-        LogChoice::Folder(p) if p.is_dir() => Some(c),
-        LogChoice::File(p) if p.is_file() => Some(c),
-        _ => None,
+        LogChoice::Folder(p) if p.is_dir() => (Some(c), mode),
+        LogChoice::File(p) if p.is_file() => (Some(c), mode),
+        _ => (None, mode),
     }
 }
-fn save_config(c: &LogChoice) {
+fn save_config(c: &LogChoice, mode: StartMode) {
     let d = config_dir();
     let _ = std::fs::create_dir_all(&d);
     let v = match c {
         LogChoice::Folder(p) => format!("folder\t{}", p.display()),
         LogChoice::File(p) => format!("file\t{}", p.display()),
     };
-    let _ = std::fs::write(d.join("config.txt"), v);
+    let _ = std::fs::write(d.join("config.txt"), format!("{v}\nmode\t{}", mode.as_str()));
 }
 fn log_file_paths() -> Vec<PathBuf> {
     let mut v = Vec::new();
@@ -243,7 +254,10 @@ struct App {
     error: Option<String>,
     status_log: Vec<String>,
     show_overlay: bool,
-    include_existing: bool, // default false = LIVE FROM NOW
+    start_mode: StartMode,
+    session_history: bool, // false = Live tab, true = History tab
+    snap_history: Option<dashboard::Snap>,
+    history_label: String,
     self_name: String,
     auto_started: bool,
     port: u16,
@@ -255,10 +269,10 @@ struct App {
     born: std::time::Instant,
     topmost_released: bool,
     frame_seen: Arc<AtomicBool>,
-    config_rx: Option<mpsc::Receiver<Option<LogChoice>>>,
+    config_rx: Option<mpsc::Receiver<(Option<LogChoice>, StartMode)>>,
     config_loaded: bool,
     font_rx: Option<mpsc::Receiver<Vec<u8>>>,
-    snap_rx: Option<mpsc::Receiver<dashboard::Snap>>,
+    snap_rx: Option<mpsc::Receiver<(dashboard::Snap, Option<dashboard::Snap>, String)>>,
     start_rx: Option<mpsc::Receiver<StartEvent>>,
     want_bundle: Arc<AtomicBool>,
     styled_dark: Option<bool>,
@@ -278,7 +292,9 @@ impl App {
         });
         Self {
             choice: None, code: gen_pairing_code(), running: false, shared: None, stop: None,
-            error: None, status_log: Vec::new(), show_overlay: false, include_existing: false,
+            error: None, status_log: Vec::new(), show_overlay: false,
+            start_mode: StartMode::LiveFromNow, session_history: false,
+            snap_history: Some(dashboard::Snap::empty()), history_label: String::new(),
             self_name: String::new(), auto_started: false, port: PORT, dash: Default::default(),
             snap: Some(dashboard::Snap::empty()),
             show_setup: true, show_log: false, frames: 0,
@@ -312,9 +328,9 @@ impl App {
         let sh = Shared::new();
         let stop = Arc::new(AtomicBool::new(false));
         let code = self.code.clone();
-        let include_existing = self.include_existing;
+        let start_mode = self.start_mode;
         let (start_tx, start_rx) = mpsc::channel::<StartEvent>();
-        let (snap_tx, snap_rx) = mpsc::channel::<dashboard::Snap>();
+        let (snap_tx, snap_rx) = mpsc::channel::<(dashboard::Snap, Option<dashboard::Snap>, String)>();
         self.shared = Some(sh.clone());
         self.stop = Some(stop.clone());
         self.start_rx = Some(start_rx);
@@ -331,7 +347,7 @@ impl App {
                         return;
                     }
                     match newest_log(folder) {
-                        Some(l) => log(format!("Watching folder {} — {} {}. A new /combatlog 1 file auto-switches within 1s as a fresh recording.", folder.display(), if include_existing {"catching up on existing"} else {"LIVE FROM NOW, ignoring old content of"}, l.display())),
+                        Some(l) => log(format!("Watching folder {} — mode: {} ({}). A new /combatlog 1 file auto-switches within 1s as a fresh Live recording; History is preserved.", folder.display(), start_mode.label(), l.display())),
                         None => log("Watching folder — waiting for new log. In game type /combatlog 1 and DPSPULSE records it live from the first line.".into()),
                     }
                 }
@@ -340,15 +356,15 @@ impl App {
                         let _ = start_tx.send(StartEvent::Error(format!("Log file not found: {}\nClick Choose Log File again, or Choose Log Folder for auto live recording.", file.display())));
                         return;
                     }
-                    log(format!("Recording file {} — {}.", file.display(), if include_existing {"catching up on existing lines, then live"} else {"LIVE FROM NOW, only new lines count"}));
+                    log(format!("Recording file {} — mode: {} ({}).", file.display(), start_mode.label(), start_mode.desc()));
                 }
             }
             // Tailer (parsing) thread
             {
                 let (sh2, stop2) = (sh.clone(), stop.clone());
                 std::thread::spawn(move || match choice {
-                    LogChoice::Folder(f) => tail_folder(f, sh2, stop2, include_existing),
-                    LogChoice::File(f) => tail_file(f, sh2, stop2, include_existing),
+                    LogChoice::Folder(f) => tail_folder_mode(f, sh2, stop2, start_mode),
+                    LogChoice::File(f) => tail_file_mode(f, sh2, stop2, start_mode),
                 });
             }
             // Snapshot worker: builds owned Snap off-UI at ~1.4Hz, try_lock
@@ -357,16 +373,31 @@ impl App {
                 let (sh3, stop3) = (sh.clone(), stop.clone());
                 std::thread::spawn(move || {
                     let mut last_lines = u64::MAX;
+                    let mut last_hist_sent = u64::MAX;
                     let mut last_sent = std::time::Instant::now() - Duration::from_secs(10);
                     while !stop3.load(Ordering::SeqCst) {
                         let lines = sh3.lines_total.load(Ordering::SeqCst);
-                        if lines != last_lines || last_sent.elapsed() > Duration::from_millis(2000) {
+                        let hist_lines = sh3.history_lines.load(Ordering::SeqCst);
+                        if lines != last_lines || hist_lines != last_hist_sent
+                            || last_sent.elapsed() > Duration::from_millis(2000) {
                             if let Ok(agg) = sh3.agg.try_lock() {
                                 let snap = dashboard::Snap::from_agg_bundle(&agg, want_bundle.load(Ordering::SeqCst));
                                 drop(agg);
+                                // History snapshot built+sent ONLY when
+                                // history changed (cached in UI after).
+                                let hist_out = if hist_lines != last_hist_sent {
+                                    match sh3.history.try_lock() {
+                                        Ok(hagg) => {
+                                            last_hist_sent = hist_lines;
+                                            Some(dashboard::Snap::from_agg_bundle(
+                                                &hagg, want_bundle.load(Ordering::SeqCst)))
+                                        }
+                                        Err(_) => None,
+                                    }
+                                } else { None };
                                 last_lines = lines;
                                 last_sent = std::time::Instant::now();
-                                if snap_tx.send(snap).is_err() { break; }
+                                if snap_tx.send((snap, hist_out, sh3.history_label())).is_err() { break; }
                             }
                         }
                         std::thread::sleep(Duration::from_millis(250));
@@ -393,7 +424,7 @@ impl App {
         self.log("Live sync STOPPED");
     }
     fn set_choice(&mut self, c: LogChoice) {
-        { let c2 = c.clone(); std::thread::spawn(move || save_config(&c2)); }
+        { let c2 = c.clone(); let m = self.start_mode; std::thread::spawn(move || save_config(&c2, m)); }
         self.log(&format!("Chosen + remembered: {}", c.label()));
         let was_running = self.running;
         if was_running { self.stop_live(); }
@@ -439,9 +470,10 @@ impl eframe::App for App {
         self.frame_seen.store(true, Ordering::SeqCst);
         // Poll background workers (non-blocking try_recv only).
         if let Some(rx) = &self.config_rx {
-            if let Ok(choice) = rx.try_recv() {
+            if let Ok((choice, mode)) = rx.try_recv() {
                 self.config_loaded = true;
                 self.config_rx = None;
+                self.start_mode = mode;
                 match choice {
                     Some(c) => { self.log(&format!("Remembered {}", c.label())); self.choice = Some(c); self.show_setup = false; }
                     None => self.log("Nothing chosen yet — Choose Log Folder (recommended for live) or Choose Log File"),
@@ -468,7 +500,11 @@ impl eframe::App for App {
             }
         }
         if let Some(rx) = &self.snap_rx {
-            while let Ok(snap) = rx.try_recv() { self.snap = Some(snap); }
+            while let Ok((snap, hist, label)) = rx.try_recv() {
+                self.snap = Some(snap);
+                if let Some(hist) = hist { self.snap_history = Some(hist); }
+                if !label.is_empty() { self.history_label = label; }
+            }
         }
         self.want_bundle.store(self.dash.tab == dashboard::Tab::Diagnostics, Ordering::SeqCst);
         // SHELL FIRST: first 2 frames paint only a simple shell so the
@@ -600,7 +636,30 @@ impl eframe::App for App {
                     });
                 });
                 ui.add_space(14.0);
-                dashboard::tab_bar(ui, &mut self.dash, self.snap.as_ref());
+                // Session tabs: Live recording vs History (old parse).
+                ui.horizontal(|ui| {
+                    let live_n = self.snap.as_ref().map(|s| s.encounters.len()).unwrap_or(0);
+                    let hist_n = self.snap_history.as_ref().map(|s| s.encounters.len()).unwrap_or(0);
+                    if ui.add(egui::Button::new(egui::RichText::new(
+                            format!("● Live ({live_n} fights)")).strong()
+                            .color(if !self.session_history { dashboard::th_on_ink() } else { dashboard::th_ink() }))
+                            .fill(if !self.session_history { dashboard::th_ink() } else { dashboard::th_surface() })
+                            .corner_radius(255)).clicked() { self.session_history = false; }
+                    if ui.add(egui::Button::new(egui::RichText::new(
+                            format!("🕘 History ({hist_n} fights)")).strong()
+                            .color(if self.session_history { dashboard::th_on_ink() } else { dashboard::th_ink() }))
+                            .fill(if self.session_history { dashboard::th_ink() } else { dashboard::th_surface() })
+                            .corner_radius(255)).clicked() { self.session_history = true; }
+                    ui.label(egui::RichText::new(format!("Mode: {}", self.start_mode.label()))
+                        .size(12.0).color(dashboard::th_muted()));
+                    if self.session_history && !self.history_label.is_empty() {
+                        ui.label(egui::RichText::new(truncate_middle(&self.history_label, 72))
+                            .size(12.0).color(dashboard::th_muted()));
+                    }
+                });
+                ui.add_space(10.0);
+                dashboard::tab_bar(ui, &mut self.dash,
+                    if self.session_history { self.snap_history.as_ref() } else { self.snap.as_ref() });
                 ui.add_space(14.0);
                 if self.show_setup {
                 // Folder
@@ -619,6 +678,25 @@ impl eframe::App for App {
                         if ui.add(egui::Button::new(egui::RichText::new("Choose Log Folder… (live)").strong().color(dashboard::th_on_ink())).fill(dashboard::th_ink()).corner_radius(255)).clicked() { self.pick_folder(); }
                         if ui.button("📄  Choose Log File…").clicked() { self.pick_file(); }
                     });
+                    ui.add_space(10.0);
+                    ui.label(egui::RichText::new("Startup mode — old log + live").size(12.0).strong());
+                    for mode in StartMode::ALL {
+                        let selected = self.start_mode == mode;
+                        if ui.radio(selected, format!("{} — {}", mode.label(), mode.desc())).clicked()
+                            && !selected {
+                            self.start_mode = mode;
+                            self.session_history = mode != StartMode::LiveFromNow;
+                            if let Some(c) = self.choice.clone() {
+                                let (c2, m) = (c, mode);
+                                std::thread::spawn(move || save_config(&c2, m));
+                            }
+                            self.log(&format!("Startup mode: {} — {}", mode.label(), mode.desc()));
+                            if self.running {
+                                self.stop_live();
+                                self.start();
+                            }
+                        }
+                    }
                 });
                 ui.add_space(10.0);
 
@@ -636,7 +714,6 @@ impl eframe::App for App {
                             self.log("Session reset — fresh recording from now (new /combatlog 1 also auto-resets)");
                         }
                         ui.checkbox(&mut self.show_overlay, "Show Overlay");
-                        ui.checkbox(&mut self.include_existing, "Include existing log (off = live from now, starts at 0)");
                         ui.label(egui::RichText::new(format!("Pairing code: {}", self.code)).size(12.0).color(dashboard::th_muted()));
                     });
                     ui.add_space(6.0);
@@ -707,14 +784,23 @@ impl eframe::App for App {
                 } // show_setup
                 // Native dashboard — entire breakdown in-exe, no browser.
                 let snap = self.snap.take();
-                if let Some(snap) = &snap {
-                    let status = self.shared.as_ref().map(|sh| sh.status())
-                        .unwrap_or_else(|| "Not started".into());
+                let snap_hist = self.snap_history.take();
+                let shown = if self.session_history { &snap_hist } else { &snap };
+                if let Some(snap) = shown {
+                    let status = if self.session_history {
+                        if self.history_label.is_empty() {
+                            "History empty — pick Parse existing / Last fight in Settings".to_string()
+                        } else { self.history_label.clone() }
+                    } else {
+                        self.shared.as_ref().map(|sh| sh.status())
+                            .unwrap_or_else(|| "Not started".into())
+                    };
                     egui::ScrollArea::vertical().id_salt("dash-scroll").auto_shrink([false, false]).show(ui, |ui| {
                         dashboard::show(ui, &mut self.dash, snap, &status);
                     });
                 }
                 self.snap = snap;
+                self.snap_history = snap_hist;
                 ui.add_space(8.0);
                 ui.label(egui::RichText::new("Keep this window open while playing. Local mode needs no internet. Nothing is uploaded.")
                     .size(11.0).color(dashboard::th_muted()));
@@ -929,6 +1015,10 @@ mod tests {
         assert_eq!(parse_config("folder\tC:\\Games\\GameClient"), Some(LogChoice::Folder(PathBuf::from("C:\\Games\\GameClient"))));
         assert_eq!(parse_config("file\tC:\\Games\\combatlog_1.log"), Some(LogChoice::File(PathBuf::from("C:\\Games\\combatlog_1.log"))));
         assert_eq!(parse_config("   "), None);
+        assert_eq!(parse_config_mode("folder\tC:\\Games\nmode\tlast-fight"), StartMode::LastFightOnly);
+        assert_eq!(parse_config_mode("folder\tC:\\Games"), StartMode::LiveFromNow);
+        assert_eq!(parse_config("folder\tC:\\Games\nmode\texisting"),
+            Some(LogChoice::Folder(PathBuf::from("C:\\Games"))));
     }
     #[test]
     fn urls() {

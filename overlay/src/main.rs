@@ -201,7 +201,7 @@ fn run() -> eframe::Result<()> {
         let sh = Shared::new();
         let stop = Arc::new(AtomicBool::new(false));
         let sh2 = sh.clone();
-        std::thread::spawn(move || nw_companion::tail_folder(folder.into(), sh2, stop));
+        std::thread::spawn(move || nw_companion::tail_folder(folder.into(), sh2, stop, false));
         shared = Some(sh);
         let _ = Ordering::SeqCst;
     }
