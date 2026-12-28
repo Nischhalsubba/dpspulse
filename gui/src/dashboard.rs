@@ -55,8 +55,11 @@ pub fn th_grid() -> egui::Color32 { if is_dark() { rgb(40, 40, 48) } else { rgb(
 pub fn th_track() -> egui::Color32 { if is_dark() { rgb(44, 44, 52) } else { rgb(238, 238, 238) } }
 pub fn th_sel_bg() -> egui::Color32 { if is_dark() { rgb(38, 36, 72) } else { rgb(238, 242, 255) } }
 pub fn th_shadow() -> egui::Color32 {
+    // BUGFIX 2026-12-28: light branch previously called th_shadow() itself
+    // (infinite recursion) — first light-mode frame never finished, window
+    // blank + "Not Responding". Must return a concrete color both modes.
     if is_dark() { egui::Color32::from_rgba_unmultiplied(0, 0, 0, 90) }
-    else { th_shadow() }
+    else { egui::Color32::from_rgba_unmultiplied(15, 23, 42, 18) }
 }
 /// THE one Combat DPS denominator label, used everywhere native.
 pub const COMBAT_DPS_LABEL: &str = "Combat DPS = damage / player in-combat encounter time";
@@ -90,6 +93,7 @@ pub struct DashState {
     pub selected_player: Option<String>,
     pub split_pets: bool,
     textures: HashMap<String, Option<egui::TextureHandle>>,
+    icon_decodes_this_frame: usize,
     pub compare: HashSet<String>,
     pub show_cats: HashSet<&'static str>,
     pub rot_zoom: f32,
@@ -158,7 +162,7 @@ pub fn hidden_tab_count(fewer: bool, expanded: bool) -> usize {
 }
 impl Default for DashState {
     fn default() -> Self { Self { tab: Tab::Players, segment: SegmentMode::Encounter,
-        selected_player: None, split_pets: false, textures: HashMap::new(),
+        selected_player: None, split_pets: false, textures: HashMap::new(), icon_decodes_this_frame: 0,
         compare: HashSet::new(),
         show_cats: SHOW_CATS.iter().map(|(_, c)| *c).collect(),
         rot_zoom: 1.0, anim_start: Instant::now(), last_tab: Tab::Players,
@@ -194,7 +198,17 @@ pub struct Snap {
     pub combat_time_by_player: HashMap<String, f64>,
 }
 impl Snap {
-    pub fn from_agg(agg: &Aggregator) -> Self {
+    pub fn empty() -> Self {
+        Self { players: vec![], encounters: vec![], parsed: 0, dropped: 0,
+            types: vec![], flags: vec![], dropped_samples: vec![], pets: vec![],
+            first_t: 0.0, last_t: 0.0, entity_counts: vec![], bundle_json: String::new(),
+            enc_players: vec![], combat_time_by_player: HashMap::new() }
+    }
+    #[allow(dead_code)] // convenience for tests/tools; worker uses from_agg_bundle
+    pub fn from_agg(agg: &Aggregator) -> Self { Self::from_agg_bundle(agg, false) }
+    /// Bundle JSON is diagnostics-only and comparatively expensive: build it
+    /// only when the Diagnostics tab asks (background snapshot worker).
+    pub fn from_agg_bundle(agg: &Aggregator, include_bundle: bool) -> Self {
         let mut players: Vec<PlayerStats> = agg.sorted_players().into_iter().cloned().collect();
         players.retain(|p| p.damage > 0.0 || p.healing > 0.0);
         let mut types: Vec<_> = agg.types.iter().map(|(k, v)| (k.clone(), *v)).collect();
@@ -213,7 +227,7 @@ impl Snap {
         Self { players, encounters, parsed: agg.parsed, dropped: agg.dropped,
             types, flags, dropped_samples: agg.dropped_samples.clone(), pets,
             first_t: agg.first_t, last_t: agg.last_t, entity_counts,
-            bundle_json: nw_core::diagnostics_bundle_json(agg),
+            bundle_json: if include_bundle { nw_core::diagnostics_bundle_json(agg) } else { String::new() },
             enc_players: agg.archived_enc_players.clone(),
             combat_time_by_player }
     }
@@ -684,6 +698,15 @@ fn decode_png(bytes: &[u8]) -> Option<egui::ColorImage> {
 impl DashState {
     fn icon_texture(&mut self, ui: &egui::Ui, key: &str) -> Option<egui::TextureId> {
         if !self.textures.contains_key(key) {
+            // Lazy + budgeted: at most 2 PNG decodes per frame, placeholder
+            // otherwise (retried next frame) — icon pack decode can never
+            // stall a frame. Pack b64 decode also happens on first use here,
+            // after the shell has painted.
+            if self.icon_decodes_this_frame >= 2 {
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(50));
+                return None;
+            }
+            self.icon_decodes_this_frame += 1;
             let tex = crate::icons::icon_png(key)
                 .and_then(decode_png)
                 .map(|img| ui.ctx().load_texture(key.to_string(), img, egui::TextureOptions::LINEAR));
@@ -722,7 +745,7 @@ impl DashState {
     fn tween(&mut self, ui: &egui::Ui, key: &str, target: f64) -> f64 {
         let cur = *self.tweens.entry(key.to_string()).or_insert(0.0);
         let next = tween_step(cur, target, self.dt);
-        if next != target { ui.ctx().request_repaint_after(std::time::Duration::from_millis(33)); }
+        if next != target { ui.ctx().request_repaint_after(std::time::Duration::from_millis(50)); }
         self.tweens.insert(key.to_string(), next);
         next
     }
@@ -742,7 +765,7 @@ impl DashState {
 
 /// OpenUI card frame: white, radius 16, soft shadow, fade/slide by progress.
 fn card_frame(ui: &mut egui::Ui, p: f32, add: impl FnOnce(&mut egui::Ui)) {
-    if p < 1.0 { ui.ctx().request_repaint_after(std::time::Duration::from_millis(16)); ui.add_space((1.0 - p) * 12.0); }
+    if p < 1.0 { ui.ctx().request_repaint_after(std::time::Duration::from_millis(50)); ui.add_space((1.0 - p) * 12.0); }
     ui.scope(|ui| {
         ui.set_opacity(p.max(0.02));
         egui::Frame::new().fill(th_surface()).corner_radius(16)
@@ -1159,6 +1182,7 @@ pub fn show(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap, live_status: &st
     }
     st.had_data = has_data;
     st.card_idx = 0;
+    st.icon_decodes_this_frame = 0;
     ui.spacing_mut().item_spacing = egui::vec2(12.0, 8.0);
     if let Some(msg) = st.export_msg.clone() {
         ui.horizontal(|ui| {
@@ -2929,7 +2953,7 @@ fn diagnostics(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap) {
             heading(ui, "Diagnostics");
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ghost_button(ui, "Export improvement bundle") {
-                    let c = snap.bundle_json.clone();
+                    let c = if snap.bundle_json.is_empty() { diagnostics_json(snap) } else { snap.bundle_json.clone() };
                     do_export(st, "dpspulse-improvement-bundle.json", &c);
                 }
                 if ghost_button(ui, "Export JSON") {
@@ -3111,6 +3135,12 @@ mod tests {
     fn combat_dps_dummy_fallback_not_zero() {
         let snap = snap_with(vec![player("DummyTester", 26_600_000.0)]);
         assert!((snap.combat_dps(26_600_000.0) - 320_481.0).abs() < 1000.0);
+    }
+    #[test]
+    fn shadow_color_both_modes_no_recursion() {
+        set_dark(false); assert_eq!(th_shadow(), egui::Color32::from_rgba_unmultiplied(15, 23, 42, 18));
+        set_dark(true); assert_eq!(th_shadow(), egui::Color32::from_rgba_unmultiplied(0, 0, 0, 90));
+        set_dark(false);
     }
     #[test]
     fn icon_pack_decodes() {

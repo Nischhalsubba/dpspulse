@@ -12,7 +12,7 @@ use nw_companion::{gen_pairing_code, newest_log, serve_ws, tail_file, tail_folde
 use std::io::Write;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{mpsc, Arc};
 use std::time::Duration;
 
 // OpenUI tokens via dashboard::th_* (light default, dark toggle; overlay stays dark)
@@ -216,7 +216,7 @@ pub fn single_instance_action(existing_port: Option<u16>, window_shown: bool) ->
 }
 /// Idle repaint cadence: live = 2Hz status, idle = 1Hz. Animations request
 /// their own frames only while moving (dashboard), never a busy loop.
-pub fn repaint_interval_ms(running: bool) -> u64 { if running { 500 } else { 1000 } }
+pub fn repaint_interval_ms(running: bool) -> u64 { if running { 700 } else { 1000 } }
 
 /// Renderer: glow (OpenGL) ONLY. wgpu attempt removed 2026-12-28: user
 /// panic "No wgpu backend feature enabled" (eframe wgpu feature without
@@ -231,6 +231,9 @@ pub fn renderer_attempts(_args: &[String]) -> Vec<RendererChoice> { vec![Rendere
 fn checkpoint(n: u8, msg: &str) { write_log(&format!("STARTUP[{n}] {msg}")); }
 
 // ---------- app ----------
+/// Events from background start/snapshot workers -> UI (UI never blocks).
+enum StartEvent { Log(String), Error(String), Port(u16) }
+
 struct App {
     choice: Option<LogChoice>,
     code: String,
@@ -246,32 +249,45 @@ struct App {
     port: u16,
     dash: dashboard::DashState,
     snap: Option<dashboard::Snap>,
-    snap_at: std::time::Instant,
     show_setup: bool,
     show_log: bool,
     frames: u64,
-    snap_lines: u64,
     born: std::time::Instant,
     topmost_released: bool,
+    frame_seen: Arc<AtomicBool>,
+    config_rx: Option<mpsc::Receiver<Option<LogChoice>>>,
+    config_loaded: bool,
+    font_rx: Option<mpsc::Receiver<Vec<u8>>>,
+    snap_rx: Option<mpsc::Receiver<dashboard::Snap>>,
+    start_rx: Option<mpsc::Receiver<StartEvent>>,
+    want_bundle: Arc<AtomicBool>,
+    styled_dark: Option<bool>,
+    foreground_spawned: bool,
 }
 
 impl App {
-    fn new() -> Self {
-        let choice = load_config();
-        let has_choice = choice.is_some();
-        let mut app = Self {
-            choice, code: gen_pairing_code(), running: false, shared: None, stop: None,
+    fn new(frame_seen: Arc<AtomicBool>) -> Self {
+        // NOTHING heavy here: config load + Inter decode run on background
+        // threads; first frames paint a simple shell immediately.
+        let (config_tx, config_rx) = mpsc::channel();
+        std::thread::spawn(move || { let _ = config_tx.send(load_config()); });
+        let (font_tx, font_rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let inter = decode_b64(concat!(include_str!("../assets/inter-0.b64"), include_str!("../assets/inter-1.b64"), include_str!("../assets/inter-2.b64")));
+            let _ = font_tx.send(inter);
+        });
+        Self {
+            choice: None, code: gen_pairing_code(), running: false, shared: None, stop: None,
             error: None, status_log: Vec::new(), show_overlay: false, include_existing: false,
-            self_name: String::new(), auto_started: false, port: PORT, dash: Default::default(), snap: None, snap_at: std::time::Instant::now(), show_setup: !has_choice, show_log: false, frames: 0, snap_lines: u64::MAX,
+            self_name: String::new(), auto_started: false, port: PORT, dash: Default::default(),
+            snap: Some(dashboard::Snap::empty()),
+            show_setup: true, show_log: false, frames: 0,
             born: std::time::Instant::now(), topmost_released: false,
-        };
-        app.log("DPSPULSE GUI starting (no console build)");
-        if let Some(c) = &app.choice {
-            app.log(&format!("Remembered {}", c.label()));
-        } else {
-            app.log("Nothing chosen yet — Choose Log Folder (recommended for live) or Choose Log File");
+            frame_seen, config_rx: Some(config_rx), config_loaded: false,
+            font_rx: Some(font_rx), snap_rx: None, start_rx: None,
+            want_bundle: Arc::new(AtomicBool::new(false)), styled_dark: None,
+            foreground_spawned: false,
         }
-        app
     }
     fn log(&mut self, msg: &str) {
         write_log(msg);
@@ -290,52 +306,86 @@ impl App {
             self.fail("Choose Log Folder first (Neverwinter\\Live\\logs\\GameClient) — recommended: DPSPULSE watches it and auto-records each new /combatlog 1 file live. Or Choose Log File for one specific log.".into());
             return;
         };
-        match &choice {
-            LogChoice::Folder(folder) => {
-                if !folder.is_dir() {
-                    self.fail(format!("Folder not found: {}\nClick Choose Log Folder and pick GameClient again.", folder.display()));
-                    return;
-                }
-                match newest_log(folder) {
-                    Some(l) => self.log(&format!("Watching folder {} — {} {}. A new /combatlog 1 file auto-switches within 1s as a fresh recording.", folder.display(), if self.include_existing {"catching up on existing"} else {"LIVE FROM NOW, ignoring old content of"}, l.display())),
-                    None => self.log("Watching folder — waiting for new log. In game type /combatlog 1 and DPSPULSE records it live from the first line."),
-                }
-            }
-            LogChoice::File(file) => {
-                if !file.is_file() {
-                    self.fail(format!("Log file not found: {}\nClick Choose Log File again, or Choose Log Folder for auto live recording.", file.display()));
-                    return;
-                }
-                self.log(&format!("Recording file {} — {}.", file.display(), if self.include_existing {"catching up on existing lines, then live"} else {"LIVE FROM NOW, only new lines count"}));
-            }
-        }
+        // UI thread does ZERO filesystem/server work: validation, tailer,
+        // WS bind and snapshot building all run on background threads and
+        // report back over channels. UI only try_recv()s.
         let sh = Shared::new();
         let stop = Arc::new(AtomicBool::new(false));
-        let cfg = WsConfig {
-            port: PORT, pairing_code: self.code.clone(),
-            allowed_origins: vec!["https://dpspulse.vercel.app".into()],
-        };
-        // Recording starts FIRST and always — dashboard port busy never blocks it.
-        let (sh2, stop2) = (sh.clone(), stop.clone());
+        let code = self.code.clone();
         let include_existing = self.include_existing;
-        std::thread::spawn(move || match choice {
-            LogChoice::Folder(f) => tail_folder(f, sh2, stop2, include_existing),
-            LogChoice::File(f) => tail_file(f, sh2, stop2, include_existing),
-        });
+        let (start_tx, start_rx) = mpsc::channel::<StartEvent>();
+        let (snap_tx, snap_rx) = mpsc::channel::<dashboard::Snap>();
         self.shared = Some(sh.clone());
         self.stop = Some(stop.clone());
+        self.start_rx = Some(start_rx);
+        self.snap_rx = Some(snap_rx);
         self.running = true;
-        self.show_setup = false; // one-time setup collapses to slim bar
-        match serve_ws(cfg, sh, stop) {
-            Ok(port) => {
-                self.port = port;
-                if port != PORT { self.log(&format!("Port {PORT} was busy — sync server moved to {port} automatically")); }
-                self.log(&format!("Live sync STARTED on 127.0.0.1:{port}, pairing code {}", self.code));
-                self.log("Dashboard is in this window. Browser opens only if you click Open Web Sync.");
+        self.show_setup = false;
+        let want_bundle = self.want_bundle.clone();
+        std::thread::spawn(move || {
+            let log = |m: String| { let _ = start_tx.send(StartEvent::Log(m)); };
+            match &choice {
+                LogChoice::Folder(folder) => {
+                    if !folder.is_dir() {
+                        let _ = start_tx.send(StartEvent::Error(format!("Folder not found: {}\nClick Choose Log Folder and pick GameClient again.", folder.display())));
+                        return;
+                    }
+                    match newest_log(folder) {
+                        Some(l) => log(format!("Watching folder {} — {} {}. A new /combatlog 1 file auto-switches within 1s as a fresh recording.", folder.display(), if include_existing {"catching up on existing"} else {"LIVE FROM NOW, ignoring old content of"}, l.display())),
+                        None => log("Watching folder — waiting for new log. In game type /combatlog 1 and DPSPULSE records it live from the first line.".into()),
+                    }
+                }
+                LogChoice::File(file) => {
+                    if !file.is_file() {
+                        let _ = start_tx.send(StartEvent::Error(format!("Log file not found: {}\nClick Choose Log File again, or Choose Log Folder for auto live recording.", file.display())));
+                        return;
+                    }
+                    log(format!("Recording file {} — {}.", file.display(), if include_existing {"catching up on existing lines, then live"} else {"LIVE FROM NOW, only new lines count"}));
+                }
             }
-            Err(e) => self.log(&format!(
-                "Recording live ✓ (web sync unavailable: ports {PORT}–{} busy, {e}). Native dashboard + overlay + recording still work.", PORT+20)),
-        }
+            // Tailer (parsing) thread
+            {
+                let (sh2, stop2) = (sh.clone(), stop.clone());
+                std::thread::spawn(move || match choice {
+                    LogChoice::Folder(f) => tail_folder(f, sh2, stop2, include_existing),
+                    LogChoice::File(f) => tail_file(f, sh2, stop2, include_existing),
+                });
+            }
+            // Snapshot worker: builds owned Snap off-UI at ~1.4Hz, try_lock
+            // so it never queues behind a parse burst; UI drains latest.
+            {
+                let (sh3, stop3) = (sh.clone(), stop.clone());
+                std::thread::spawn(move || {
+                    let mut last_lines = u64::MAX;
+                    let mut last_sent = std::time::Instant::now() - Duration::from_secs(10);
+                    while !stop3.load(Ordering::SeqCst) {
+                        let lines = sh3.lines_total.load(Ordering::SeqCst);
+                        if lines != last_lines || last_sent.elapsed() > Duration::from_millis(2000) {
+                            if let Ok(agg) = sh3.agg.try_lock() {
+                                let snap = dashboard::Snap::from_agg_bundle(&agg, want_bundle.load(Ordering::SeqCst));
+                                drop(agg);
+                                last_lines = lines;
+                                last_sent = std::time::Instant::now();
+                                if snap_tx.send(snap).is_err() { break; }
+                            }
+                        }
+                        std::thread::sleep(Duration::from_millis(250));
+                    }
+                });
+            }
+            // Sync server bind (recording already running; port busy never blocks it)
+            let cfg = WsConfig { port: PORT, pairing_code: code.clone(),
+                allowed_origins: vec!["https://dpspulse.vercel.app".into()] };
+            match serve_ws(cfg, sh, stop) {
+                Ok(port) => {
+                    let _ = start_tx.send(StartEvent::Port(port));
+                    if port != PORT { log(format!("Port {PORT} was busy — sync server moved to {port} automatically")); }
+                    log(format!("Live sync STARTED on 127.0.0.1:{port}, pairing code {code}"));
+                    log("Dashboard is in this window. Browser opens only if you click Open Web Sync.".into());
+                }
+                Err(e) => log(format!("Recording live \u{2713} (web sync unavailable: ports {PORT}–{} busy, {e}). Native dashboard + overlay + recording still work.", PORT+20)),
+            }
+        });
     }
     fn stop_live(&mut self) {
         if let Some(stop) = self.stop.take() { stop.store(true, Ordering::SeqCst); }
@@ -343,7 +393,7 @@ impl App {
         self.log("Live sync STOPPED");
     }
     fn set_choice(&mut self, c: LogChoice) {
-        save_config(&c);
+        { let c2 = c.clone(); std::thread::spawn(move || save_config(&c2)); }
         self.log(&format!("Chosen + remembered: {}", c.label()));
         let was_running = self.running;
         if was_running { self.stop_live(); }
@@ -386,31 +436,78 @@ impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _f: &mut eframe::Frame) {
         ctx.request_repaint_after(Duration::from_millis(repaint_interval_ms(self.running)));
         self.frames += 1;
-        // Window exists but opens behind others (focused=false in user log):
-        // always-on-top for first 5s + foreground steal + taskbar flash,
-        // then release topmost so it behaves normally over/under the game.
+        self.frame_seen.store(true, Ordering::SeqCst);
+        // Poll background workers (non-blocking try_recv only).
+        if let Some(rx) = &self.config_rx {
+            if let Ok(choice) = rx.try_recv() {
+                self.config_loaded = true;
+                self.config_rx = None;
+                match choice {
+                    Some(c) => { self.log(&format!("Remembered {}", c.label())); self.choice = Some(c); self.show_setup = false; }
+                    None => self.log("Nothing chosen yet — Choose Log Folder (recommended for live) or Choose Log File"),
+                }
+            }
+        }
+        if let Some(rx) = &self.font_rx {
+            if let Ok(inter) = rx.try_recv() {
+                self.font_rx = None;
+                let mut fonts = egui::FontDefinitions::default();
+                fonts.font_data.insert("Inter".to_owned(), egui::FontData::from_owned(inter).into());
+                fonts.families.entry(egui::FontFamily::Proportional).or_default().insert(0, "Inter".to_owned());
+                ctx.set_fonts(fonts);
+            }
+        }
+        let start_events: Vec<StartEvent> = match &self.start_rx {
+            Some(rx) => rx.try_iter().collect(), None => Vec::new(),
+        };
+        for ev in start_events {
+            match ev {
+                StartEvent::Log(m) => self.log(&m),
+                StartEvent::Port(port) => self.port = port,
+                StartEvent::Error(m) => { self.running = false; self.fail(m); }
+            }
+        }
+        if let Some(rx) = &self.snap_rx {
+            while let Ok(snap) = rx.try_recv() { self.snap = Some(snap); }
+        }
+        self.want_bundle.store(self.dash.tab == dashboard::Tab::Diagnostics, Ordering::SeqCst);
+        // SHELL FIRST: first 2 frames paint only a simple shell so the
+        // window is visibly alive before any dashboard/icon/snapshot work.
+        if self.frames <= 2 {
+            egui::CentralPanel::default()
+                .frame(egui::Frame::new().fill(egui::Color32::from_rgb(250, 250, 250)).inner_margin(egui::Margin::same(28)))
+                .show(ctx, |ui| {
+                    ui.label(egui::RichText::new("DPSPULSE").size(22.0).strong().color(egui::Color32::from_rgb(23, 23, 23)));
+                    ui.add_space(8.0);
+                    ui.label(egui::RichText::new("Loading live dashboard…").size(14.0).color(egui::Color32::from_rgb(115, 115, 115)));
+                });
+            return;
+        }
         if !self.topmost_released {
             if self.born.elapsed() < Duration::from_secs(5) {
                 ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(egui::WindowLevel::AlwaysOnTop));
             } else {
                 self.topmost_released = true;
                 ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(egui::WindowLevel::Normal));
-                checkpoint(9, "released always-on-top after 5s (window now normal level)");
             }
         }
-        if self.frames <= 3 {
-            // Force visible/foreground on launch — never start minimized/hidden.
+        if self.frames == 3 {
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
             ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-            foreground_own_window();
-            if self.frames == 1 {
-                let vp = ctx.input(|i| i.viewport().clone());
-                write_log(&format!("first GUI frame: window created, inner_rect={:?} outer_rect={:?} minimized={:?} focused={:?}",
-                    vp.inner_rect, vp.outer_rect, vp.minimized, vp.focused));
+            // Foreground steal + taskbar flash on a BACKGROUND thread —
+            // Win32 focus calls never run on (or block) the UI thread.
+            if !self.foreground_spawned {
+                self.foreground_spawned = true;
+                std::thread::spawn(|| {
+                    std::thread::sleep(Duration::from_millis(150));
+                    foreground_own_window();
+                });
             }
+            let vp = ctx.input(|i| i.viewport().clone());
+            write_log(&format!("first GUI frame: window created, inner_rect={:?} outer_rect={:?} minimized={:?} focused={:?}",
+                vp.inner_rect, vp.outer_rect, vp.minimized, vp.focused));
         }
-        // Second launch asked us to focus: raise THIS exe window, no browser.
         if let Some(sh) = &self.shared {
             if sh.focus_requested.swap(false, Ordering::SeqCst) {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
@@ -418,27 +515,16 @@ impl eframe::App for App {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
             }
         }
-        // Snapshot clone is the expensive part: rebuild only when new lines
-        // arrived (or every 2s for timers), not blindly every frame/500ms.
-        let lines_now = self.shared.as_ref().map(|sh| sh.lines_total.load(Ordering::SeqCst)).unwrap_or(0);
-        if self.snap.is_none() || lines_now != self.snap_lines
-            || self.snap_at.elapsed() > Duration::from_millis(2000) {
-            self.snap_lines = lines_now;
-            self.snap_at = std::time::Instant::now();
-            self.snap = Some(match &self.shared {
-                Some(sh) => dashboard::Snap::from_agg(&sh.agg.lock().unwrap()),
-                None => dashboard::Snap::from_agg(&nw_core::Aggregator::new()),
-            });
-        }
-        // Window paints FIRST; tailer/server threads start only after a few
-        // frames, so thread startup can never block window creation.
-        if !self.auto_started && self.frames >= 3 {
+        // Auto-start only after shell painted + config loaded; start()
+        // itself is non-blocking (background orchestrator).
+        if !self.auto_started && self.config_loaded {
             self.auto_started = true;
-            checkpoint(8, "first frames painted — auto-starting live recording threads now");
-            if self.choice.is_some() { self.start(); } // seamless: remembered folder = auto live
+            if self.choice.is_some() { self.start(); }
         }
         // OpenUI design system: Inter type scale, 8pt spacing, pill buttons,
         // radius-16 cards, soft shadows, clear hover/active states.
+        if self.styled_dark != Some(self.dash.dark) {
+        self.styled_dark = Some(self.dash.dark);
         ctx.style_mut(|style| {
             use egui::{FontFamily::Proportional, FontId, TextStyle};
             style.text_styles = [
@@ -484,6 +570,7 @@ impl eframe::App for App {
         }
         visuals.selection.bg_fill = ACCENT;
         ctx.set_visuals(visuals);
+        } // styled_dark cache
 
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(dashboard::th_bg()).inner_margin(egui::Margin::same(28)))
@@ -651,7 +738,7 @@ impl eframe::App for App {
                 egui::ViewportId::from_hash_of("dpspulse-overlay"),
                 builder,
                 move |ctx, _class| {
-                    ctx.request_repaint_after(Duration::from_millis(500));
+                    ctx.request_repaint_after(Duration::from_millis(700));
                     let m = match &shared {
                         Some(sh) => nw_overlay::model_from_shared(sh, &self_name, &[]),
                         None => nw_overlay::demo_model(),
@@ -758,13 +845,7 @@ fn main() {
     // ONLY if that window was actually shown.
     if !args.iter().any(|a| a=="--allow-second") {
         let existing = existing_instance_port();
-        let mut shown = false;
-        if existing.is_some() {
-            for _ in 0..3 {
-                if focus_existing_window() { shown = true; break; }
-                std::thread::sleep(Duration::from_millis(200));
-            }
-        }
+        let shown = existing.is_some() && focus_existing_window();
         match single_instance_action(existing, shown) {
             SingleInstance::FocusExisting => {
                 checkpoint(3, &format!("already running on port {} — window focused+flashed, exiting (no browser)", existing.unwrap_or(PORT)));
@@ -788,12 +869,9 @@ fn main() {
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_secs(8));
             if !frame_seen.load(Ordering::SeqCst) {
+                // Log only — a modal dialog from the watchdog can itself
+                // look like a hang. frame_seen is set in first update().
                 write_log("WATCHDOG: no GUI frame after 8s — window/renderer stuck. Report dpspulse.log STARTUP lines.");
-                rfd::MessageDialog::new()
-                    .set_title("DPSPULSE window is stuck")
-                    .set_description("DPSPULSE is running but its window did not paint within 8 seconds.\n\n1) End DPSPULSE.exe in Task Manager\n2) Send dpspulse.log (next to DPSPULSE.exe, also on Desktop) — the STARTUP[..] lines\n3) Send the STARTUP lines from dpspulse.log")
-                    .set_level(rfd::MessageLevel::Error)
-                    .show();
             }
         });
     }
@@ -803,16 +881,10 @@ fn main() {
         let frame_seen2 = frame_seen.clone();
         let options = native_options(*choice);
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            eframe::run_native("DPSPULSE", options, Box::new(|cc| {
-                checkpoint(6, "eframe app creator running — window created, building first frame");
-                frame_seen2.store(true, Ordering::SeqCst);
-                let mut fonts = egui::FontDefinitions::default();
-                let inter = decode_b64(concat!(include_str!("../assets/inter-0.b64"), include_str!("../assets/inter-1.b64"), include_str!("../assets/inter-2.b64")));
-                fonts.font_data.insert("Inter".to_owned(), egui::FontData::from_owned(inter).into());
-                fonts.families.entry(egui::FontFamily::Proportional).or_default().insert(0, "Inter".to_owned());
-                cc.egui_ctx.set_fonts(fonts);
-                checkpoint(7, "fonts set, App constructed — first frame next");
-                Ok(Box::new(App::new()))
+            eframe::run_native("DPSPULSE", options, Box::new(move |_cc| {
+                checkpoint(6, "eframe app creator running — window created, shell frame next");
+                checkpoint(7, "App constructed (config/fonts/snapshot all background) — first frame next");
+                Ok(Box::new(App::new(frame_seen2.clone())))
             }))
         }));
         match result {
@@ -876,7 +948,7 @@ mod tests {
         assert_eq!(single_instance_action(Some(17321), true), SingleInstance::FocusExisting);
         // Task-Manager-but-no-GUI case: must launch, never exit silently.
         assert_eq!(single_instance_action(Some(17321), false), SingleInstance::LaunchDespiteStale);
-        assert_eq!(repaint_interval_ms(true), 500);
+        assert_eq!(repaint_interval_ms(true), 700);
         assert_eq!(repaint_interval_ms(false), 1000);
     }
     #[test]
