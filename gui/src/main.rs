@@ -297,6 +297,7 @@ struct App {
     tour_step: Option<usize>,
     remembered: bool,
     paused: bool,
+    past_paused: bool, // Past Log live-update pause (mirror of Shared)
 }
 
 impl App {
@@ -323,7 +324,7 @@ impl App {
             font_rx: Some(font_rx), snap_rx: None, start_rx: None,
             want_bundle: Arc::new(AtomicBool::new(false)), styled_dark: None,
             foreground_spawned: false, show_help: false, tour_step: None,
-            remembered: false, paused: false,
+            remembered: false, paused: false, past_paused: false,
         }
     }
     fn log(&mut self, msg: &str) {
@@ -339,6 +340,7 @@ impl App {
     fn start(&mut self) {
         if self.running { return; }
         self.error = None;
+        self.past_paused = false; // new source: Past Log watches its file
         let Some(choice) = self.choice.clone() else {
             self.fail("Choose Log Folder first (Neverwinter\\Live\\logs\\GameClient) — recommended: DPSPULSE watches it and auto-records each new /combatlog 1 file live. Or Choose Log File for one specific log.".into());
             return;
@@ -750,13 +752,28 @@ impl eframe::App for App {
                              "Parsed data stays · Resume in Settings".to_string(),
                              "Paused by you — not recording new lines. Parsed data below stays. Press Resume in Settings to record again.".to_string())
                         } else if self.session_history {
-                            ("Past Log — old fights from a log file".to_string(),
-                             dashboard::th_ink(),
-                             if self.running { "Live keeps recording in the background".to_string() }
-                             else if !self.history_label.is_empty() {
-                                 truncate_middle(&self.history_label, 56) }
-                             else { "Open Past Log… parses an old file instantly".to_string() },
-                             "Past Log = fights already written in the log, parsed instantly. Opening a past log never stops live recording.".to_string())
+                            // Past Log watches its file: if the game keeps
+                            // appending, new lines are added here live.
+                            let past = self.shared.as_ref().map(|sh| sh.past_status())
+                                .unwrap_or_default();
+                            if self.running && !past.is_empty() {
+                                (if self.past_paused {
+                                     "Past Log updates paused".to_string()
+                                 } else {
+                                     "● Past Log — watching this file for updates".to_string()
+                                 },
+                                 if self.past_paused { dashboard::th_amber() } else { GOOD },
+                                 truncate_middle(&past, 72),
+                                 "Past Log = the whole log file, parsed instantly and kept current: every new line the game writes into this file is added here live. Live (left) counts only new combat from now. Pause updates with the button next to Open Past Log; Resume catches up, nothing lost.".to_string())
+                            } else {
+                                ("Past Log — old fights from a log file".to_string(),
+                                 dashboard::th_ink(),
+                                 if self.running { "Live keeps recording in the background".to_string() }
+                                 else if !self.history_label.is_empty() {
+                                     truncate_middle(&self.history_label, 56) }
+                                 else { "Open Past Log… parses an old file instantly".to_string() },
+                                 "Past Log = fights already written in the log, parsed instantly. If the game keeps writing into that same file, Past Log updates live. Opening a past log never stops live recording.".to_string())
+                            }
                         } else if self.running && lines == 0 {
                             ("● Recording — waiting for combat".to_string(), GOOD,
                              "In game type /combatlog 1, then fight".to_string(),
@@ -814,8 +831,38 @@ impl eframe::App for App {
                                 .fill(dashboard::th_surface()).corner_radius(8)
                                 .stroke(egui::Stroke::new(1.5_f32, dashboard::th_amber()))
                                 .min_size(egui::vec2(0.0, 40.0)))
-                                .on_hover_text("Pick any old combatlog_*.log. It parses immediately into Past Log; live recording continues. Drag & drop a .log onto this window also works.")
+                                .on_hover_text("Pick any old combatlog_*.log. It parses immediately into Past Log and watches that file: if the game keeps writing into it, Past Log updates live. Live recording continues. Drag & drop a .log onto this window also works.")
                                 .clicked() { self.open_past_log(); }
+                            // Pause/Resume Past Log live updates (visible
+                            // only while a Past Log file is being watched)
+                            let watching = self.shared.as_ref()
+                                .map(|sh| sh.past_watching.load(Ordering::SeqCst))
+                                .unwrap_or(false);
+                            if watching && self.session_history {
+                                if ui.add(egui::Button::new(
+                                    egui::RichText::new(if self.past_paused {
+                                        "Resume updates" } else { "Pause updates" })
+                                        .size(14.0).strong().color(dashboard::th_ink()))
+                                    .fill(dashboard::th_surface()).corner_radius(8)
+                                    .stroke(egui::Stroke::new(1.0_f32, dashboard::th_border()))
+                                    .min_size(egui::vec2(0.0, 40.0)))
+                                    .on_hover_text(if self.past_paused {
+                                        "Resume Past Log live updates — lines written while paused are caught up, nothing lost."
+                                    } else {
+                                        "Pause Past Log live updates. Live recording continues; Resume catches up every line."
+                                    })
+                                    .clicked() {
+                                    self.past_paused = !self.past_paused;
+                                    if let Some(sh) = &self.shared {
+                                        sh.set_past_paused(self.past_paused);
+                                    }
+                                    self.log(if self.past_paused {
+                                        "Past Log updates paused (Live keeps recording; Resume catches up)."
+                                    } else {
+                                        "Past Log updates resumed — caught up, watching this file again."
+                                    });
+                                }
+                            }
                         });
                     });
             });
@@ -1106,7 +1153,7 @@ impl eframe::App for App {
                 .show(ctx, |ui| {
                     for (t, d) in [
                         ("Why is it already running?", "Because you picked a log folder/file before and DPSPULSE remembered it on this PC (shown next to LIVE | PAST LOG at the top). Pause or change folder in Settings (top right). First run never auto-starts."),
-                        ("● Live vs Past Log", "Past Log = fights already written in the log, parsed instantly. Live = new combat recorded from now. Opening a past log never stops live recording."),
+                        ("● Live vs Past Log", "Past Log = the whole log file, parsed instantly and watched: if the game keeps writing into that file, Past Log updates live (+N new lines in the top bar; Pause/Resume updates next to Open Past Log). Live = new combat recorded from now. Opening a past log never stops live recording."),
                         ("Left menu", "Overview › Home; Combat › Players / Encounters / Compare / Party Rotation; Advanced › Diagnostics / Exports. Children drill down under the open section. Breadcrumb at the top of the page always shows where you are."),
                         ("Players", "Everyone ranked by damage/DPS. Click a player, then use the section subnav (Overview, Timeline & Powers, Damage Out, Deaths, Healing, Damage Taken, Shielding, Timing, Positioning, Other)."),
                         ("Encounters", "Each fight. Tick fights to filter every other page to those fights."),
@@ -1129,7 +1176,7 @@ impl eframe::App for App {
         if let Some(step) = self.tour_step {
             const TOUR: [(&str, &str); 5] = [
                 ("1/5 · Top bar", "LIVE | PAST LOG segmented switch, recording status, Open Past Log (amber), ? Help and Settings — every control lives in Settings. No mystery auto-run."),
-                ("2/5 · Live vs Past Log", "Past Log = old fights parsed now. Live = new combat. Switch freely; both keep working."),
+                ("2/5 · Live vs Past Log", "Past Log = whole file parsed now and updated live as the game appends. Live = new combat from now. Switch freely; both keep working."),
                 ("3/5 · Left menu: Home → Players", "Overview › Home first; Combat › Players ranks everyone — click a name, then its section subnav."),
                 ("4/5 · Encounters", "Pick fights here to filter Players/Compare to just those fights (e.g. one boss pull)."),
                 ("5/5 · Compare, Rotation, Advanced", "Compare players (subtabs in the segmented control), cast timelines, or Advanced › Diagnostics / Exports."),

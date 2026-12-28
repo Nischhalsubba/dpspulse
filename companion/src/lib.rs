@@ -68,6 +68,18 @@ pub struct Shared {
     pub history_label: Mutex<String>,
     pub history_lines: AtomicU64,
     pub start_mode: Mutex<StartMode>,
+    /// Past Log live-watch: the file History was parsed from. If the game
+    /// keeps appending to that same file, appended lines ALSO feed History
+    /// incrementally (Past Log = whole file, always current), while Live
+    /// counts only new lines. Pause stops History feeding; resume catches
+    /// up from `past_offset` so no lines are lost.
+    pub past_file: Mutex<Option<PathBuf>>,
+    pub past_watching: AtomicBool,
+    pub past_paused: AtomicBool,
+    pub past_updates: AtomicU64, // appended lines fed into History since open
+    pub past_last_update_unix: AtomicU64,
+    pub past_offset: AtomicU64, // byte offset History has consumed to
+    pub past_partial: Mutex<String>,
 }
 impl Shared {
     pub fn new() -> Arc<Self> {
@@ -75,7 +87,11 @@ impl Shared {
             lines_recent: Mutex::new(Vec::new()), log_file: Mutex::new(String::new()), clients: AtomicU64::new(0), lines_total: AtomicU64::new(0),
             status: Mutex::new("Waiting for new log — type /combatlog 1 in game".into()), last_line_unix: AtomicU64::new(0), focus_requested: AtomicBool::new(false),
             history: Mutex::new(Aggregator::new()), history_label: Mutex::new(String::new()),
-            history_lines: AtomicU64::new(0), start_mode: Mutex::new(StartMode::LiveFromNow) })
+            history_lines: AtomicU64::new(0), start_mode: Mutex::new(StartMode::LiveFromNow),
+            past_file: Mutex::new(None), past_watching: AtomicBool::new(false),
+            past_paused: AtomicBool::new(false), past_updates: AtomicU64::new(0),
+            past_last_update_unix: AtomicU64::new(0), past_offset: AtomicU64::new(0),
+            past_partial: Mutex::new(String::new()) })
     }
     pub fn feed(&self, line: &str) { self.feed_batch(std::slice::from_ref(&line.to_string())); }
     /// Batched live feed: ONE aggregator lock + ONE lines/sec entry per
@@ -99,6 +115,58 @@ impl Shared {
         self.history_lines.fetch_add(lines.len() as u64, Ordering::Relaxed);
         let mut agg = self.history.lock().unwrap();
         for line in lines { agg.feed_line(line); }
+    }
+    /// Feed appended lines of the Past Log file into History (incremental
+    /// live update). No-op unless watching, unpaused, and `path` is the
+    /// exact file History was parsed from.
+    pub fn feed_past_append(&self, path: &Path, lines: &[String], new_offset: u64) {
+        if lines.is_empty() || !self.past_watching.load(Ordering::Relaxed)
+            || self.past_paused.load(Ordering::Relaxed) { return; }
+        if self.past_file.lock().unwrap().as_deref() != Some(path) { return; }
+        self.feed_history_batch(lines);
+        self.past_updates.fetch_add(lines.len() as u64, Ordering::Relaxed);
+        self.past_offset.store(new_offset, Ordering::Relaxed);
+        self.past_last_update_unix.store(
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs()).unwrap_or(0), Ordering::Relaxed);
+    }
+    pub fn past_file_name(&self) -> String {
+        self.past_file.lock().unwrap().as_ref().map(|p| file_name(p)).unwrap_or_default()
+    }
+    /// Plain-language Past Log watch status for native + web.
+    pub fn past_status(&self) -> String {
+        if !self.past_watching.load(Ordering::Relaxed) { return String::new(); }
+        let name = self.past_file_name();
+        let n = self.past_updates.load(Ordering::Relaxed);
+        if self.past_paused.load(Ordering::Relaxed) {
+            format!("Past Log updates paused — {name} (+{n} new lines added before pause; Resume catches up, nothing lost)")
+        } else {
+            format!("Watching this file for updates: {name} · +{n} new lines added live")
+        }
+    }
+    /// Pause/resume Past Log live updates. Resume catches up every line
+    /// appended while paused (reads from the saved byte offset).
+    pub fn set_past_paused(&self, paused: bool) {
+        self.past_paused.store(paused, Ordering::Relaxed);
+        if !paused { self.catch_up_past(); }
+    }
+    pub fn catch_up_past(&self) {
+        if !self.past_watching.load(Ordering::Relaxed)
+            || self.past_paused.load(Ordering::Relaxed) { return; }
+        let Some(path) = self.past_file.lock().unwrap().clone() else { return };
+        let mut offset = self.past_offset.load(Ordering::Relaxed);
+        let mut partial = self.past_partial.lock().unwrap().clone();
+        let lines = read_appended(&path, &mut offset, &mut partial, self, false);
+        *self.past_partial.lock().unwrap() = partial;
+        self.past_offset.store(offset, Ordering::Relaxed);
+        if !lines.is_empty() {
+            // feed directly (offset already advanced above)
+            self.feed_history_batch(&lines);
+            self.past_updates.fetch_add(lines.len() as u64, Ordering::Relaxed);
+            self.past_last_update_unix.store(
+                std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs()).unwrap_or(0), Ordering::Relaxed);
+        }
     }
     pub fn set_history_label(&self, label: String) { *self.history_label.lock().unwrap() = label; }
     pub fn history_label(&self) -> String { self.history_label.lock().unwrap().clone() }
@@ -125,13 +193,36 @@ fn esc(s: &str) -> String { s.replace('\\', "\\\\").replace('"', "\\\"") }
 /// Full NW Hub clone snapshot: detailed v2 (same as web upload) + live fields.
 /// Sent to dashboard clients at 1Hz (detailed payload); overlay reads Shared directly.
 pub fn snapshot_detailed_live_json(sh: &Shared) -> String {
+    snapshot_detailed_live_json_past(sh, false)
+}
+/// Detailed live snapshot + Past Log watch state. `include_past` embeds
+/// the full Past Log detailed snapshot (same shape as Live) — sent only
+/// when History changed, so web Past Log updates live without doubling
+/// every 1Hz payload.
+pub fn snapshot_detailed_live_json_past(sh: &Shared, include_past: bool) -> String {
     let seq = sh.seq.fetch_add(1, Ordering::SeqCst) + 1;
     let agg = sh.agg.lock().unwrap();
     let mut j = nw_core::snapshot_detailed_json(&agg, seq, sh.lines_per_sec());
     drop(agg);
     j.pop(); // closing brace
-    j.push_str(&format!(",\"log_file\":\"{}\",\"live_status\":\"{}\",\"last_line_unix\":{}}}",
-        esc(&sh.log_file.lock().unwrap()), esc(&sh.status()), sh.last_line_unix.load(Ordering::SeqCst)));
+    j.push_str(&format!(
+        ",\"log_file\":\"{}\",\"live_status\":\"{}\",\"last_line_unix\":{},\
+         \"past_watching\":{},\"past_paused\":{},\"past_updates\":{},\
+         \"past_file\":\"{}\",\"past_status\":\"{}\",\"history_label\":\"{}\"",
+        esc(&sh.log_file.lock().unwrap()), esc(&sh.status()),
+        sh.last_line_unix.load(Ordering::SeqCst),
+        sh.past_watching.load(Ordering::Relaxed),
+        sh.past_paused.load(Ordering::Relaxed),
+        sh.past_updates.load(Ordering::Relaxed),
+        esc(&sh.past_file_name()), esc(&sh.past_status()),
+        esc(&sh.history_label())));
+    if include_past && sh.past_watching.load(Ordering::Relaxed) {
+        let hist = sh.history.lock().unwrap();
+        let past = nw_core::snapshot_detailed_json(&hist, seq, 0.0);
+        drop(hist);
+        j.push_str(&format!(",\"past\":{past}"));
+    }
+    j.push('}');
     j
 }
 
@@ -196,29 +287,41 @@ fn log_files(folder: &Path) -> Vec<PathBuf> {
     v
 }
 
-/// Read appended bytes from `path` at `offset`, feeding complete lines.
-/// Returns new offset. Label is "Catching up" for existing content, then live.
+/// Read appended bytes from `path` at `offset`, returning complete lines.
+/// Truncation/replacement: Live session resets (only when `reset_live`);
+/// a truncated Past Log file stops being watched (reopen to reparse —
+/// never silently double-count).
 pub const SKIP_PARTIAL: &str = "\u{1}DPSPULSE_SKIP_TO_NEWLINE";
-fn drain(path: &Path, offset: &mut u64, partial: &mut String, sh: &Shared) {
+fn read_appended(path: &Path, offset: &mut u64, partial: &mut String,
+                 sh: &Shared, reset_live: bool) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
     if let Ok(mut f) = File::open(path) {
         let len = f.metadata().map(|m| m.len()).unwrap_or(0);
-        if len < *offset { *offset = 0; partial.clear(); sh.reset_session(); } // truncated/replaced
+        if len < *offset {
+            *offset = 0; partial.clear();
+            if reset_live { sh.reset_session(); }
+            if sh.past_file.lock().unwrap().as_deref() == Some(path)
+                && sh.past_watching.load(Ordering::Relaxed) {
+                sh.past_watching.store(false, Ordering::Relaxed);
+                sh.set_history_label(format!(
+                    "Past Log file was replaced/truncated: {} — Open Past Log again to reparse (updates stopped, nothing double-counted)",
+                    file_name(path)));
+            }
+        }
         if len > *offset && f.seek(SeekFrom::Start(*offset)).is_ok() {
             let mut buf = Vec::new();
             if f.read_to_end(&mut buf).is_ok() {
                 *offset = len;
                 partial.push_str(&String::from_utf8_lossy(&buf));
                 if partial.starts_with(SKIP_PARTIAL) {
-                    // Live-from-now seeked to EOF mid-line: discard the
-                    // remainder of that pre-existing line, count only lines
-                    // that start after Start.
+                    // Seeked to EOF mid-line: discard the remainder of
+                    // that pre-existing line, count only lines that
+                    // start after Start.
                     match partial.find('\n') {
                         Some(i) => { partial.drain(..=i); }
-                        None => { partial.clear(); partial.push_str(SKIP_PARTIAL); return; }
+                        None => { partial.clear(); partial.push_str(SKIP_PARTIAL); return lines; }
                     }
                 }
-                // Collect complete lines, feed as ONE batch (one lock).
-                let mut lines: Vec<String> = Vec::new();
                 let mut start = 0usize;
                 for (i, b) in partial.bytes().enumerate() {
                     if b == b'\n' {
@@ -227,10 +330,36 @@ fn drain(path: &Path, offset: &mut u64, partial: &mut String, sh: &Shared) {
                     }
                 }
                 if start > 0 { partial.drain(..start); }
-                sh.feed_batch(&lines);
             }
         }
     }
+    lines
+}
+
+/// Drain appended lines into Live, and — when this is the Past Log file
+/// being watched — also into History so Past Log updates live.
+fn drain(path: &Path, offset: &mut u64, partial: &mut String, sh: &Shared) {
+    let lines = read_appended(path, offset, partial, sh, true);
+    if lines.is_empty() { return; }
+    sh.feed_batch(&lines);
+    // Keep Past Log offset/partial in sync even while paused? No: paused
+    // must NOT advance past_offset, so Resume catch-up re-reads exactly
+    // the lines appended during the pause.
+    if !sh.past_paused.load(Ordering::Relaxed) {
+        sh.feed_past_append(path, &lines, *offset);
+        if sh.past_file.lock().unwrap().as_deref() == Some(path) {
+            *sh.past_partial.lock().unwrap() = partial.clone();
+        }
+    }
+}
+
+/// Drain appended lines of the Past Log file into History ONLY (folder
+/// mode after Live switched to a newer file: the old Past Log file may
+/// still be appended by the game and must keep updating).
+fn drain_past_only(sh: &Shared) {
+    if !sh.past_watching.load(Ordering::Relaxed)
+        || sh.past_paused.load(Ordering::Relaxed) { return; }
+    sh.catch_up_past();
 }
 
 /// Stream-parse existing log content into the History session.
@@ -242,6 +371,9 @@ pub fn parse_existing_into_history(path: &Path, sh: &Shared, mode: StartMode) ->
     if mode == StartMode::LiveFromNow { return 0; }
     *sh.history.lock().unwrap() = Aggregator::new();
     sh.history_lines.store(0, Ordering::Relaxed);
+    // Byte limit captured BEFORE parsing: lines the game appends while we
+    // parse are drained afterwards (Live + Past Log), never lost/doubled.
+    let limit = eof_offset(path);
     let name = file_name(path);
     let mut from_t: Option<f64> = None;
     if mode == StartMode::LastFightOnly {
@@ -249,7 +381,7 @@ pub fn parse_existing_into_history(path: &Path, sh: &Shared, mode: StartMode) ->
         let mut probe = Aggregator::new();
         if let Ok(f) = File::open(path) {
             let mut chunk: Vec<String> = Vec::with_capacity(4096);
-            for line in BufReader::with_capacity(256 * 1024, f).lines() {
+            for line in BufReader::with_capacity(256 * 1024, f.take(limit)).lines() {
                 let Ok(line) = line else { break };
                 chunk.push(line);
                 if chunk.len() >= 4096 {
@@ -263,20 +395,21 @@ pub fn parse_existing_into_history(path: &Path, sh: &Shared, mode: StartMode) ->
             Some(e) => {
                 from_t = Some(e.start);
                 sh.set_history_label(format!(
-                    "Last fight: {} +{} · {} · {} (History — old log, not live)",
+                    "Last fight: {} +{} · {} · {} (Past Log — watching this file for updates)",
                     e.top_target, e.extra, e.class_label(), name));
             }
             None => sh.set_history_label(format!(
-                "Last fight: no encounter found in {name} (History)")),
+                "Last fight: no encounter found in {name} (Past Log — watching this file for updates)")),
         }
     } else {
-        sh.set_history_label(format!("History: {name} (parsed existing log)"));
+        sh.set_history_label(format!(
+            "Past Log: {name} — watching this file for updates (new lines the game writes are added live)"));
     }
-    sh.set_status(format!("Parsing {} into History…", name));
+    sh.set_status(format!("Parsing {} into Past Log…", name));
     // Pass 2 (or only pass): feed history in chunks.
     let Ok(f) = File::open(path) else { return 0 };
     let mut chunk: Vec<String> = Vec::with_capacity(4096);
-    for line in BufReader::with_capacity(256 * 1024, f).lines() {
+    for line in BufReader::with_capacity(256 * 1024, f.take(limit)).lines() {
         let Ok(line) = line else { break };
         if let Some(t0) = from_t {
             match nw_core::parse_line(&line) {
@@ -289,14 +422,22 @@ pub fn parse_existing_into_history(path: &Path, sh: &Shared, mode: StartMode) ->
     }
     sh.feed_history_batch(&chunk);
     let n = sh.history_lines.load(Ordering::Relaxed);
-    sh.set_status(format!("History ready: {} lines parsed · recording live", n));
+    // Start watching THIS file: appended lines update Past Log live.
+    *sh.past_file.lock().unwrap() = Some(path.to_path_buf());
+    sh.past_offset.store(limit, Ordering::Relaxed);
+    *sh.past_partial.lock().unwrap() = eof_partial_at(path, limit);
+    sh.past_updates.store(0, Ordering::Relaxed);
+    sh.past_paused.store(false, Ordering::Relaxed);
+    sh.past_watching.store(true, Ordering::Relaxed);
+    sh.set_status(format!(
+        "Past Log ready: {} lines parsed · watching this file for updates · recording live", n));
     n
 }
 
 fn eof_offset(path: &Path) -> u64 { std::fs::metadata(path).map(|m| m.len()).unwrap_or(0) }
 /// Partial state at EOF: skip remainder only if EOF is mid-line.
-fn eof_partial(path: &Path) -> String {
-    let len = eof_offset(path);
+fn eof_partial(path: &Path) -> String { eof_partial_at(path, eof_offset(path)) }
+fn eof_partial_at(path: &Path, len: u64) -> String {
     if len == 0 { return String::new(); }
     if let Ok(mut f) = File::open(path) {
         if f.seek(SeekFrom::Start(len - 1)).is_ok() {
@@ -316,8 +457,14 @@ pub fn tail_file_mode(path: PathBuf, sh: Arc<Shared>, stop: Arc<AtomicBool>, mod
     if mode != StartMode::LiveFromNow {
         parse_existing_into_history(&path, &sh, mode);
     }
-    let (mut offset, mut partial) = (eof_offset(&path), eof_partial(&path));
-    sh.set_status(format!("Recording live: {} · {}", file_name(&path), mode.label()));
+    // Start draining at the exact byte Past Log parsing stopped, so lines
+    // appended during the parse count in Live AND Past Log.
+    let (mut offset, mut partial) = if sh.past_watching.load(Ordering::Relaxed) {
+        (sh.past_offset.load(Ordering::Relaxed),
+         sh.past_partial.lock().unwrap().clone())
+    } else { (eof_offset(&path), eof_partial(&path)) };
+    sh.set_status(format!("Recording live: {} · {} · {}",
+        file_name(&path), mode.label(), sh.past_status()));
     while !stop.load(Ordering::Relaxed) {
         drain(&path, &mut offset, &mut partial, &sh);
         std::thread::sleep(Duration::from_millis(100));
@@ -348,9 +495,12 @@ pub fn tail_folder_mode(folder: PathBuf, sh: Arc<Shared>, stop: Arc<AtomicBool>,
             if mode != StartMode::LiveFromNow {
                 parse_existing_into_history(p, &sh, mode);
             }
-            offset = eof_offset(p); partial = eof_partial(p);
-            sh.set_status(format!("Recording live: {} · {} · Watching for new /combatlog 1 file",
-                file_name(p), mode.label()));
+            if sh.past_watching.load(Ordering::Relaxed) {
+                offset = sh.past_offset.load(Ordering::Relaxed);
+                partial = sh.past_partial.lock().unwrap().clone();
+            } else { offset = eof_offset(p); partial = eof_partial(p); }
+            sh.set_status(format!("Recording live: {} · {} · {} · Watching folder for new /combatlog 1 file",
+                file_name(p), mode.label(), sh.past_status()));
         }
         None => sh.set_status("Waiting for new log — type /combatlog 1 in game"),
     }
@@ -371,6 +521,11 @@ pub fn tail_folder_mode(folder: PathBuf, sh: Arc<Shared>, stop: Arc<AtomicBool>,
         known = files.into_iter().collect();
         if let Some(p) = current.clone() {
             drain(&p, &mut offset, &mut partial, &sh);
+            // Past Log file may differ from Live's current file (after a
+            // /combatlog 1 switch): keep tailing it into Past Log only.
+            if sh.past_file.lock().unwrap().as_deref() != Some(p.as_path()) {
+                drain_past_only(&sh);
+            }
         } else if let Some(p) = newest_log(&folder) {
             offset = 0; partial.clear();
             *sh.log_file.lock().unwrap() = p.display().to_string();
@@ -593,6 +748,7 @@ fn handle_client(mut s: TcpStream, cfg: &WsConfig, sh: &Shared, stop: &AtomicBoo
     sh.clients.fetch_add(1, Ordering::SeqCst);
     let _r = (|| -> std::io::Result<()> { send_text(&mut s, "{\"v\":1,\"type\":\"hello\",\"parser\":\"nw-core 0.1.0\",\"paired\":true}")?;
     s.set_read_timeout(Some(Duration::from_millis(10)))?;
+    let mut last_hist_sent = u64::MAX; // send Past Log snapshot on change
     while !stop.load(Ordering::SeqCst) {
         // drain client frames (ping/close); read-only stream
         let mut b = [0u8; 512];
@@ -601,7 +757,10 @@ fn handle_client(mut s: TcpStream, cfg: &WsConfig, sh: &Shared, stop: &AtomicBoo
             Ok(m) if m > 0 && (b[0] & 0x0f) == 8 => break, // close
             _ => {}
         }
-        if send_text(&mut s, &snapshot_detailed_live_json(sh)).is_err() { break; }
+        let hist_lines = sh.history_lines.load(Ordering::Relaxed);
+        let include_past = hist_lines != last_hist_sent;
+        if include_past { last_hist_sent = hist_lines; }
+        if send_text(&mut s, &snapshot_detailed_live_json_past(sh, include_past)).is_err() { break; }
         std::thread::sleep(Duration::from_millis(1000)); // detailed v2 at 1Hz
     }
     Ok(()) })();

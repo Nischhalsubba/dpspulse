@@ -598,6 +598,8 @@ function App() {
   }, []);
   const workerRef = React.useRef(null);
   const fileRef = React.useRef(null);
+  const pastUploadedRef = React.useRef(false); // user-uploaded Past Log wins over companion sync
+  const [pastStatus, setPastStatus] = React.useState("");
   const dark = mode === "dark";
 
   const resetViews = () => {
@@ -616,6 +618,7 @@ function App() {
       const m = ev.data;
       if (m.type === "progress") setPct(m.pct);
       else if (m.type === "done") {
+        pastUploadedRef.current = true;
         setHistorySnap(m.snap); setSessionMode("history"); setPct(null); setFileName(name); resetViews();
         setStatus("Done · " + name + " · " + m.snap.parse_health.parsed.toLocaleString() + " parsed, " +
           m.snap.parse_health.dropped + " dropped · parsed in your browser, file never leaves this device.");
@@ -634,7 +637,18 @@ function App() {
         setStatus(tries ? "Reconnecting to DPSPULSE companion…" : "Connecting to DPSPULSE companion…");
         ws = new WebSocket(liveUrl);
         ws.onopen = () => { tries = 0; setStatus("● Connected · Syncing live — keep companion window open"); };
-        ws.onmessage = e => { const m = JSON.parse(e.data); if (m.type === "snapshot") { setLiveSnap(m); setStatus("● Connected · Synced live · " + (m.live_status || "") + " · " + (m.parse_health?.parsed || 0).toLocaleString() + " lines parsed"); } };
+        ws.onmessage = e => { const m = JSON.parse(e.data); if (m.type === "snapshot") {
+          setLiveSnap(m);
+          // Companion Past Log watches its file and sends a fresh Past
+          // snapshot whenever appended lines update it — mirror it here
+          // (unless the user uploaded their own Past Log in this tab).
+          if (m.past && !pastUploadedRef.current) {
+            setHistorySnap(m.past);
+            if (m.past_file) setFileName(m.past_file);
+          }
+          if (m.past_status) setPastStatus(m.past_status);
+          setStatus("● Connected · Synced live · " + (m.live_status || "") + " · " + (m.parse_health?.parsed || 0).toLocaleString() + " lines parsed" + (m.past_status ? " · " + m.past_status : ""));
+        } };
         ws.onerror = () => { try { ws.close(); } catch {} };
         ws.onclose = () => { if (!closed) { tries++; setStatus("○ Companion disconnected — retrying automatically… (is companion.exe running? Allow Local Network if asked)"); timer = setTimeout(connect, Math.min(5000, 500 * tries)); } };
       };
@@ -2491,7 +2505,9 @@ function App() {
         <div style={{ fontSize: 13, color: muted, lineHeight: 1.4 }}>
           {sessionMode === "live"
             ? <><b style={{ color: dark ? "#2dd4bf" : "#047857" }}>● Recording</b> — new combat appears as it happens</>
-            : <><b style={{ color: ink }}>Past Log</b> — old fights from a log file; Live keeps recording</>}
+            : pastStatus
+              ? <><b style={{ color: dark ? "#2dd4bf" : "#047857" }}>● Past Log</b> — {pastStatus}</>
+              : <><b style={{ color: ink }}>Past Log</b> — old fights from a log file; Live keeps recording</>}
           {snap && <><br />{shownName} · {fmtN(lines)} lines · {fmtN(data.parse_health.parsed)} parsed, {fmtN(data.parse_health.dropped)} dropped</>}
         </div>
         {helpBtn("live-vs-past", "Live or Past Log?",
@@ -2533,7 +2549,7 @@ function App() {
               {snap && sessionMode === "history" && (
                 <button className="dps-pill" title="Clear the uploaded Past Log" aria-label="Clear Past Log"
                   style={{ ...actionBtn, width: "100%", marginTop: 8 }}
-                  onClick={() => { setHistorySnap(null); setFileName(""); resetViews();
+                  onClick={() => { pastUploadedRef.current = false; setHistorySnap(null); setFileName(""); resetViews();
                     setStatus("Drop a combat log to parse it locally."); setSettingsOpen(false); }}>
                   Clear Past Log</button>)}
               <div style={{ borderTop: "1px solid " + line, marginTop: 10, paddingTop: 10,

@@ -160,12 +160,16 @@ fn parse_existing_then_live_both_sessions() {
     std::thread::sleep(Duration::from_millis(700));
     assert_eq!(sh.history.lock().unwrap().player_by_name("Gal").unwrap().damage, 1500.0, "old parse in History");
     assert!(sh.agg.lock().unwrap().players.is_empty(), "Live starts 0");
-    assert!(sh.history_label().contains("History"));
+    assert!(sh.history_label().contains("watching this file for updates"), "{}", sh.history_label());
     let mut f = std::fs::OpenOptions::new().append(true).open(&f1).unwrap();
     f.write_all(line(13, 700).as_bytes()).unwrap(); drop(f);
     std::thread::sleep(Duration::from_millis(700));
     assert_eq!(sh.agg.lock().unwrap().player_by_name("Gal").unwrap().damage, 700.0, "live records new only");
-    assert_eq!(sh.history.lock().unwrap().player_by_name("Gal").unwrap().damage, 1500.0, "history unchanged");
+    // Past Log watches the same file: appended line updates it live too
+    // (whole-file total), without polluting Live's from-now total.
+    assert_eq!(sh.history.lock().unwrap().player_by_name("Gal").unwrap().damage, 2200.0, "past log updates live on append");
+    assert_eq!(sh.past_updates.load(std::sync::atomic::Ordering::Relaxed), 1);
+    assert!(sh.past_status().contains("Watching this file for updates"), "{}", sh.past_status());
     stop.store(true, std::sync::atomic::Ordering::SeqCst);
     h.join().unwrap();
     std::fs::remove_dir_all(&dir).ok();
@@ -196,5 +200,77 @@ fn last_fight_only_history() {
     assert!(sh.history_label().contains("Last fight: Herleifr"));
     assert_eq!(StartMode::from_str("last-fight"), StartMode::LastFightOnly);
     assert_eq!(StartMode::from_str("bogus"), StartMode::LiveFromNow);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn past_log_pause_resume_catches_up() {
+    let dir = std::env::temp_dir().join(format!("nw-past-pause-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let line = |sec: u32, dmg: u32| format!(
+        "26:11:22:10:37:{sec:02}.6::Gal,P[1 Gal@x],,*,Boss,C[3 Boss_X],Lashing Blade,Pn.a,Physical,,{dmg},2000\n");
+    let f1 = dir.join("combatlog_2026-01-01_00-00-00.log");
+    std::fs::write(&f1, line(11, 1000)).unwrap();
+    let sh = Shared::new();
+    let stop = Arc::new(AtomicBool::new(false));
+    let (p, s2, st) = (f1.clone(), sh.clone(), stop.clone());
+    let h = std::thread::spawn(move || tail_file_mode(p, s2, st, StartMode::ParseExistingThenLive));
+    std::thread::sleep(Duration::from_millis(600));
+    assert_eq!(sh.history.lock().unwrap().player_by_name("Gal").unwrap().damage, 1000.0);
+    // Pause Past Log updates: appends still record Live, Past stays.
+    sh.set_past_paused(true);
+    assert!(sh.past_status().contains("paused"), "{}", sh.past_status());
+    let mut f = std::fs::OpenOptions::new().append(true).open(&f1).unwrap();
+    f.write_all(line(12, 500).as_bytes()).unwrap(); drop(f);
+    std::thread::sleep(Duration::from_millis(600));
+    assert_eq!(sh.agg.lock().unwrap().player_by_name("Gal").unwrap().damage, 500.0, "live still records");
+    assert_eq!(sh.history.lock().unwrap().player_by_name("Gal").unwrap().damage, 1000.0, "past paused");
+    // Resume catches up the paused line — nothing lost, nothing doubled.
+    sh.set_past_paused(false);
+    assert_eq!(sh.history.lock().unwrap().player_by_name("Gal").unwrap().damage, 1500.0, "resume catches up");
+    let mut f = std::fs::OpenOptions::new().append(true).open(&f1).unwrap();
+    f.write_all(line(13, 250).as_bytes()).unwrap(); drop(f);
+    std::thread::sleep(Duration::from_millis(600));
+    assert_eq!(sh.history.lock().unwrap().player_by_name("Gal").unwrap().damage, 1750.0, "watching again");
+    assert_eq!(sh.past_updates.load(std::sync::atomic::Ordering::Relaxed), 2);
+    stop.store(true, std::sync::atomic::Ordering::SeqCst);
+    h.join().unwrap();
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn folder_newest_past_updates_and_survives_switch() {
+    let dir = std::env::temp_dir().join(format!("nw-past-folder-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let line = |sec: u32, dmg: u32| format!(
+        "26:11:22:10:37:{sec:02}.6::Gal,P[1 Gal@x],,*,Boss,C[3 Boss_X],Lashing Blade,Pn.a,Physical,,{dmg},2000\n");
+    let f1 = dir.join("combatlog_2026-01-01_00-00-00.log");
+    std::fs::write(&f1, line(11, 1000)).unwrap();
+    let sh = Shared::new();
+    let stop = Arc::new(AtomicBool::new(false));
+    let (d, s2, st) = (dir.clone(), sh.clone(), stop.clone());
+    let h = std::thread::spawn(move || tail_folder_mode(d, s2, st, StartMode::ParseExistingThenLive));
+    std::thread::sleep(Duration::from_millis(600));
+    // Game keeps appending to the folder's newest file -> Past Log updates.
+    let mut f = std::fs::OpenOptions::new().append(true).open(&f1).unwrap();
+    f.write_all(line(12, 500).as_bytes()).unwrap(); drop(f);
+    std::thread::sleep(Duration::from_millis(600));
+    assert_eq!(sh.history.lock().unwrap().player_by_name("Gal").unwrap().damage, 1500.0, "newest-file append updates past");
+    // /combatlog 1 new file: Live switches; Past Log keeps watching f1.
+    std::fs::write(dir.join("combatlog_2026-01-01_01-00-00.log"), line(20, 700)).unwrap();
+    std::thread::sleep(Duration::from_millis(700));
+    assert_eq!(sh.agg.lock().unwrap().player_by_name("Gal").unwrap().damage, 700.0, "live switched");
+    let mut f = std::fs::OpenOptions::new().append(true).open(&f1).unwrap();
+    f.write_all(line(13, 250).as_bytes()).unwrap(); drop(f);
+    std::thread::sleep(Duration::from_millis(700));
+    assert_eq!(sh.history.lock().unwrap().player_by_name("Gal").unwrap().damage, 1750.0, "past still tails its file after switch");
+    assert_eq!(sh.agg.lock().unwrap().player_by_name("Gal").unwrap().damage, 700.0, "live not polluted by old file");
+    // WS payload carries watch state + past snapshot on change.
+    let j = snapshot_detailed_live_json_past(&sh, true);
+    assert!(j.contains("\"past_watching\":true"), "past_watching in ws json");
+    assert!(j.contains("Watching this file for updates"), "past_status in ws json");
+    assert!(j.contains("\"past\":{"), "past snapshot embedded");
+    stop.store(true, std::sync::atomic::Ordering::SeqCst);
+    h.join().unwrap();
     std::fs::remove_dir_all(&dir).ok();
 }
