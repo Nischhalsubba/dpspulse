@@ -57,7 +57,7 @@ table. Web/OpenUI surface is not recounted here (native is the product).
 | Legend Debuff glow purple / Debuff window green | X | approx multiplier model, labelled |
 | Bigger marker = more damage | B | |
 | Zoom − / % / + / Fit | B | |
-| Settings gear (debuff/display) | P | SHOW chips + DoT toggle inline, no gear popover |
+| Settings gear (debuff/display) | B | inline settings: SHOW chips, DoT, debuff engine (below), NW Hub defaults reset |
 | SHOW chips At-Wills/Encounters/Dailies/Artifacts/Mount/Belt | B | |
 | SHOW chips Procs/Pets/Unknown (extra) | B | |
 | DoT ticks chip | B | |
@@ -85,7 +85,7 @@ table. Web/OpenUI surface is not recounted here (native is the product).
 | Subtab Category Totals | B | |
 | Subtab Activations (category single-select) | B | |
 | Activations bar per cast | B | |
-| Activations Per-Skill dropdowns | P | category filter + grouped bars, no per-skill dropdown |
+| Activations Per-Skill dropdowns | B | Per-Skill ComboBox filters bars for all chosen + grouped per-skill lists |
 | Subtab Powers side-by-side | B | |
 | Subtab Per-Encounter | B | |
 
@@ -96,7 +96,7 @@ table. Web/OpenUI surface is not recounted here (native is the product).
 | Class icon + name + handle + class pill | B | handle shown once (no double @) |
 | Deaths red badge | B | |
 | Pets Included toggle | B | |
-| Open in Simulator | P | handoff copy (Power Matching steps + powers CSV), no deep link |
+| Open in Simulator | B | handoff copy + file: Power Matching steps + JSON + powers CSV (no NW Hub deep link exists) |
 | Export Powers CSV / Copy Powers CSV | B | |
 | Focus chips All + boss + Show N non-boss, rescopes all | B | exact; archived exact via aggregates |
 | Section filter (left-nav detail tree) | B | 10 sections + all |
@@ -187,7 +187,7 @@ table. Web/OpenUI surface is not recounted here (native is the product).
 | Entities accordion | B | capped distinct names |
 | Pet Attribution accordion | B | owner name+handle |
 | Icon / Power-DB Fallbacks accordion + cap-overflow counters | B | explicit fallback list |
-| Unknown entities detail beyond counts | P | counts only |
+| Unknown entities detail beyond counts | B | unmapped targets listed with hits, mapped/unmapped split |
 
 ## Exports / handoff
 | Element | Status | Note |
@@ -195,7 +195,7 @@ table. Web/OpenUI surface is not recounted here (native is the product).
 | CSV/copy tables (players, powers, healing, shielding, compare) | B | |
 | Diagnostics JSON + bundle | B | |
 | PNG/share export | M | NW Hub has none either; not built |
-| Simulator Power Matching import steps | P | copy handoff text |
+| Simulator Power Matching import steps | B | steps + JSON + CSV, copy or file |
 | Detailed snapshot JSON v2 (web/WASM) incl. timestamped events | B | heal/shield/taken events + dropped counters |
 
 ## Core / data
@@ -215,17 +215,35 @@ table. Web/OpenUI surface is not recounted here (native is the product).
 | True debuff windows/glow | X | not in log; approx labelled |
 | Kill/Wipe as log field | X | inferred, labelled detected |
 
+## NW Hub sweep 2026-12-28 (native+core) + startup/accessibility
+| Element | Status | Note |
+|---|---|---|
+| Debuff engine settings: p10 baseline, scope player/party/target/power, glow threshold, window bucket, timing reach | B | core DebuffSettings/DebuffScope; p10 floor not mean; approx labelled |
+| Rotation SHOW defaults = NW Hub (Enc/Daily/Artifact/Mount/Belt on, At-Will/Proc/Pet/Unknown/DoT off) | B | + NW Hub defaults reset button |
+| Cooldown efficiency (est. cooldown p10 interval, efficiency/idle/missed casts) | B | core cooldown_rows; estimated labelled, cooldown not in log |
+| Positioning editable CA multiplier (default 1.15) + potential/missed/attributable | B | DragValue 1.0-2.0 + reset |
+| Encounters Ctrl+click combine (merged card, mob merge, filter) | B | core combine_encounters |
+| Encounters Shift+click split at largest quiet gap, Filter A/B, un-split/un-combine | B | core split_encounter; exact damage-before, mob split approx labelled |
+| Diagnostics unmapped powers aggregated (hits+damage) | B | core diagnostics_detail_json + native |
+| Diagnostics unmapped targets | B | listed, never silently dropped |
+| Diagnostics pet attribution with owner handle | B | |
+| Diagnostics class-detection evidence (score + signature powers) | B | powerdb::class_evidence |
+| Exports: encounters CSV/copy, timing+cooldown CSV, compare powers/per-encounter sections, bundle copy | B | bundle always valid JSON (core or snapshot-built), never mislabelled |
+| Consistent Combat DPS denominator (focused = window sum everywhere) | B | scoped_combat_time; NW Hub inconsistency avoided |
+| No startup popups: click runs, single-instance silent focus, watchdog log-only, silent no-frame retry, fatal-only dialog | B | parallel instance probe ~350ms max (was up to ~3s sequential) |
+| Accessibility: large text (Body 15/Small 13, min 12), A/A+/A++ scale, contrast muted, tooltips, Ctrl+1..6 + Tab focus ring | B | zoom_factor scale setting |
+
 ## Counts (computed from table above, 2026-12-28)
 | Built | Partial | Missing | Impossible-exact (X) | Total elements |
 |---:|---:|---:|---:|---:|
-| 119 | 21 | 2 | 10 | 152 |
+| 138 | 16 | 2 | 10 | 166 |
 
 Previous grouped registry: native 32 built / 8 partial / 0 missing of 40.
 Partial rows are labelled in the UI wherever the approximation is shown.
 X rows can never become B from log data alone (debuffs, cooldowns, role,
 item level, boss HP% are not recorded); approximations are labelled.
 
-## Web/OpenUI recount (2026-12-28, same 152-element basis)
+## Web/OpenUI recount (2026-12-28, 152-element basis (web not recounted this sweep))
 
 Web caught up to native/spec in openui/m4.jsx: left-nav accordion
 (toggle, persisted), fewer-tabs (+4 more top / +6 more detail),
@@ -247,7 +265,7 @@ native parity; NW Hub dark-default is the deviation).
 
 | Surface | Built | Partial | Missing | Impossible-exact (X) | Total |
 |---|---:|---:|---:|---:|---:|
-| Native exe (egui) | 119 | 21 | 2 | 10 | 152 |
+| Native exe (egui) | 138 | 16 | 2 | 10 | 166 |
 | Web (OpenUI) | 118 | 21 | 3 | 10 | 152 |
 
 Web missing (3): left-nav player-detail section tree, Damage Out

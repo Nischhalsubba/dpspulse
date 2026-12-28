@@ -322,6 +322,8 @@ pub struct Activation {
     pub hits: u64,
     /// Any hit in the group carried the `DoT` flag.
     pub dot: bool,
+    /// Target of the group's first hit (debuff-engine target scope).
+    pub target: String,
 }
 
 /// One counted-damage hit dealt by a player (raw hit table / tooltip).
@@ -914,6 +916,7 @@ impl Aggregator {
                                     deflected,
                                     hits: 1,
                                     dot,
+                                    target: e.target.clone(),
                                 });
                             }
                         }
@@ -1148,49 +1151,233 @@ impl Aggregator {
     }
 }
 
-/// APPROXIMATE debuff windows, inferred from activation multipliers.
+/// APPROXIMATE debuff engine settings. Debuffs are NOT recorded in the
+/// combat log; every window/glow derived here is a multiplier heuristic
+/// and must be labelled approximate wherever shown.
 ///
-/// Debuffs are NOT recorded in the combat log; this is a heuristic for
-/// display only and must be labelled approximate wherever shown.
-/// Activations with base > 0 are bucketed into absolute 5s buckets;
-/// a bucket's average multiplier is sum(damage)/sum(base). Buckets at
-/// >= 1.25x the overall weighted mean multiplier (sum damage / sum
-/// base over all such activations) are merged when adjacent and
-/// returned as `(start, end)` absolute log times (end = last bucket
-/// start + 5). Empty when no activation has base > 0.
-pub fn debuff_windows_approx(acts: &[Activation]) -> Vec<(f64, f64)> {
-    let mut buckets: HashMap<i64, (f64, f64)> = HashMap::new(); // idx -> (damage, base)
-    let (mut total_dmg, mut total_base) = (0.0f64, 0.0f64);
-    for a in acts {
-        if a.base <= 0.0 {
-            continue;
+/// Baseline = a low percentile (default p10) of per-cast multipliers
+/// (damage/base) inside the chosen scope, NOT the weighted mean: a mean
+/// baseline is dragged up by the very debuff windows it should detect
+/// (and by crit/CA mix), shrinking windows. p10 approximates the
+/// un-debuffed multiplier floor for that scope.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DebuffScope { Player, Party, Target, Power }
+impl DebuffScope {
+    pub fn label(self) -> &'static str {
+        match self { Self::Player => "Player", Self::Party => "Party",
+                     Self::Target => "Target", Self::Power => "Power" }
+    }
+    pub const ALL: [DebuffScope; 4] =
+        [Self::Player, Self::Party, Self::Target, Self::Power];
+}
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DebuffSettings {
+    /// Baseline percentile of cast multipliers (default 10 = p10).
+    pub baseline_percentile: f64,
+    pub scope: DebuffScope,
+    /// Cast/bucket multiplier >= baseline * this glows / is a window.
+    pub glow_threshold: f64,
+    /// Window bucket width in seconds (adjacent hot buckets merge).
+    pub window_s: f64,
+    /// Timing analysis reach: nearest window within +/- this many sec.
+    pub timing_window_s: f64,
+}
+impl Default for DebuffSettings {
+    fn default() -> Self { Self { baseline_percentile: 10.0,
+        scope: DebuffScope::Party, glow_threshold: 1.25,
+        window_s: 5.0, timing_window_s: 15.0 } }
+}
+impl DebuffSettings {
+    pub fn clamped(self) -> Self { Self {
+        baseline_percentile: self.baseline_percentile.clamp(0.0, 90.0),
+        scope: self.scope,
+        glow_threshold: self.glow_threshold.clamp(1.0, 4.0),
+        window_s: self.window_s.clamp(1.0, 30.0),
+        timing_window_s: self.timing_window_s.clamp(1.0, 60.0) } }
+}
+
+/// Linear-interpolated percentile (0..=100) of a copy-sorted sample.
+pub fn percentile(values: &[f64], pct: f64) -> Option<f64> {
+    let mut v: Vec<f64> = values.iter().cloned().filter(|x| x.is_finite()).collect();
+    if v.is_empty() { return None; }
+    v.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let rank = pct.clamp(0.0, 100.0) / 100.0 * (v.len() - 1) as f64;
+    let (lo, hi) = (rank.floor() as usize, rank.ceil() as usize);
+    Some(v[lo] + (v[hi] - v[lo]) * (rank - lo as f64))
+}
+/// p-baseline multiplier of casts with base > 0 (None if none).
+pub fn baseline_mult(acts: &[Activation], pct: f64) -> Option<f64> {
+    let mults: Vec<f64> = acts.iter().filter(|a| a.base > 0.0)
+        .map(|a| a.damage / a.base).collect();
+    percentile(&mults, pct).filter(|b| *b > 0.0)
+}
+fn scope_key<'a>(player: &'a str, a: &'a Activation, scope: DebuffScope) -> &'a str {
+    match scope { DebuffScope::Player => player, DebuffScope::Party => "",
+                  DebuffScope::Target => a.target.as_str(),
+                  DebuffScope::Power => a.power.as_str() }
+}
+/// Group (player, activation) pairs by the settings' scope.
+fn scoped_groups<'a>(acts: &[(&'a str, &'a Activation)], scope: DebuffScope)
+    -> HashMap<&'a str, Vec<&'a Activation>> {
+    let mut g: HashMap<&str, Vec<&Activation>> = HashMap::new();
+    for (player, a) in acts { g.entry(scope_key(player, a, scope)).or_default().push(a); }
+    g
+}
+/// Approx debuff windows under `settings`: per scope group, buckets of
+/// `window_s` whose weighted multiplier >= baseline(p) * glow_threshold
+/// are hot; adjacent hot buckets merge. Groups with <3 base>0 casts are
+/// skipped (a p10 of 1-2 casts is noise, not a baseline).
+pub fn debuff_windows_scoped(acts: &[(&str, &Activation)],
+                             settings: DebuffSettings) -> Vec<(f64, f64)> {
+    let st = settings.clamped();
+    let mut hot: Vec<i64> = Vec::new();
+    for group in scoped_groups(acts, st.scope).into_values() {
+        let owned: Vec<Activation> = group.iter().map(|a| (*a).clone()).collect();
+        if owned.iter().filter(|a| a.base > 0.0).count() < 3 { continue; }
+        let Some(base) = baseline_mult(&owned, st.baseline_percentile) else { continue };
+        let threshold = base * st.glow_threshold;
+        let mut buckets: HashMap<i64, (f64, f64)> = HashMap::new();
+        for a in &owned {
+            if a.base <= 0.0 { continue; }
+            let b = buckets.entry((a.t / st.window_s).floor() as i64).or_default();
+            b.0 += a.damage; b.1 += a.base;
         }
-        let idx = (a.t / 5.0).floor() as i64;
-        let b = buckets.entry(idx).or_default();
-        b.0 += a.damage;
-        b.1 += a.base;
-        total_dmg += a.damage;
-        total_base += a.base;
+        for (idx, (dmg, b)) in buckets {
+            if b > 0.0 && dmg / b >= threshold { hot.push(idx); }
+        }
     }
-    if total_base <= 0.0 {
-        return Vec::new();
-    }
-    let threshold = 1.25 * (total_dmg / total_base);
-    let mut hot: Vec<i64> = buckets
-        .iter()
-        .filter(|(_, (dmg, base))| *base > 0.0 && dmg / base >= threshold)
-        .map(|(idx, _)| *idx)
-        .collect();
-    hot.sort_unstable();
+    hot.sort_unstable(); hot.dedup();
     let mut out: Vec<(f64, f64)> = Vec::new();
     for idx in hot {
-        let start = idx as f64 * 5.0;
+        let start = idx as f64 * st.window_s;
         match out.last_mut() {
-            Some((_, end)) if (start - *end).abs() < f64::EPSILON => *end = start + 5.0,
-            _ => out.push((start, start + 5.0)),
+            Some((_, end)) if (start - *end).abs() < 1e-9 => *end = start + st.window_s,
+            _ => out.push((start, start + st.window_s)),
         }
     }
     out
+}
+/// Per-cast glow flags aligned with `acts`: cast multiplier >= its scope
+/// group's baseline(p) * glow_threshold. Same approx labelling applies.
+pub fn debuff_glow_scoped(acts: &[(&str, &Activation)],
+                          settings: DebuffSettings) -> Vec<bool> {
+    let st = settings.clamped();
+    let mut thresholds: HashMap<&str, f64> = HashMap::new();
+    for (key, group) in scoped_groups(acts, st.scope) {
+        let owned: Vec<Activation> = group.iter().map(|a| (*a).clone()).collect();
+        if owned.iter().filter(|a| a.base > 0.0).count() >= 3 {
+            if let Some(base) = baseline_mult(&owned, st.baseline_percentile) {
+                thresholds.insert(key, base * st.glow_threshold);
+            }
+        }
+    }
+    acts.iter().map(|(player, a)| {
+        a.base > 0.0 && thresholds.get(scope_key(player, a, st.scope))
+            .map(|t| a.damage / a.base >= *t).unwrap_or(false)
+    }).collect()
+}
+/// Back-compat party-scope windows with default settings (p10 baseline).
+pub fn debuff_windows_approx(acts: &[Activation]) -> Vec<(f64, f64)> {
+    let refs: Vec<(&str, &Activation)> = acts.iter().map(|a| ("", a)).collect();
+    debuff_windows_scoped(&refs, DebuffSettings::default())
+}
+
+/// One power's cooldown-efficiency row. Cooldowns are NOT in the log:
+/// `est_cooldown_s` is the p10 cast interval (the cadence the player
+/// demonstrably sustains when pressing on time), efficiency =
+/// est_cooldown / avg_interval capped at 1. Label estimated in UI.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CooldownRow {
+    pub power: String, pub category: &'static str, pub casts: usize,
+    pub est_cooldown_s: f64, pub avg_interval_s: f64,
+    pub efficiency: f64, pub idle_s: f64, pub missed_casts: f64,
+    pub damage: f64,
+}
+pub fn cooldown_rows(acts: &[Activation]) -> Vec<CooldownRow> {
+    let mut by: HashMap<&str, Vec<&Activation>> = HashMap::new();
+    for a in acts {
+        if matches!(a.category, "Encounter" | "Daily" | "Artifact" | "Mount" | "Belt") {
+            by.entry(a.power.as_str()).or_default().push(a);
+        }
+    }
+    let mut rows: Vec<CooldownRow> = by.into_iter().filter_map(|(power, mut v)| {
+        if v.len() < 3 { return None; }
+        v.sort_by(|a, b| a.t.partial_cmp(&b.t).unwrap_or(std::cmp::Ordering::Equal));
+        let intervals: Vec<f64> = v.windows(2).map(|w| w[1].t - w[0].t)
+            .filter(|i| *i > 0.5).collect();
+        if intervals.len() < 2 { return None; }
+        let est = percentile(&intervals, 10.0)?;
+        if est <= 0.0 { return None; }
+        let span = v[v.len() - 1].t - v[0].t;
+        let avg = span / (v.len() - 1) as f64;
+        Some(CooldownRow { power: power.to_string(), category: v[0].category,
+            casts: v.len(), est_cooldown_s: est, avg_interval_s: avg,
+            efficiency: (est / avg).min(1.0), idle_s: (avg - est).max(0.0),
+            missed_casts: (span / est - (v.len() - 1) as f64).max(0.0),
+            damage: v.iter().map(|a| a.damage).sum() })
+    }).collect();
+    rows.sort_by(|a, b| a.efficiency.partial_cmp(&b.efficiency)
+        .unwrap_or(std::cmp::Ordering::Equal));
+    rows
+}
+
+/// Combine encounters into one virtual encounter (Ctrl+click): span =
+/// min start..max end (idle between pulls included, labelled), damage
+/// and mob targets summed/merged, boss if any part is boss.
+pub fn combine_encounters(encs: &[Encounter]) -> Option<Encounter> {
+    let first = encs.first()?;
+    let mut targets: HashMap<String, EncounterTarget> = HashMap::new();
+    for e in encs { for t in &e.targets {
+        let key = if t.internal.is_empty() { t.name.clone() } else { t.internal.clone() };
+        let m = targets.entry(key).or_insert_with(|| EncounterTarget {
+            name: t.name.clone(), internal: t.internal.clone(), ..Default::default() });
+        m.damage += t.damage; m.hits += t.hits; m.boss |= t.boss;
+    } }
+    let mut targets: Vec<EncounterTarget> = targets.into_values().collect();
+    targets.sort_by(|a, b| b.boss.cmp(&a.boss)
+        .then(b.damage.partial_cmp(&a.damage).unwrap_or(std::cmp::Ordering::Equal)));
+    let top = targets.iter().max_by(|a, b|
+        a.damage.partial_cmp(&b.damage).unwrap_or(std::cmp::Ordering::Equal))
+        .map(|t| t.name.clone()).unwrap_or_else(|| first.top_target.clone());
+    let extra = targets.len().saturating_sub(1);
+    Some(Encounter {
+        start: encs.iter().map(|e| e.start).fold(f64::INFINITY, f64::min),
+        end: encs.iter().map(|e| e.end).fold(f64::NEG_INFINITY, f64::max),
+        damage: encs.iter().map(|e| e.damage).sum(),
+        top_target: top, extra,
+        class: if encs.iter().any(|e| e.class == EncounterClass::Boss) {
+            EncounterClass::Boss
+        } else if encs.iter().any(|e| e.class == EncounterClass::Medium) {
+            EncounterClass::Medium
+        } else { EncounterClass::Trash },
+        outcome: if encs.iter().any(|e| e.outcome == EncounterOutcome::KillDetected) {
+            EncounterOutcome::KillDetected
+        } else if encs.iter().any(|e| e.outcome == EncounterOutcome::WipeDetected) {
+            EncounterOutcome::WipeDetected
+        } else { EncounterOutcome::Unknown },
+        player_deaths: encs.iter().map(|e| e.player_deaths).sum(),
+        boss_killed: encs.iter().any(|e| e.boss_killed),
+        targets,
+    })
+}
+/// Split one encounter at `at` (Shift+click): `damage_before` is the
+/// exact party damage before `at` from timestamped hits; mob targets
+/// split proportionally (labelled approx in UI). None outside span.
+pub fn split_encounter(e: &Encounter, at: f64, damage_before: f64)
+    -> Option<(Encounter, Encounter)> {
+    if at <= e.start || at >= e.end { return None; }
+    let before = damage_before.clamp(0.0, e.damage);
+    let frac = if e.damage > 0.0 { before / e.damage } else { 0.5 };
+    let part = |start: f64, end: f64, damage: f64, f: f64| Encounter {
+        start, end, damage, top_target: e.top_target.clone(), extra: e.extra,
+        class: e.class.clone(), outcome: e.outcome.clone(),
+        player_deaths: e.player_deaths, boss_killed: e.boss_killed,
+        targets: e.targets.iter().map(|t| EncounterTarget {
+            damage: t.damage * f, hits: (t.hits as f64 * f).round() as u64,
+            ..t.clone() }).collect(),
+    };
+    Some((part(e.start, at, before, frac),
+          part(at, e.end, e.damage - before, 1.0 - frac)))
 }
 
 #[cfg(test)]
@@ -1362,6 +1549,7 @@ mod unit {
         let mk = |t: f64, damage: f64| Activation {
             t, power: "P".into(), category: "Encounter", damage, base: 100.0,
             crit: false, flank: false, deflected: false, hits: 1, dot: false,
+            target: "Mob".into(),
         };
         let mut acts: Vec<Activation> =
             (0..6).map(|i| mk(i as f64 * 5.0, 100.0)).collect(); // mult 1.0
@@ -1370,6 +1558,75 @@ mod unit {
         // overall weighted mult = 1000/800 = 1.25, threshold 1.5625
         assert_eq!(debuff_windows_approx(&acts), vec![(30.0, 40.0)]);
         assert!(debuff_windows_approx(&[]).is_empty());
+    }
+
+    #[test]
+    fn debuff_engine_scopes_baseline_glow() {
+        let mk = |t: f64, power: &str, target: &str, mult: f64| Activation {
+            t, power: power.into(), category: "Encounter",
+            damage: 100.0 * mult, base: 100.0, crit: false, flank: false,
+            deflected: false, hits: 1, dot: false, target: target.into() };
+        // Boss casts: floor 2.0, debuffed 3.0. Trash: floor 1.0.
+        let mut acts: Vec<Activation> = (0..8)
+            .map(|i| mk(i as f64 * 5.0, "A", "Boss", 2.0)).collect();
+        acts.push(mk(40.0, "A", "Boss", 3.0));
+        acts.push(mk(45.0, "A", "Boss", 3.0));
+        for i in 0..8 { acts.push(mk(i as f64 * 5.0, "B", "Trash", 1.0)); }
+        let refs: Vec<(&str, &Activation)> =
+            acts.iter().map(|a| ("Hero", a)).collect();
+        // Target scope: p10 Boss baseline 2.0, glow >= 2.5 -> 40..50 hot.
+        let st = DebuffSettings { scope: DebuffScope::Target, ..Default::default() };
+        assert_eq!(debuff_windows_scoped(&refs, st), vec![(40.0, 50.0)]);
+        let glow = debuff_glow_scoped(&refs, st);
+        assert_eq!(glow.iter().filter(|g| **g).count(), 2);
+        // Party scope p10 mixes floors (1.0) -> boss floor itself glows:
+        // scope choice matters, which is why it is a setting.
+        let party = DebuffSettings::default();
+        assert!(debuff_glow_scoped(&refs, party).iter().filter(|g| **g).count() > 2);
+        // Higher glow threshold kills the window; wider bucket merges.
+        let strict = DebuffSettings { glow_threshold: 1.6, ..st };
+        assert!(debuff_windows_scoped(&refs, strict).is_empty());
+        assert_eq!(percentile(&[1.0, 2.0, 3.0, 4.0], 10.0), Some(1.3));
+        assert_eq!(DebuffSettings::default().baseline_percentile, 10.0);
+    }
+
+    #[test]
+    fn cooldown_efficiency_estimated() {
+        let mk = |t: f64| Activation { t, power: "Hindering Strike".into(),
+            category: "Encounter", damage: 100.0, base: 100.0, crit: false,
+            flank: false, deflected: false, hits: 1, dot: false,
+            target: "Mob".into() };
+        // Casts every 10s, one 30s gap: p10 interval 10, avg 14.
+        let acts: Vec<Activation> = [0.0, 10.0, 20.0, 50.0, 60.0, 70.0]
+            .iter().map(|t| mk(*t)).collect();
+        let rows = cooldown_rows(&acts);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].est_cooldown_s, 10.0);
+        assert!((rows[0].efficiency - 10.0 / 14.0).abs() < 1e-9);
+        assert!((rows[0].missed_casts - 2.0).abs() < 1e-9);
+        assert!(cooldown_rows(&acts[..2]).is_empty());
+    }
+
+    #[test]
+    fn combine_and_split_encounters() {
+        let enc = |start: f64, end: f64, dmg: f64, boss: bool| Encounter {
+            start, end, damage: dmg, top_target: "Boss".into(), extra: 0,
+            class: if boss { EncounterClass::Boss } else { EncounterClass::Trash },
+            outcome: EncounterOutcome::Unknown, player_deaths: 1,
+            boss_killed: boss,
+            targets: vec![EncounterTarget { name: "Boss".into(),
+                internal: "Boss_X".into(), damage: dmg, hits: 10, boss }] };
+        let merged = combine_encounters(&[enc(0.0, 60.0, 100.0, true),
+                                          enc(120.0, 180.0, 50.0, false)]).unwrap();
+        assert_eq!((merged.start, merged.end, merged.damage), (0.0, 180.0, 150.0));
+        assert_eq!(merged.class, EncounterClass::Boss);
+        assert_eq!(merged.targets[0].damage, 150.0);
+        assert_eq!(merged.player_deaths, 2);
+        assert!(combine_encounters(&[]).is_none());
+        let (a, b) = split_encounter(&merged, 60.0, 100.0).unwrap();
+        assert_eq!((a.damage, b.damage), (100.0, 50.0));
+        assert_eq!(a.targets[0].damage + b.targets[0].damage, 150.0);
+        assert!(split_encounter(&merged, 999.0, 0.0).is_none());
     }
 
     #[test]
@@ -1427,6 +1684,8 @@ mod unit {
         let bundle = diagnostics_bundle_json(&a);
         assert!(bundle.starts_with("{\"kind\":\"dpspulse-diagnostics-bundle\",\"snapshot\":{"));
         assert!(bundle.contains("\"entities\":{"));
+        assert!(bundle.contains("\"diagnostics\":{\"unmapped_powers\":["));
+        assert!(bundle.contains("\"class_detection\":["));
         assert!(bundle.contains("\"registry_note\":\""));
         assert!(bundle.ends_with("}"));
     }
@@ -2015,10 +2274,65 @@ pub fn snapshot_detailed_json(agg: &Aggregator, seq: u64, lines_per_sec: f64) ->
 /// note on what is inferred vs recorded. Valid JSON; safe to attach to
 /// a bug report (contains player names/handles from the log — the UI
 /// should warn before sharing).
+/// Diagnostics detail for the bundle/UI: unmapped powers, unmapped
+/// targets, pet attribution, class-detection evidence. Pure JSON.
+pub fn diagnostics_detail_json(agg: &Aggregator) -> String {
+    // Unmapped powers: category Unknown, aggregated across players.
+    let mut unmapped: HashMap<String, (u64, f64)> = HashMap::new();
+    for p in agg.players.values() {
+        for (name, st) in &p.power_stats {
+            if powerdb::category(name, st.pet()) == "Unknown" {
+                let e = unmapped.entry(name.clone()).or_default();
+                e.0 += st.hits; e.1 += st.damage;
+            }
+        }
+    }
+    let mut unmapped: Vec<_> = unmapped.into_iter().collect();
+    unmapped.sort_by(|a, b| b.1.1.partial_cmp(&a.1.1).unwrap_or(std::cmp::Ordering::Equal));
+    let unmapped_json = unmapped.iter().map(|(n, (h, d))| format!(
+        "{{\"power\":\"{}\",\"hits\":{},\"damage\":{:.0}}}", json_esc(n), h, d))
+        .collect::<Vec<_>>().join(",");
+    // Targets: every counted-damage target name with hit count; a target
+    // is "unmapped" when no encounter mob type carries its display name
+    // (e.g. capped/archived) — listed separately, never dropped silently.
+    let encs = agg.encounters();
+    let known_names: std::collections::HashSet<String> = encs.iter()
+        .flat_map(|e| e.targets.iter().map(|t| t.name.clone())).collect();
+    let mut targets: Vec<_> = agg.entity_counts.iter().collect();
+    targets.sort_by(|a, b| b.1.cmp(a.1));
+    let targets_json = targets.iter().take(200).map(|(n, h)| format!(
+        "{{\"target\":\"{}\",\"hits\":{},\"mapped\":{}}}",
+        json_esc(n), h, known_names.contains(*n))).collect::<Vec<_>>().join(",");
+    let unmapped_targets = targets.iter()
+        .filter(|(n, _)| !known_names.contains(*n)).count();
+    // Pet attribution.
+    let mut pets: Vec<_> = agg.pets.iter().collect();
+    pets.sort_by(|a, b| b.1.damage.partial_cmp(&a.1.damage).unwrap_or(std::cmp::Ordering::Equal));
+    let pets_json = pets.iter().map(|((owner, pet), st)| format!(
+        "{{\"pet\":\"{}\",\"owner\":\"{}\",\"owner_handle\":\"{}\",\"owner_key\":\"{}\",\"damage\":{:.0},\"hits\":{}}}",
+        json_esc(pet), json_esc(&st.owner_name), json_esc(&st.owner_handle),
+        json_esc(owner), st.damage, st.hits)).collect::<Vec<_>>().join(",");
+    // Class detection evidence per player.
+    let class_json = agg.sorted_players().iter().map(|p| {
+        let powers: Vec<(String, f64)> = p.power_stats.iter()
+            .map(|(n, st)| (n.clone(), st.damage)).collect();
+        let ev = powerdb::class_evidence(&powers);
+        let ev_json = ev.iter().map(|(class, score, sig)| format!(
+            "{{\"class\":\"{}\",\"score\":{:.2},\"signatures\":[{}]}}",
+            class, score, sig.iter().map(|s| format!("\"{}\"", json_esc(s)))
+                .collect::<Vec<_>>().join(","))).collect::<Vec<_>>().join(",");
+        format!("{{\"player\":\"{}\",\"handle\":\"{}\",\"class\":\"{}\",\"evidence\":[{}]}}",
+            json_esc(&p.name), json_esc(&p.handle),
+            powerdb::class_for_powers(&powers), ev_json)
+    }).collect::<Vec<_>>().join(",");
+    format!("{{\"unmapped_powers\":[{}],\"targets\":[{}],\"unmapped_target_count\":{},\"pet_attribution\":[{}],\"class_detection\":[{}]}}",
+        unmapped_json, targets_json, unmapped_targets, pets_json, class_json)
+}
 pub fn diagnostics_bundle_json(agg: &Aggregator) -> String {
     format!(
-        "{{\"kind\":\"dpspulse-diagnostics-bundle\",\"snapshot\":{},\"registry_note\":\"{}\"}}",
+        "{{\"kind\":\"dpspulse-diagnostics-bundle\",\"snapshot\":{},\"diagnostics\":{},\"registry_note\":\"{}\"}}",
         snapshot_detailed_json(agg, 0, 0.0),
+        diagnostics_detail_json(agg),
         json_esc(
             "detail.entities counts counted-damage hits per target name;              encounter outcome/player_deaths/boss_killed are inferred from Kill-flag              events in [start, end+5s] (no explicit encounter-end record in the log);              player identity is name+handle; healing/taken/shielding carry timestamps for exact focus rescope until per-player caps overflow (dropped_events); debuff windows are not in the log and any shown are a multiplier              approximation (debuff_windows_approx); combat_dps = damage / player              in-combat encounter time, span fallback when in no encounter."
         )

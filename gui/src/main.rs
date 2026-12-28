@@ -125,19 +125,29 @@ fn wrap_label(ui: &mut egui::Ui, text: egui::RichText) {
 /// and return its port. Never opens a browser / local dashboard URL.
 fn existing_instance_port() -> Option<u16> {
     use std::io::{Read, Write};
-    for port in PORT..=PORT+20 {
-        if let Ok(mut s) = std::net::TcpStream::connect_timeout(
-            &format!("127.0.0.1:{port}").parse().ok()?, Duration::from_millis(150)) {
-            let _ = s.set_read_timeout(Some(Duration::from_millis(300)));
-            if s.write_all(b"GET /dpspulse-focus HTTP/1.0\r\n\r\n").is_ok() {
-                let mut b = [0u8; 512];
-                if let Ok(n) = s.read(&mut b) {
-                    if String::from_utf8_lossy(&b[..n]).contains("\"DPSPULSE\"") { return Some(port); }
+    // Probe all candidate ports in parallel: total wait is one timeout,
+    // not 21 sequential ones. Clicking the app must feel instant.
+    let (tx, rx) = mpsc::channel::<u16>();
+    for port in PORT..=PORT + 20 {
+        let tx = tx.clone();
+        std::thread::spawn(move || {
+            let Ok(addr) = format!("127.0.0.1:{port}").parse() else { return };
+            if let Ok(mut s) = std::net::TcpStream::connect_timeout(
+                &addr, Duration::from_millis(120)) {
+                let _ = s.set_read_timeout(Some(Duration::from_millis(200)));
+                if s.write_all(b"GET /dpspulse-focus HTTP/1.0\r\n\r\n").is_ok() {
+                    let mut b = [0u8; 512];
+                    if let Ok(n) = s.read(&mut b) {
+                        if String::from_utf8_lossy(&b[..n]).contains("\"DPSPULSE\"") {
+                            let _ = tx.send(port);
+                        }
+                    }
                 }
             }
-        }
+        });
     }
-    None
+    drop(tx);
+    rx.recv_timeout(Duration::from_millis(350)).ok()
 }
 fn open_browser(url: &str) -> Result<(), String> {
     // rundll32 avoids cmd.exe splitting URL at '&'; no console window either way.
@@ -460,12 +470,16 @@ impl App {
 fn pill(ui: &mut egui::Ui, text: &str, fill: egui::Color32) {
     egui::Frame::new().fill(fill).corner_radius(255)
         .inner_margin(egui::Margin::symmetric(8, 2))
-        .show(ui, |ui| { ui.label(egui::RichText::new(text).size(11.0).color(egui::Color32::WHITE).strong()); });
+        .show(ui, |ui| { ui.label(egui::RichText::new(text).size(12.5).color(egui::Color32::WHITE).strong()); });
 }
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _f: &mut eframe::Frame) {
         ctx.request_repaint_after(Duration::from_millis(repaint_interval_ms(self.running)));
+        // Text-size setting (A / A+ / A++): scales the whole UI.
+        if (ctx.zoom_factor() - self.dash.ui_scale).abs() > 0.001 {
+            ctx.set_zoom_factor(self.dash.ui_scale);
+        }
         self.frames += 1;
         self.frame_seen.store(true, Ordering::SeqCst);
         // Poll background workers (non-blocking try_recv only).
@@ -563,13 +577,18 @@ impl eframe::App for App {
         self.styled_dark = Some(self.dash.dark);
         ctx.style_mut(|style| {
             use egui::{FontFamily::Proportional, FontId, TextStyle};
+            // Large, readable text for every age (A/A+/A++ in the tab
+            // bar scales everything further via zoom).
             style.text_styles = [
-                (TextStyle::Heading, FontId::new(20.0, Proportional)),
-                (TextStyle::Body, FontId::new(14.0, Proportional)),
-                (TextStyle::Button, FontId::new(14.0, Proportional)),
-                (TextStyle::Small, FontId::new(12.0, Proportional)),
-                (TextStyle::Monospace, FontId::new(12.0, Proportional)),
+                (TextStyle::Heading, FontId::new(22.0, Proportional)),
+                (TextStyle::Body, FontId::new(15.0, Proportional)),
+                (TextStyle::Button, FontId::new(15.0, Proportional)),
+                (TextStyle::Small, FontId::new(13.0, Proportional)),
+                (TextStyle::Monospace, FontId::new(13.0, Proportional)),
             ].into();
+            // Visible keyboard focus ring (Tab navigation).
+            style.visuals.widgets.hovered.bg_stroke =
+                egui::Stroke::new(2.0_f32, ACCENT);
             style.spacing.item_spacing = egui::vec2(12.0, 8.0);
             style.spacing.button_padding = egui::vec2(16.0, 8.0);
             style.spacing.window_margin = egui::Margin::same(20);
@@ -667,7 +686,7 @@ impl eframe::App for App {
                     .inner_margin(egui::Margin::same(12)).show(ui, |ui| {
                     ui.label(egui::RichText::new("1 · Record live combat").size(13.0).strong());
                     ui.label(egui::RichText::new("Recommended: choose the folder Neverwinter\\Live\\logs\\GameClient. DPSPULSE watches it — type /combatlog 1 in game and the NEW log is recorded live from its first line. Or choose one log file to tail it live.")
-                        .size(11.0).color(dashboard::th_muted()));
+                        .size(12.5).color(dashboard::th_muted()));
                     ui.add_space(6.0);
                     match &self.choice {
                         Some(c) => { wrap_label(ui, egui::RichText::new(truncate_middle(&c.label(), 88)).size(12.0).color(GOOD)); }
@@ -718,7 +737,7 @@ impl eframe::App for App {
                     });
                     ui.add_space(6.0);
                     ui.horizontal(|ui| {
-                        ui.label(egui::RichText::new("Your character (overlay highlight):").size(11.0).color(dashboard::th_muted()));
+                        ui.label(egui::RichText::new("Your character (overlay highlight):").size(12.5).color(dashboard::th_muted()));
                         ui.add(egui::TextEdit::singleline(&mut self.self_name).desired_width(160.0));
                     });
                     ui.add_space(8.0);
@@ -743,7 +762,7 @@ impl eframe::App for App {
                         .show(ui, |ui| {
                             ui.label(egui::RichText::new("⚠ Something needs attention").size(13.0).strong().color(dashboard::th_ink()));
                             ui.label(egui::RichText::new(err).size(12.0).color(dashboard::th_ink()));
-                            ui.label(egui::RichText::new("Details: dpspulse.log next to DPSPULSE.exe").size(11.0).color(dashboard::th_muted()));
+                            ui.label(egui::RichText::new("Details: dpspulse.log next to DPSPULSE.exe").size(12.5).color(dashboard::th_muted()));
                         });
                     ui.add_space(10.0);
                 }
@@ -775,7 +794,7 @@ impl eframe::App for App {
                     if self.show_log {
                     egui::ScrollArea::vertical().max_height(130.0).stick_to_bottom(true).show(ui, |ui| {
                         for line in &self.status_log {
-                            wrap_label(ui, egui::RichText::new(truncate_middle(line, 110)).size(11.0).color(dashboard::th_muted()));
+                            wrap_label(ui, egui::RichText::new(truncate_middle(line, 110)).size(12.5).color(dashboard::th_muted()));
                         }
                     });
                     }
@@ -803,7 +822,7 @@ impl eframe::App for App {
                 self.snap_history = snap_hist;
                 ui.add_space(8.0);
                 ui.label(egui::RichText::new("Keep this window open while playing. Local mode needs no internet. Nothing is uploaded.")
-                    .size(11.0).color(dashboard::th_muted()));
+                    .size(12.5).color(dashboard::th_muted()));
             });
 
         // Integrated overlay viewport (same process/data, no second exe)
@@ -857,16 +876,16 @@ impl eframe::App for App {
                             }
                             ui.add_space(8.0);
                             if m.rows.is_empty() {
-                                ui.label(egui::RichText::new("Waiting for combat…\nIn game: /combatlog 1, then fight.").size(11.0).color(egui::Color32::from_rgb(163, 163, 170)));
+                                ui.label(egui::RichText::new("Waiting for combat…\nIn game: /combatlog 1, then fight.").size(12.5).color(egui::Color32::from_rgb(163, 163, 170)));
                             }
                             for r in &m.rows {
                                 let name_color = if r.is_self { EMBER } else { egui::Color32::WHITE }; // dark overlay panel
                                 ui.horizontal(|ui| {
-                                    ui.label(egui::RichText::new(format!("{}", r.rank)).size(11.0).color(egui::Color32::from_rgb(163, 163, 170)));
+                                    ui.label(egui::RichText::new(format!("{}", r.rank)).size(12.5).color(egui::Color32::from_rgb(163, 163, 170)));
                                     ui.label(egui::RichText::new(if r.is_self { format!("{} (YOU)", r.name) } else { r.name.clone() })
                                         .size(12.0).color(name_color));
                                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                        ui.label(egui::RichText::new(nw_overlay::fmt_short(r.damage)).size(11.0).color(egui::Color32::from_rgb(163, 163, 170)));
+                                        ui.label(egui::RichText::new(nw_overlay::fmt_short(r.damage)).size(12.5).color(egui::Color32::from_rgb(163, 163, 170)));
                                         ui.label(egui::RichText::new(nw_overlay::fmt_short(r.combat_dps)).size(12.0).strong().color(egui::Color32::WHITE));
                                     });
                                 });
@@ -880,9 +899,9 @@ impl eframe::App for App {
                             }
                             ui.separator();
                             ui.horizontal(|ui| {
-                                ui.label(egui::RichText::new(format!("Party {}", nw_overlay::fmt_short(m.party_dps))).size(11.0).color(egui::Color32::from_rgb(163, 163, 170)));
+                                ui.label(egui::RichText::new(format!("Party {}", nw_overlay::fmt_short(m.party_dps))).size(12.5).color(egui::Color32::from_rgb(163, 163, 170)));
                                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                    ui.label(egui::RichText::new(format!("Pair: {code}")).size(11.0).color(egui::Color32::from_rgb(163, 163, 170)));
+                                    ui.label(egui::RichText::new(format!("Pair: {code}")).size(12.5).color(egui::Color32::from_rgb(163, 163, 170)));
                                 });
                             });
                         });
@@ -923,9 +942,12 @@ fn main() {
     write_log("=== DPSPULSE GUI launching (MSVC build) ===");
     checkpoint(1, &format!("exe started, args={args:?}"));
     if args.iter().any(|a| a=="--smoke") { write_log("smoke ok: early log works, exiting before GUI"); return; }
+    // NO startup popups: clicking DPSPULSE just runs it. The only dialog
+    // left in the app is the fatal "could not start at all" error at the
+    // very end of main(). --debug / dpspulse-debug.txt only add log lines.
     let debug = args.iter().any(|a| a=="--debug") || std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join("dpspulse-debug.txt").exists())).unwrap_or(false);
-    if debug { rfd::MessageDialog::new().set_title("DPSPULSE starting [1]").set_description("Checkpoint 1: exe started OK.\nLog: dpspulse.log beside exe + Desktop.\nClick OK, GUI window should appear.").show(); }
-    std::panic::set_hook(Box::new(|info| { write_log(&format!("PANIC (caught, fallback/final dialog follows): {info}")); }));
+    if debug { checkpoint(1, "debug mode (log only, no popup)"); }
+    std::panic::set_hook(Box::new(|info| { write_log(&format!("PANIC (caught): {info}")); }));
     checkpoint(2, "panic hook + config paths ready; overlay OFF by default (no auto viewport)");
     // Single instance: second launch focuses existing window, exits quietly
     // ONLY if that window was actually shown.
@@ -948,8 +970,8 @@ fn main() {
     let attempts = renderer_attempts(&args);
     checkpoint(4, &format!("renderer attempts: {:?}", attempts.iter().map(|c| c.label()).collect::<Vec<_>>()));
     let frame_seen = Arc::new(AtomicBool::new(false));
-    // Watchdog: if no frame paints in 8s, user gets a popup + log line to
-    // report instead of a silent Task-Manager-only process.
+    // Watchdog: log only, NEVER a popup. If no frame paints, the silent
+    // retry below handles it; the log line is for support.
     {
         let frame_seen = frame_seen.clone();
         std::thread::spawn(move || {
@@ -962,6 +984,10 @@ fn main() {
         });
     }
     let mut last_err: Option<String> = None;
+    let mut retried_no_frame = false;
+    // One extra silent attempt slot for the no-frame retry.
+    let attempts: Vec<RendererChoice> = attempts.iter().cloned()
+        .chain(attempts.iter().cloned()).collect();
     for (i, choice) in attempts.iter().enumerate() {
         checkpoint(5, &format!("attempt {}: calling eframe::run_native with {}", i + 1, choice.label()));
         let frame_seen2 = frame_seen.clone();
@@ -976,13 +1002,16 @@ fn main() {
         match result {
             Ok(Ok(())) => {
                 checkpoint(10, &format!("run_native({}) returned Ok, frame_seen={}", choice.label(), frame_seen.load(Ordering::SeqCst)));
-                if !frame_seen.load(Ordering::SeqCst) {
-                    rfd::MessageDialog::new()
-                        .set_title("DPSPULSE window did not appear")
-                        .set_description("DPSPULSE started but its window never appeared.\n\nClose any DPSPULSE.exe in Task Manager, run again, and send dpspulse.log (next to the exe) if it repeats.")
-                        .set_level(rfd::MessageLevel::Error)
-                        .show();
+                if frame_seen.load(Ordering::SeqCst) { return; }
+                // Window never appeared: retry silently once — the user
+                // clicked once and the app should just run. No popup,
+                // no "run again" instruction.
+                if i + 1 < attempts.len() + 1 && !retried_no_frame {
+                    retried_no_frame = true;
+                    write_log("no GUI frame on first attempt — retrying silently");
+                    continue;
                 }
+                write_log("no GUI frame after silent retry — exiting (see dpspulse.log)");
                 return;
             }
             Ok(Err(e)) => {

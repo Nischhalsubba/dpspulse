@@ -325,30 +325,35 @@ const SIGNATURES: &[(&str, &str, f64)] = &[
 /// classifies (Player 16: Relentless Slash only -> Barbarian).
 /// A tie for first place, or a best score under one full signature
 /// (2.0), returns "?".
-pub fn class_for_powers(powers: &[(String, f64)]) -> &'static str {
+/// Class-detection evidence: (class, score, signature powers seen),
+/// score-desc. Same scoring as `class_for_powers`; Diagnostics shows
+/// this so a "?" or a flip is explainable, not magic.
+pub fn class_evidence(powers: &[(String, f64)])
+    -> Vec<(&'static str, f64, Vec<&'static str>)> {
     let total: f64 = powers.iter().map(|(_, d)| d.max(0.0)).sum();
-    // (class, score) accumulated in first-seen order; at most 9 classes.
-    let mut scores: Vec<(&'static str, f64)> = Vec::new();
+    let mut scores: Vec<(&'static str, f64, Vec<&'static str>)> = Vec::new();
     let mut seen: Vec<&str> = Vec::new();
     for (name, dmg) in powers {
-        if seen.contains(&name.as_str()) {
-            continue;
-        }
+        if seen.contains(&name.as_str()) { continue; }
         seen.push(name.as_str());
-        if let Some(&(_, class, weight)) =
+        if let Some(&(sig, class, weight)) =
             SIGNATURES.iter().find(|(p, _, _)| *p == name.as_str())
         {
             let share = if total > 0.0 { dmg.max(0.0) / total } else { 0.0 };
-            match scores.iter_mut().find(|(c, _)| *c == class) {
-                Some((_, s)) => *s += weight + share,
-                None => scores.push((class, weight + share)),
+            match scores.iter_mut().find(|(c, _, _)| *c == class) {
+                Some((_, s, sigs)) => { *s += weight + share; sigs.push(sig); }
+                None => scores.push((class, weight + share, vec![sig])),
             }
         }
     }
     scores.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+    scores
+}
+pub fn class_for_powers(powers: &[(String, f64)]) -> &'static str {
+    let scores = class_evidence(powers);
     match scores.first() {
-        Some(&(_, best)) if best >= 2.0 => {
-            if scores.get(1).map(|(_, s)| (best - s).abs() < 1e-9).unwrap_or(false) {
+        Some(&(_, best, _)) if best >= 2.0 => {
+            if scores.get(1).map(|(_, s, _)| (best - s).abs() < 1e-9).unwrap_or(false) {
                 "?"
             } else {
                 scores[0].0
