@@ -76,6 +76,8 @@ function tauriInfoOf(res) {
     webSyncUrl: web || (live && /^https?:\/\//.test(String(live)) ? live : undefined),
     status: pick("status", "message"),
     error: pick("error", "source_error"),
+    transport: pick("transport"),
+    snapshot: pick("snapshot"),
   };
 }
 const STARTUP_MODES = [
@@ -569,6 +571,11 @@ function App() {
   // for Home/Players/Encounters, detail only in detail views (5s).
   const [detailSnap, setDetailSnap] = React.useState(null); // {session, snap}
   const wsRef = React.useRef(null);
+  // Tauri IPC transport state (exe NEVER uses WebSocket): fingerprint
+  // delta poll + Past/detail fetch tracking + detail subscription.
+  const ipcRef = React.useRef({ fp: "", curHist: -1, curGen: -1, sentHist: -2,
+    sentGen: -2, parsing: false, lastPastAt: 0, detailAt: 0, detailKey: "", fails: 0 });
+  const detailSubRef = React.useRef({ need: false, session: "history" });
   const [showRows, setShowRows] = React.useState(50);
   // liveUrl is state: web seeds it from ?live=/window.__DPSPULSE_LIVE__,
   // the Tauri shell supplies it async via invoke("bootstrap").
@@ -714,6 +721,35 @@ function App() {
   const onFile = f => { if (f) f.arrayBuffer().then(buf => parseBuffer(buf, f.name)); };
 
   // ---------- Tauri native bridge actions (web: never called) ----------
+  // One snapshot applier for BOTH transports: Tauri IPC (exe) and
+  // WebSocket (web sync only). Identical payload shape.
+  const applySnapshot = m => {
+    if (!m || m.type !== "snapshot") return;
+    if (m.fingerprint) ipcRef.current.fp = String(m.fingerprint);
+    if (typeof m.history_lines === "number") ipcRef.current.curHist = m.history_lines;
+    if (typeof m.past_generation === "number") ipcRef.current.curGen = m.past_generation;
+    ipcRef.current.parsing = !!m.parse_active;
+    if (m.source_error !== undefined) setErrorBanner(s(m.source_error));
+    setLiveSnap(prev => (prev && prev.seq === m.seq && !m.past) ? prev : m);
+    if (O(m.detail).events) setDetailSnap({ session: "live", snap: m });
+    if (m.past && O(O(m.past).detail).events)
+      setDetailSnap({ session: "history", snap: m.past });
+    if (m.past && !pastUploadedRef.current) {
+      setHistorySnap(m.past);
+      ipcRef.current.sentHist = ipcRef.current.curHist;
+      ipcRef.current.sentGen = ipcRef.current.curGen;
+      ipcRef.current.lastPastAt = Date.now();
+      if (m.past_file) setFileName(m.past_file);
+    }
+    if (m.past_status) setPastStatus(m.past_status);
+    setNativeParse(m.parse_active ? { pct: n(m.parse_pct), file: s(m.parse_file), lines: n(m.parse_lines) } : null);
+    if (typeof m.past_paused === "boolean")
+      setTauriInfo(prev => prev.pastPaused === m.past_paused ? prev
+        : { ...prev, pastPaused: m.past_paused });
+    setStatus((isTauri ? "● Live (native IPC) · " : "● Connected · Synced live · ") +
+      (m.live_status || "") + " · " + (m.parse_health?.parsed || 0).toLocaleString() +
+      " lines parsed" + (m.past_status ? " · " + m.past_status : ""));
+  };
   const applyTauriInfo = (info, opts) => {
     if (!info || info.cancelled) return false;
     const patch = {};
@@ -726,9 +762,15 @@ function App() {
     if (info.webSyncUrl && /^https?:\/\//.test(s(info.webSyncUrl)))
       patch.webSyncUrl = s(info.webSyncUrl);
     if (Object.keys(patch).length) setTauriInfo(prev => ({ ...prev, ...patch }));
-    if (info.liveUrl && /^(wss?):\/\//.test(s(info.liveUrl))) {
+    // Exe transport is Tauri IPC only — a live_url must NEVER make the
+    // exe open a WebSocket (that was the Live/Past-dead bug).
+    if (!isTauri && info.liveUrl && /^(wss?):\/\//.test(s(info.liveUrl))) {
       setLiveUrl(s(info.liveUrl));
       if (!opts || opts.toLive !== false) setSessionMode("live");
+    }
+    if (info.snapshot) { // picker/bootstrap returns DATA immediately
+      try { applySnapshot(typeof info.snapshot === "string"
+        ? JSON.parse(info.snapshot) : info.snapshot); } catch {}
     }
     if (info.pastFile) setFileName(s(info.pastFile).split(/[\\/]/).pop());
     if (info.status) setStatus(s(info.status));
@@ -763,7 +805,8 @@ function App() {
     tauriInvoke("open_past_log").then(res => {
       const info = tauriInfoOf(res);
       if (info.cancelled) { setStatus("Open Past Log cancelled."); return; }
-      pastUploadedRef.current = false; // watched natively: mirror socket Past
+      pastUploadedRef.current = false; // watched natively: mirror IPC Past
+      ipcRef.current.sentHist = -2; ipcRef.current.sentGen = -2; ipcRef.current.fp = "";
       setHistorySnap(null); setDetailSnap(null); setErrorBanner("");
       setNativeParse({ pct: 0, file: "", lines: 0 }); // instant feedback, socket refines
       applyTauriInfo(info, { toLive: false });
@@ -818,8 +861,44 @@ function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  React.useEffect(() => { // Tauri IPC snapshot poll + changed events (NO websocket in exe)
+    if (!isTauri) return;
+    let dead = false, busy = false, unlisten = null;
+    const poll = () => {
+      if (dead || busy) return; busy = true;
+      const r = ipcRef.current, now = Date.now();
+      const sub = detailSubRef.current;
+      const detailKey = sub.need ? sub.session : "";
+      const detailDue = sub.need && (detailKey !== r.detailKey || now - r.detailAt >= 5000);
+      const detail = detailDue ? sub.session : "none";
+      let includePast = r.sentHist !== r.curHist || r.sentGen !== r.curGen;
+      if (includePast && r.parsing && now - r.lastPastAt < 5000 && r.sentHist >= 0)
+        includePast = false; // light-first while parsing; progress rides light snapshot
+      if (detail === "history" || detail === "past") includePast = true;
+      tauriInvoke("snapshot", { detail: detail === "history" ? "past" : detail,
+          includePast, since: r.fp })
+        .then(res => { busy = false; if (dead) return; r.fails = 0;
+          if (detailDue) { r.detailAt = Date.now(); r.detailKey = detailKey; }
+          if (!res) return; // unchanged fingerprint: zero payload, no re-render
+          applySnapshot(typeof res === "string" ? JSON.parse(res) : res);
+        }).catch(e => { busy = false; if (dead) return; r.fails++;
+          if (r.fails === 3) setErrorBanner("Native IPC snapshot failed — " +
+            s(e && e.message || e) + " · Retrying automatically. Export diagnostics (Advanced) and share the file if this stays.");
+        });
+    };
+    poll();
+    const timer = setInterval(poll, 500);
+    try { // instant update on data change; 500ms poll is the fallback
+      const ev = window.__TAURI__ && window.__TAURI__.event;
+      if (ev && ev.listen) ev.listen("dpspulse://changed", poll)
+        .then(u => { unlisten = u; }).catch(() => {});
+    } catch {}
+    return () => { dead = true; clearInterval(timer); if (unlisten) unlisten(); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   React.useEffect(() => {
-    if (liveUrl) {
+    if (liveUrl && !isTauri) {
       let ws, timer, closed = false, tries = 0;
       const connect = () => {
         setStatus(tries ? "Reconnecting to DPSPULSE companion…" : "Connecting to DPSPULSE companion…");
@@ -829,27 +908,7 @@ function App() {
           : "● Connected · Syncing live — keep companion window open"); };
         ws.onmessage = e => { let m; try { m = JSON.parse(e.data); }
           catch (err) { setErrorBanner("Live data arrived unreadable (" + err.message + ") — Export diagnostics (Advanced) and share the file."); return; }
-          if (m.type === "snapshot") {
-          if (m.source_error !== undefined) setErrorBanner(s(m.source_error));
-          // Delta guard: identical seq = no state churn / re-render.
-          setLiveSnap(prev => (prev && prev.seq === m.seq && !m.past) ? prev : m);
-          if (O(m.detail).events) setDetailSnap({ session: "live", snap: m });
-          if (m.past && O(O(m.past).detail).events)
-            setDetailSnap({ session: "history", snap: m.past });
-          // Companion Past Log watches its file and sends a fresh Past
-          // snapshot whenever appended lines update it — mirror it here
-          // (unless the user uploaded their own Past Log in this tab).
-          if (m.past && !pastUploadedRef.current) {
-            setHistorySnap(m.past);
-            if (m.past_file) setFileName(m.past_file);
-          }
-          if (m.past_status) setPastStatus(m.past_status);
-          setNativeParse(m.parse_active ? { pct: n(m.parse_pct), file: s(m.parse_file), lines: n(m.parse_lines) } : null);
-          if (typeof m.past_paused === "boolean")
-            setTauriInfo(prev => prev.pastPaused === m.past_paused ? prev
-              : { ...prev, pastPaused: m.past_paused });
-          setStatus("● Connected · Synced live · " + (m.live_status || "") + " · " + (m.parse_health?.parsed || 0).toLocaleString() + " lines parsed" + (m.past_status ? " · " + m.past_status : ""));
-        } };
+          applySnapshot(m); };
         ws.onerror = () => { try { ws.close(); } catch {} };
         ws.onclose = ev => { if (!closed) { tries++;
           setErrorBanner("Live connection lost (code " + (ev && ev.code || "?") + ") — retrying automatically (" + tries + ")… " +
@@ -881,8 +940,9 @@ function App() {
     const need = view === "player" || view === "compare" || view === "rotation"
       || view === "pet" || encFilter.length > 0;
     setWantDetail(need);
+    detailSubRef.current = { need, session: sessionMode };
     const ws = wsRef.current;
-    if (ws && ws.readyState === 1)
+    if (!isTauri && ws && ws.readyState === 1)
       ws.send(need ? "detail:" + (sessionMode === "live" ? "live" : "past") : "detail:none");
   }, [view, tab, sessionMode, encFilter, liveUrl]);
   const data = React.useMemo(() => (snap ? normalize(snap) : null), [snap]);

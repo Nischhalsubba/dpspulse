@@ -311,6 +311,25 @@ pub fn snapshot_detailed_live_json_past_opts(sh: &Shared, include_past: bool, li
     j
 }
 
+/// Tauri IPC snapshot core: exe UI polls this via the `snapshot`
+/// command — NO WebSocket in the exe (origin/CSP/port failures killed
+/// Live+Past on Windows). Returns "" when nothing changed since
+/// `since_fingerprint` and no detail requested (idle = zero payload).
+/// detail: "live"|"past" = full per-event arrays for that session.
+pub fn snapshot_ipc_json(sh: &Shared, detail: &str, include_past: bool,
+                         since_fingerprint: &str) -> String {
+    let fp = sh.change_fingerprint();
+    let want_detail = detail == "live" || detail == "past";
+    if !want_detail && !include_past && since_fingerprint == fp.to_string() {
+        return String::new();
+    }
+    let mut j = snapshot_detailed_live_json_past_opts(
+        sh, include_past, detail == "live", detail == "past");
+    j.pop(); // closing brace
+    j.push_str(&format!(",\"transport\":\"tauri-ipc\",\"fingerprint\":\"{fp}\"}}"));
+    j
+}
+
 pub fn snapshot_json(sh: &Shared) -> String {
     let seq = sh.seq.fetch_add(1, Ordering::SeqCst) + 1;
     let agg = sh.agg.lock().unwrap();

@@ -471,3 +471,40 @@ fn e2e_choose_file_ws_past_then_append_live() {
     stop.store(true, std::sync::atomic::Ordering::SeqCst); h.join().unwrap();
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn e2e_ipc_choose_file_past_then_live_append_no_websocket() {
+    // Simulated Tauri invoke path (exe transport, NO websocket):
+    // choose file -> tailer parses -> snapshot(detail,include_past,since)
+    // returns Past data; game appends -> fingerprint moves -> Live+Past
+    // update; unchanged poll -> "" (idle zero payload).
+    let dir = std::env::temp_dir().join(format!("nw-ipc-e2e-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let f1 = dir.join("combatlog_2026-01-01_00-00-00.log");
+    std::fs::write(&f1, format!("{}{}", line(11, 1000), line(12, 500))).unwrap();
+    let sh = Shared::new(); let stop = Arc::new(AtomicBool::new(false));
+    let (p, s2, st) = (f1.clone(), sh.clone(), stop.clone());
+    let h = std::thread::spawn(move || tail_file_mode(p, s2, st, StartMode::ParseExistingThenLive));
+    assert!(wait_for(|| sh.past_watching.load(std::sync::atomic::Ordering::Relaxed)),
+        "past parse finished + watching");
+    let j = snapshot_ipc_json(&sh, "none", true, "");
+    assert!(j.contains("\"transport\":\"tauri-ipc\""), "{j}");
+    assert!(j.contains("\"past\":{") && j.contains("Gal"), "past data via IPC: {j}");
+    assert!(j.contains("\"fingerprint\":\""), "fingerprint for delta poll");
+    let fp = sh.change_fingerprint().to_string();
+    assert_eq!(snapshot_ipc_json(&sh, "none", false, &fp), "",
+        "unchanged poll must return empty");
+    // Detail invoke returns per-event arrays for the past session.
+    let jd = snapshot_ipc_json(&sh, "past", true, &fp);
+    assert!(jd.contains("\"past\":{"), "detail past via IPC");
+    // Game appends: live tail must surface via next IPC poll.
+    let mut f = std::fs::OpenOptions::new().append(true).open(&f1).unwrap();
+    f.write_all(line(13, 700).as_bytes()).unwrap(); drop(f);
+    assert!(wait_for(|| sh.agg.lock().unwrap().parsed == 1), "live append parsed");
+    assert!(wait_for(|| sh.history.lock().unwrap().parsed == 3), "past append parsed");
+    let j2 = snapshot_ipc_json(&sh, "none", true, &fp);
+    assert!(j2.contains("\"live_lines_total\":1"), "live update via IPC: {j2}");
+    assert!(j2.contains("\"past\":{"), "past update via IPC");
+    stop.store(true, std::sync::atomic::Ordering::SeqCst); h.join().unwrap();
+    std::fs::remove_dir_all(&dir).ok();
+}

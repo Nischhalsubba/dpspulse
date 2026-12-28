@@ -1,10 +1,12 @@
 //! DPSPULSE Tauri v2 shell — single exe, Windows subsystem (NO console).
 //! Embedded companion in-process: nw-companion tailer (remembered source,
-//! auto-start) + localhost WebSocket snapshots on 127.0.0.1:17321 (pairing
-//! code, port falls back +20 if busy). Frontend in ../dist connects to
-//! `live_url` from the `bootstrap` command; browser opens ONLY on the
-//! explicit `open_web_sync` command. No popups anywhere: failures go to
-//! %APPDATA%/DPSPULSE/dpspulse.log (log only).
+//! auto-start). The exe UI gets ALL data over direct Tauri IPC
+//! (`snapshot` command polling + `dpspulse://changed` events + picker
+//! commands returning snapshot data) — NO WebSocket dependency in the
+//! exe at all (WS origin/CSP/port failures killed Live+Past on Windows).
+//! The localhost WS server starts ONLY on explicit `open_web_sync`
+//! (optional browser sync). No popups: failures go to the UI error
+//! banner + %APPDATA%/DPSPULSE/dpspulse.log.
 //!
 //! Companion semantics relied on here (companion/src/lib.rs):
 //! - Live ALWAYS records from EOF (starts at 0, dummy-safe); existing log
@@ -21,15 +23,16 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
 use nw_companion::{
-    gen_pairing_code, serve_ws, snapshot_detailed_live_json_past_opts, tail_file_mode,
+    gen_pairing_code, serve_ws, snapshot_detailed_live_json_past_opts, snapshot_ipc_json,
+    tail_file_mode,
     folder_has_logs, resolve_log_folder, tail_folder_mode, Shared, StartMode, WsConfig,
 };
 use serde::Serialize;
 use std::io::Write;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use tauri::{AppHandle, Manager, State, WebviewUrl, WebviewWindowBuilder};
+use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
 
 const PORT: u16 = 17321;
 const MAIN_TITLE: &str = "DPSPULSE \u{2014} Live combat, exact numbers";
@@ -218,13 +221,18 @@ fn diagnostics_text(state: &AppState, app_version: &str) -> String {
         }
     }
     if crashes.is_empty() { crashes = "(none)".into(); }
-    format!("DPSPULSE diagnostics bundle\nShare this file for support. Paths, handles, emails and pairing codes are redacted; combat-log contents and player names are NOT included.\n\napp_version: {app_version}\nshell_version: {}\nos: {} {}\narch: {}\nunix_time: {}\nmode: {}\nsource_kind: {}\nsource_file: {}\nws_port: {}\nstatus: {}\nparse: active={} pct={:.1} lines={} bytes={}/{}\npast: watching={} paused={} updates={} file={}\nlive_lines_total: {}\nws_clients: {}\n{}\n{}\nperf: light_snapshot_bytes={} light_snapshot_gen_ms={:.1} bundle_gen_ms={:.1}\nsource_error: {}\n\n--- source/parse/ws events ---\n{}\n\n--- app log (last 300 lines, redacted) ---\n{}\n\n--- crashes (latest 3, redacted) ---\n{}\n",
+    format!("DPSPULSE diagnostics bundle\nShare this file for support. Paths, handles, emails and pairing codes are redacted; combat-log contents and player names are NOT included.\n\napp_version: {app_version}\nshell_version: {}\nos: {} {}\narch: {}\nunix_time: {}\nmode: {}\nsource_kind: {}\nsource_file: {}\ntransport: tauri-ipc (snapshot command + changed events; NO websocket in exe)\nws_port: {} (0 = web-sync server not started; starts only on Open Web Sync)\nipc: polls={} snapshots_sent={} last_snapshot_bytes={} last_snapshot_gen_ms={:.1}\nstatus: {}\nparse: active={} pct={:.1} lines={} bytes={}/{}\npast: watching={} paused={} updates={} file={}\nlive_lines_total: {}\nws_clients: {}\n{}\n{}\nperf: light_snapshot_bytes={} light_snapshot_gen_ms={:.1} bundle_gen_ms={:.1}\nsource_error: {}\n\n--- source/parse/ws events ---\n{}\n\n--- app log (last 300 lines, redacted) ---\n{}\n\n--- crashes (latest 3, redacted) ---\n{}\n",
         env!("CARGO_PKG_VERSION"), std::env::consts::OS, std::env::consts::FAMILY, std::env::consts::ARCH,
         std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|x| x.as_secs()).unwrap_or(0),
         state.mode.lock().unwrap().as_str(),
         choice.as_ref().map(|c| c.kind()).unwrap_or("none"),
         choice.as_ref().map(|c| c.path().file_name().unwrap_or_default().to_string_lossy().into_owned()).unwrap_or_else(|| "none".into()),
-        *state.port.lock().unwrap(), redact(&state.shared.status()),
+        *state.port.lock().unwrap(),
+        state.ipc_polls.load(Ordering::Relaxed),
+        state.ipc_snapshots.load(Ordering::Relaxed),
+        state.ipc_last_bytes.load(Ordering::Relaxed),
+        state.ipc_last_ms_x10.load(Ordering::Relaxed) as f64 / 10.0,
+        redact(&state.shared.status()),
         state.shared.parse_active.load(Ordering::Relaxed), state.shared.parse_pct(),
         state.shared.parse_lines.load(Ordering::Relaxed),
         state.shared.parse_done_bytes.load(Ordering::Relaxed),
@@ -284,6 +292,11 @@ struct AppState {
     /// restarting the source never drops connected dashboard clients.
     ws_stop: Arc<AtomicBool>,
     overlay_visible: AtomicBool,
+    /// IPC transport proof for diagnostics (polls in, snapshots out).
+    ipc_polls: AtomicU64,
+    ipc_snapshots: AtomicU64,
+    ipc_last_bytes: AtomicU64,
+    ipc_last_ms_x10: AtomicU64,
 }
 
 #[derive(Serialize, Clone)]
@@ -310,17 +323,19 @@ struct Bootstrap {
     parse_pct: f64,
     parse_file: String,
     error: String,
+    /// "tauri-ipc" — exe UI never uses WebSocket.
+    transport: &'static str,
+    /// Light snapshot JSON (incl. Past when present) so picker/bootstrap
+    /// returns DATA immediately, UI never waits on a socket/poll.
+    snapshot: String,
 }
 
 fn bootstrap_of(state: &AppState) -> Bootstrap {
     let port = *state.port.lock().unwrap();
     let choice = state.choice.lock().unwrap().clone();
     Bootstrap {
-        live_url: if port > 0 {
-            format!("ws://127.0.0.1:{port}/?code={}", state.code)
-        } else {
-            String::new()
-        },
+        // Empty on purpose: exe UI uses Tauri IPC, never WebSocket.
+        live_url: String::new(),
         port,
         code: state.code.clone(),
         source: choice.as_ref().map(|c| c.label()),
@@ -338,7 +353,34 @@ fn bootstrap_of(state: &AppState) -> Bootstrap {
         parse_pct: state.shared.parse_pct(),
         parse_file: state.shared.parse_file.lock().unwrap().clone(),
         error: state.shared.error(),
+        transport: "tauri-ipc",
+        snapshot: snapshot_detailed_live_json_past_opts(&state.shared, true, false, false),
     }
+}
+
+/// Frontend polls this (500ms) + on every `dpspulse://changed` event.
+/// Direct IPC: no port, no origin, no CSP, no pairing — cannot be
+/// blocked the way the localhost WebSocket was on Windows.
+#[tauri::command]
+async fn snapshot(state: State<'_, AppState>, detail: Option<String>,
+                  include_past: Option<bool>, since: Option<String>)
+    -> Result<String, String> {
+    state.ipc_polls.fetch_add(1, Ordering::Relaxed);
+    let t = std::time::Instant::now();
+    let j = snapshot_ipc_json(&state.shared, detail.as_deref().unwrap_or("none"),
+        include_past.unwrap_or(false), since.as_deref().unwrap_or(""));
+    if !j.is_empty() {
+        let n = state.ipc_snapshots.fetch_add(1, Ordering::Relaxed) + 1;
+        state.ipc_last_bytes.store(j.len() as u64, Ordering::Relaxed);
+        state.ipc_last_ms_x10.store(
+            (t.elapsed().as_secs_f64() * 10000.0) as u64, Ordering::Relaxed);
+        if n == 1 {
+            state.shared.log_event(format!(
+                "First IPC snapshot delivered to exe UI ({} bytes, tauri-ipc, no websocket)", j.len()));
+            write_log("First IPC snapshot delivered to exe UI (tauri-ipc)");
+        }
+    }
+    Ok(j)
 }
 
 /// Stop the current tailer (joining it, so two history parses can never
@@ -548,12 +590,22 @@ async fn toggle_overlay(app: AppHandle) -> Result<bool, String> {
 /// ONLY ever called from this explicit frontend command.
 #[tauri::command]
 async fn open_web_sync(state: State<'_, AppState>) -> Result<String, String> {
-    let port = *state.port.lock().unwrap();
+    // WS server exists ONLY for optional browser sync; start it lazily
+    // here so the exe itself never depends on a socket/port/origin.
+    let mut port = *state.port.lock().unwrap();
     if port == 0 {
-        return Err(format!(
-            "Web sync unavailable: ports {PORT}–{} busy. Recording still works in this window.",
-            PORT + 20
-        ));
+        let cfg = WsConfig {
+            port: PORT,
+            pairing_code: state.code.clone(),
+            allowed_origins: vec!["https://dpspulse.vercel.app".into()],
+        };
+        match serve_ws(cfg, state.shared.clone(), state.ws_stop.clone()) {
+            Ok(p) => { port = p; *state.port.lock().unwrap() = p;
+                write_log(&format!("Web-sync WS started on demand 127.0.0.1:{p}")); }
+            Err(e) => return Err(format!(
+                "Web sync unavailable: ports {PORT}–{} busy ({e}). Recording and this window keep working (Tauri IPC).",
+                PORT + 20)),
+        }
     }
     let url = web_url(port, &state.code);
     open_browser(&url)?;
@@ -621,6 +673,10 @@ fn main() {
         tailer: Mutex::new(None),
         ws_stop: Arc::new(AtomicBool::new(false)),
         overlay_visible: AtomicBool::new(false),
+        ipc_polls: AtomicU64::new(0),
+        ipc_snapshots: AtomicU64::new(0),
+        ipc_last_bytes: AtomicU64::new(0),
+        ipc_last_ms_x10: AtomicU64::new(0),
     };
 
     let result = tauri::Builder::default()
@@ -633,6 +689,7 @@ fn main() {
         .manage(state)
         .invoke_handler(tauri::generate_handler![
             bootstrap,
+            snapshot,
             choose_folder,
             open_past_log,
             set_mode,
@@ -656,40 +713,28 @@ fn main() {
             }
             // Auto-start recording from the remembered source.
             restart_tailer(&state);
-            // Live sync server. Served even before a source is chosen so
-            // the frontend connects once and just starts receiving data.
-            // Origin allowlist: companion auto-allows 127.0.0.1/localhost;
-            // the Tauri webview origin must be listed explicitly
-            // (Windows http://tauri.localhost, macOS/Linux tauri://localhost).
-            let cfg = WsConfig {
-                port: PORT,
-                pairing_code: state.code.clone(),
-                allowed_origins: vec![
-                    "https://dpspulse.vercel.app".into(),
-                    "https://tauri.localhost".into(),
-                    "http://tauri.localhost".into(),
-                    "https://asset.localhost".into(),
-                    "tauri://localhost".into(),
-                ],
-            };
-            match serve_ws(cfg, state.shared.clone(), state.ws_stop.clone()) {
-                Ok(port) => {
-                    *state.port.lock().unwrap() = port;
-                    if port != PORT {
-                        write_log(&format!(
-                            "Port {PORT} was busy — sync server moved to {port} automatically"
-                        ));
+            // NO WebSocket at startup: exe UI = Tauri IPC only. Emit a
+            // lightweight changed-event when data moves so the UI polls
+            // `snapshot` immediately (500ms poll is the fallback).
+            {
+                let (shared, stop, handle) = (
+                    state.shared.clone(),
+                    state.ws_stop.clone(),
+                    app.handle().clone(),
+                );
+                std::thread::spawn(move || {
+                    let mut last = u64::MAX;
+                    while !stop.load(Ordering::SeqCst) {
+                        let fp = shared.change_fingerprint();
+                        if fp != last {
+                            last = fp;
+                            let _ = handle.emit("dpspulse://changed", fp.to_string());
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(200));
                     }
-                    write_log(&format!(
-                        "Live sync STARTED on 127.0.0.1:{port}, pairing code {}",
-                        state.code
-                    ));
-                }
-                Err(e) => { let m = format!(
-                    "Live connection failed: ports {PORT}–{} busy ({e}). End Task any old DPSPULSE, then restart. Recording cannot reach this window until then.",
-                    PORT + 20);
-                    state.shared.set_error(m.clone()); write_log(&m); }
+                });
             }
+            write_log("Transport: tauri-ipc (snapshot command + changed events); websocket OFF until Open Web Sync");
             // Companion /dpspulse-focus probe (old GUI single-instance
             // check) asks this window to focus; poll the flag, log only.
             {
@@ -789,4 +834,5 @@ mod tests {
         assert!(cargo.contains("default = [\"custom-protocol\"]"));
         assert!(!tauri::is_dev(), "tests/prod must build with custom-protocol");
     }
+
 }
