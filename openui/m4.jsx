@@ -9,6 +9,7 @@ import "@fontsource/inter/500.css";
 import "@fontsource/inter/600.css";
 import "@fontsource/inter/700.css";
 import WASM_B64 from "./wasm-base64.js";
+import ICONS from "./icons.js";
 
 /* DPSPULSE — NW Hub clone, OpenUI-only components.
    Host chrome = minimal black-pill buttons/inputs (Inter). Every chart,
@@ -45,6 +46,27 @@ const fmtDur = sec => { // 67m 41s (total minutes, NW Hub style)
 const fmtClock = sec => Math.floor(n(sec) / 60) + ":" + String(Math.floor(n(sec) % 60)).padStart(2, "0");
 const fmtPct = rate => (100 * n(rate)).toFixed(1) + "%";        // rate 0..1
 const fmtShare = (v, total) => (total > 0 ? (100 * v / total).toFixed(1) : "0.0") + "%";
+// NW Hub-style icons: wiki-sourced power/class art embedded offline, initials fallback
+const normIcon = v => s(v).toLowerCase().replace(/[^a-z0-9]/g, "").replace(/rank\d+$/, "");
+const powerIconSrc = name => ICONS.powers[normIcon(name)] || null;
+const classIconSrc = cls => ICONS.classes[s(cls)] || null;
+const CAT_COLOR = {"At-Wills":"#38bdf8","Encounters":"#6366f1","Dailies":"#f59e0b","Artifacts":"#ff6e28","Mount":"#a855f7","Belt":"#ec4899","Pet":"#22c55e","Proc":"#94a3b8","DoT":"#14b8a6","Unknown":"#cbd5e1"};
+function PowerIcon({name, category, pet, size}) {
+  const src = powerIconSrc(name); const sz = size || 28;
+  if (src) return <img src={src} alt="" title={name} width={sz} height={sz}
+    style={{width:sz,height:sz,borderRadius:6,objectFit:"cover",flex:"0 0 auto",border:"1px solid rgba(0,0,0,.12)"}} />;
+  const initials = s(name).split(/\s+/).filter(Boolean).slice(0,2).map(w=>w[0]).join("").toUpperCase() || "?";
+  return <span title={name} style={{width:sz,height:sz,borderRadius:6,flex:"0 0 auto",display:"inline-flex",
+    alignItems:"center",justifyContent:"center",fontSize:Math.max(9,sz*0.36),fontWeight:700,color:"#fff",
+    background:CAT_COLOR[catKey(category)]||"#94a3b8"}}>{pet?"🐾":initials}</span>;
+}
+function ClassIcon({cls, size}) {
+  const src = classIconSrc(cls); const sz = size || 24;
+  if (src) return <img src={src} alt="" title={cls} width={sz} height={sz}
+    style={{width:sz,height:sz,borderRadius:"50%",objectFit:"cover",flex:"0 0 auto",border:"1px solid rgba(0,0,0,.12)"}} />;
+  return <span title={cls} style={{width:sz,height:sz,borderRadius:"50%",flex:"0 0 auto",display:"inline-flex",
+    alignItems:"center",justifyContent:"center",fontSize:11,fontWeight:700,color:"#fff",background:"#111"}}>{s(cls)[0]||"?"}</span>;
+}
 
 // ---------- OpenUI Lang builders (dashboard-library) ----------
 const q = v => JSON.stringify(s(v));
@@ -773,17 +795,6 @@ function App() {
           card("Totals", [keyVals([["Damage", total, FC], ["Hits", p.hits, FN],
             ["Crit", 100 * p.crit_rate, FP], ["CA", 100 * p.ca_rate, FP],
             ["Max hit", p.max_hit, FC], ["Max power", p.max_hit_power || "—"]])], "half")]),
-        row([card("Powers", [tbl([
-          { label: "Power", values: rows.map(w => (w.pet ? "🐾 " : "") + w.name), kind: "primary" },
-          { label: "Category", values: rows.map(w => catKey(w.category)), kind: "chip" },
-          { label: "Hits", values: rows.map(w => w.hits), kind: "number", fmt: FN, total: "sum" },
-          { label: "Damage", values: rows.map(w => w.damage), kind: "bar", fmt: FC, total: "sum" },
-          { label: "%", values: rows.map(w => total ? 100 * w.damage / total : 0), kind: "number", fmt: FP, total: "sum" },
-          { label: "Avg", values: rows.map(w => w.avg), kind: "number", fmt: FC },
-          { label: "Max", values: rows.map(w => w.max), kind: "number", fmt: FC },
-          { label: "Crit", values: rows.map(w => 100 * w.crit_rate), kind: "number", fmt: FP },
-          { label: "CA", values: rows.map(w => 100 * w.ca_rate), kind: "number", fmt: FP },
-        ], Math.max(rows.length, 1), true)], "full", "🐾 = pet power · total row at bottom")]),
       ]));
     } else if (tab === "Healing") {
       const rows = [...p.healing_powers].sort((a, b) => b.amount - a.amount);
@@ -1294,6 +1305,95 @@ function App() {
     </div>
   );
 
+
+  // NW Hub exact attack breakdown with power/class icons (host table, OpenUI tokens)
+  const iconTable = (title, cols, rows, foot) => (
+    <div style={{maxWidth:"1080px",margin:"16px auto 0",padding:"0 32px"}}>
+      <div style={{border:"1px solid "+line,borderRadius:16,overflow:"hidden",background:paper}}>
+        <div style={{padding:"14px 16px",fontWeight:700,fontSize:15}}>{title}</div>
+        <div style={{overflowX:"auto"}}><table style={{width:"100%",borderCollapse:"collapse",fontSize:13}}>
+          <thead><tr>{cols.map(c=><th key={c} style={{textAlign:c==="Power"||c==="Player"||c==="Source"?"left":"right",padding:"8px 12px",color:muted,fontWeight:600,borderTop:"1px solid "+line,borderBottom:"1px solid "+line,whiteSpace:"nowrap"}}>{c}</th>)}</tr></thead>
+          <tbody>{rows}</tbody>
+          {foot && <tfoot><tr>{foot.map((c,i)=><td key={i} style={{textAlign:i===0?"left":"right",padding:"10px 12px",fontWeight:700,borderTop:"2px solid "+line,whiteSpace:"nowrap"}}>{c}</td>)}</tr></tfoot>}
+        </table></div>
+      </div>
+    </div>
+  );
+  const tdL={padding:"7px 12px",whiteSpace:"nowrap"}, tdR={padding:"7px 12px",textAlign:"right",whiteSpace:"nowrap",fontVariantNumeric:"tabular-nums"};
+  const powerCell=(w)=>(
+    <span style={{display:"inline-flex",gap:10,alignItems:"center"}}>
+      <PowerIcon name={w.name||w.power} category={w.category} pet={w.pet} size={30}/>
+      <span><span style={{fontWeight:600}}>{w.pet?"🐾 ":""}{w.name||w.power}</span>
+      <span style={{display:"block",fontSize:11,color:muted}}>{catKey(w.category||"Unknown")}</span></span>
+    </span>);
+  function playerIconBreakdown() {
+    const base=detailBase(); if(!base) return null;
+    const enc=encounters.find(e=>e.id===playerFocus)||null;
+    const p=scopedPlayer(base,enc,petsIncluded);
+    const tab=fewer&&EXTRA_TABS.includes(playerTab)?"Overview":playerTab;
+    const header=(
+      <div style={{maxWidth:"1080px",margin:"16px auto 0",padding:"0 32px"}}>
+        <div style={{display:"flex",gap:14,alignItems:"center",border:"1px solid "+line,borderRadius:16,padding:"16px",background:paper}}>
+          <ClassIcon cls={p.class} size={52}/>
+          <div style={{flex:1}}><div style={{fontSize:20,fontWeight:700}}>{p.name}{p.handle?" @"+p.handle:""}</div>
+          <div style={{fontSize:13,color:muted}}>{p.class} · {fmtC(p.damage)} damage · {fmtC(p.combat_dps)} Combat DPS · {fmtN(p.hits)} hits · {p.deaths} deaths</div></div>
+          <span style={{background:"#111",color:"#fff",borderRadius:999,padding:"6px 14px",fontSize:13,fontWeight:600}}>{p.class}</span>
+        </div>
+      </div>);
+    let table=null;
+    if(tab==="Damage Out"||tab==="Overview"){
+      const rows=[...p.powers].sort((a,b)=>b.damage-a.damage).filter(w=>tab==="Overview"||dmgCat==="All"||catKey(w.category)===dmgCat);
+      const shown=tab==="Overview"?rows.slice(0,8):rows;
+      table=iconTable((tab==="Overview"?"Top 8 powers — attack breakdown":"Damage Out — "+rows.length+" powers"),
+        ["Power","Category","Hits","Damage","%","Avg","Max","Crit","CA","Base"],
+        shown.map((w,i)=>(<tr key={i} title={w.name+" · "+catKey(w.category)+" · base "+fmtN(w.base)} style={{background:i%2?(dark?"#121218":"#fafafa"):"transparent"}}>
+          <td style={tdL}>{powerCell(w)}</td><td style={tdR}>{catKey(w.category)}</td><td style={tdR}>{fmtN(w.hits)}</td>
+          <td style={{...tdR,fontWeight:700}}>{fmtC(w.damage)}</td><td style={tdR}>{fmtShare(w.damage,p.damage)}</td>
+          <td style={tdR}>{fmtC(w.avg)}</td><td style={tdR}>{fmtC(w.max)}</td><td style={tdR}>{fmtPct(w.crit_rate)}</td>
+          <td style={tdR}>{fmtPct(w.ca_rate)}</td><td style={tdR}>{fmtC(w.base)}</td></tr>)),
+        ["Total","",""+fmtN(p.hits),fmtC(p.damage),"100.0%","",""+fmtC(p.max_hit),fmtPct(p.crit_rate),fmtPct(p.ca_rate),""]);
+    } else if(tab==="Healing"||tab==="Shielding"){
+      const rows=[...(tab==="Healing"?p.healing_powers:p.shielding_powers)].sort((a,b)=>b.amount-a.amount);
+      const tot=sum(rows,w=>w.amount);
+      table=iconTable(tab+" powers",["Power","Hits","Amount","%","Avg","Max"],
+        rows.map((w,i)=>(<tr key={i}><td style={tdL}>{powerCell(w)}</td><td style={tdR}>{fmtN(w.hits)}</td>
+          <td style={{...tdR,fontWeight:700}}>{fmtC(w.amount)}</td><td style={tdR}>{fmtShare(w.amount,tot)}</td>
+          <td style={tdR}>{fmtC(div(w.amount,w.hits))}</td><td style={tdR}>{fmtC(w.max)}</td></tr>)),
+        ["Total",fmtN(sum(rows,w=>w.hits)),fmtC(tot),"100.0%","",""]);
+    } else if(tab==="Damage Taken"){
+      const rows=[...p.taken_by_source].sort((a,b)=>b.damage-a.damage);
+      table=iconTable("Damage Taken — by source power",["Source","Power","Hits","Damage","%","Max"],
+        rows.map((w,i)=>(<tr key={i}><td style={tdL}>{w.source}</td><td style={tdL}>{powerCell(w)}</td>
+          <td style={tdR}>{fmtN(w.hits)}</td><td style={{...tdR,fontWeight:700}}>{fmtC(w.damage)}</td>
+          <td style={tdR}>{fmtShare(w.damage,p.incoming)}</td><td style={tdR}>{fmtC(w.max)}</td></tr>)),
+        ["Total","",fmtN(sum(rows,w=>w.hits)),fmtC(p.incoming),"100.0%",""]);
+    } else if(tab==="Timeline & Powers"){
+      const acts=[...p.activations].sort((a,b)=>a.t_rel-b.t_rel).slice(-200).reverse();
+      table=iconTable("Timeline activations — latest "+acts.length+" casts (raw hits drilldown)",
+        ["Time","Power","Category","Damage","Base","Mult","Flags"],
+        acts.map((a,i)=>(<tr key={i}><td style={tdR}>{fmtClock(a.t_rel)}</td><td style={tdL}>{powerCell(a)}</td>
+          <td style={tdR}>{catKey(a.category)}</td><td style={{...tdR,fontWeight:700}}>{fmtC(a.damage)}</td>
+          <td style={tdR}>{fmtC(a.base)}</td><td style={tdR}>{a.base?(a.damage/a.base).toFixed(2)+"x":"—"}</td>
+          <td style={tdR}>{[a.flank?"🔵 CA":"",a.crit?"🟡 Crit":"",a.deflected?"⚪ Deflected":""].filter(Boolean).join(" ")||"—"}</td></tr>)),null);
+    }
+    return <div>{header}{table}</div>;
+  }
+  function partyIconTable() {
+    const rows=partyRows();
+    return iconTable("Players — click a row for full attack breakdown",
+      ["#","Player","Class","Damage","DPS","Combat DPS","Hits","Crit","CA","Duration"],
+      rows.map((r,i)=>(<tr key={r.key} onClick={()=>{const k=r.pet?r.ownerKey:r.key; if(k)openPlayer(k);}}
+        style={{cursor:"pointer",background:i%2?(dark?"#121218":"#fafafa"):"transparent"}} title="Click to analyse">
+        <td style={tdR}>{i+1}</td>
+        <td style={tdL}><span style={{display:"inline-flex",gap:10,alignItems:"center"}}><ClassIcon cls={r.class} size={30}/>
+          <span><span style={{fontWeight:600}}>{r.name}</span>{r.handle&&<span style={{display:"block",fontSize:11,color:muted}}>{r.pet?"→ ":"@"}{r.handle}</span>}</span></span></td>
+        <td style={tdR}><span style={{border:"1px solid "+line,borderRadius:999,padding:"3px 10px"}}>{r.class}</span></td>
+        <td style={{...tdR,fontWeight:700}}>{fmtC(r.damage)}</td><td style={tdR}>{fmtC(r.dps)}</td>
+        <td style={tdR}>{fmtC(r.combat_dps)}</td><td style={tdR}>{fmtN(r.hits)}</td>
+        <td style={tdR}>{fmtPct(r.crit_rate)}</td><td style={tdR}>{fmtPct(r.ca_rate)}</td><td style={tdR}>{fmtDur(r.duration_s)}</td></tr>)),
+      ["","Total","",fmtC(sum(rows.filter(r=>!r.pet),r=>r.damage)),"","",fmtN(sum(rows.filter(r=>!r.pet),r=>r.hits)),"","",""]);
+  }
+
   const activeTab = fewer && tab === "diagnostics" ? "players" : tab;
 
   return (
@@ -1375,7 +1475,7 @@ function App() {
       </div>
 
       {snap && activeTab === "dashboard" && dashRenderer(dashboardLang(), "dashboard")}
-      {snap && activeTab === "players" && view === "party" && dashRenderer(partyLang(), "party")}
+      {snap && activeTab === "players" && view === "party" && partyIconTable()}
       {snap && activeTab === "players" && view === "party" && data.hasDetail && (
         <div>
           <div style={{ maxWidth: "1080px", margin: "0 auto", padding: "0 32px" }}>{rotationControls()}</div>
@@ -1383,6 +1483,7 @@ function App() {
         </div>
       )}
       {snap && activeTab === "players" && view === "compare" && dashRenderer(compareLang(), "compare-" + compareSub)}
+      {snap && activeTab === "players" && view === "player" && playerIconBreakdown()}
       {snap && activeTab === "players" && view === "player" && dashRenderer(playerLang(), "player-" + playerTab)}
       {snap && activeTab === "encounters" && dashRenderer(encountersLang(), "encounters")}
       {snap && activeTab === "diagnostics" && (
@@ -1398,7 +1499,7 @@ function App() {
         DPS = damage / wall-clock duration (idle included) · Combat DPS = damage / sum of encounter durations
         the player was active in — one denominator everywhere. 🔥 boss · 🐾 pet · 🔵 Combat Advantage ·
         🟡 Crit · ⚪ Deflected. DPSPULSE is an unofficial fan tool, not affiliated with Cryptic Studios or
-        Perfect World. Logs are parsed locally in your browser.
+        Perfect World. Power/class icons via Official Neverwinter Wiki; layout inspired by NW Hub (nw-hub.com). Logs are parsed locally in your browser.
       </div>
     </div>
   );
