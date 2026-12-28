@@ -310,8 +310,8 @@ function App() {
   const [status, setStatus] = React.useState(liveUrl ? "Connecting live…" : "Drop a combat log to parse it locally.");
   const [pct, setPct] = React.useState(null);
   const [drag, setDrag] = React.useState(false);
-  const [mode, setMode] = React.useState("dark");
-  const [tab, setTab] = React.useState("players");           // players | encounters | diagnostics
+  const [mode, setMode] = React.useState("light");
+  const [tab, setTab] = React.useState("dashboard");         // dashboard | players | encounters | diagnostics
   const [fewer, setFewer] = React.useState(false);
   const [view, setView] = React.useState("party");           // party | compare | player
   const [splitPets, setSplitPets] = React.useState(false);
@@ -345,7 +345,7 @@ function App() {
   const dark = mode === "dark";
 
   const resetViews = () => {
-    setTab("players"); setView("party"); setCompareSel([]); setDetailKey(null);
+    setTab("dashboard"); setView("party"); setCompareSel([]); setDetailKey(null);
     setEncFilter([]); setEncChecked([]); setPlayerFocus(null); setCompareFocus(null);
     setPlayerTab("Overview"); setDmgCat("All"); setZoom(100); setRotStart(0);
   };
@@ -385,6 +385,7 @@ function App() {
       connect();
       return () => { closed = true; clearTimeout(timer); if (ws) ws.close(); };
     }
+    if (params.get("demo")) { fetch("/snap.json").then(r=>r.json()).then(m=>{setSnap(m);setFileName("demo log");setStatus("Demo · real log snapshot");}); return; }
     const src = params.get("src");
     if (src) {
       setStatus("Fetching " + src + " …");
@@ -506,6 +507,45 @@ function App() {
       "full", "DPS = damage / wall-clock (idle included) · Combat DPS = damage / sum of encounter durations active · party total " + fmtC(total))])],
       splitPets ? "Split Pets on — 🐾 companion rows shown separately, owners reduced" : "Pets folded into owner")];
     return dash(sections);
+  }
+
+  // ---------- small OpenUI dashboard (default view, v15 clean style) ----------
+  function dashboardLang() {
+    const rows = [...players].sort((a,b)=>b.damage-a.damage);
+    const total = sum(rows, r=>r.damage);
+    const top = rows.slice(0,5);
+    const healTop = [...players].sort((a,b)=>b.healing-a.healing)[0] || {};
+    const partyTl = [];
+    players.forEach(pl=>A(pl.timeline).forEach((v,i)=>{ partyTl[i]=(partyTl[i]||0)+n(v); }));
+    const ds = downsample(partyTl, data.bucket_s||5, 60, 0);
+    const boss = encounters.filter(isBoss);
+    const recent = [...encounters].slice(-6).reverse();
+    return dash([
+      section("", [kpis([
+        kpi("Party damage", total, FC, encounters.length+" encounters · "+boss.length+" boss"),
+        kpi("Combat time", data.combat_time_s, FD, "of "+fmtDur(span)+" logged"),
+        kpi("Top Combat DPS", top[0]?top[0].combat_dps:0, FC, top[0]?top[0].name+" · "+top[0].class:"—"),
+        kpi("Top healing", healTop.healing||0, FC, healTop.name||"—"),
+      ])]),
+      section("Party", [row([
+        card("Damage leaderboard", [leaderboard(top.map(r=>r.name), top.map(r=>r.damage))], "half", "Pets folded into owner · full table in Players tab"),
+        card("Damage share", [segBar(top.map(r=>r.name), top.map(r=>r.damage))], "half"),
+      ])]),
+      section("Fight", [row([
+        card("Party DPS", [timeSeries(ds.labels.length?ds.labels:["0:00"], [series("Party", ds.values.length?ds.values:[0])], "area")], "two-thirds", "Live graph · artifact windows in Players → Rotation"),
+        card("Parse health", [keyVals([
+          ["Lines parsed", data.parse_health.parsed, FN],["Dropped", data.parse_health.dropped, FN],
+          ["Encounters", encounters.length, FN],["Boss", boss.length, FN],
+          ["Idle", fmtDur(data.idle_s), null],
+        ])], "third"),
+      ])]),
+      section("Encounters", [row([card("Recent segments", [tbl([
+        {label:"Encounter", values:recent.map(encLabel), kind:"primary"},
+        {label:"Class", values:recent.map(e=>e.class), kind:"badge"},
+        {label:"Duration", values:recent.map(e=>e.duration_s), kind:"number", fmt:FD},
+        {label:"Damage", values:recent.map(e=>e.damage), kind:"bar", fmt:FC},
+      ], Math.max(recent.length,1), false)], "full", "Segment by Encounter / Boss / 1m / 5m / 15m / Session in Encounters tab")])]),
+    ]);
   }
   const rotationLang = () => dash([rotationSection()]);
 
@@ -1055,11 +1095,19 @@ function App() {
       note: "Single-JSON improvement bundle (no zip dependency)." }, null, 2), "application/json");
 
   // ---------- render ----------
-  const dashRenderer = (lang, key) => (
+  const [streamN, setStreamN] = React.useState(0);
+  React.useEffect(()=>{ setStreamN(0); const t=setInterval(()=>setStreamN(v=>v+1),120); const stop=setTimeout(()=>clearInterval(t),4000); return ()=>{clearInterval(t);clearTimeout(stop);}; },[tab]);
+  const dashRenderer = (lang, key) => {
+    const lines = String(lang).split("\n");
+    const shown = key==="dashboard" ? lines.slice(0, Math.max(3, streamN*2)).join("\n") : lang;
+    return (
     <ThemeProvider key={key} mode={mode} lightTheme={theme} darkTheme={theme}>
-      <Renderer response={lang} library={library} />
+      <div style={{maxWidth:"1080px",margin:"0 auto",padding:"0 32px"}}>
+      <Renderer response={shown} library={library} isStreaming={key==="dashboard" && streamN*2<lines.length} />
+      </div>
     </ThemeProvider>
-  );
+    );
+  };
   const uiRenderer = (lang, key) => (
     <UITheme key={key} mode={mode}><Renderer response={lang} library={openuiLibrary} /></UITheme>
   );
@@ -1216,7 +1264,7 @@ function App() {
         ...[["id", "#"], ["damage", "Damage"], ["duration", "Duration"], ["dps", "DPS"]].map(([k, l]) =>
           pill(l, encSort === k, () => setEncSort(k), { key: "es-" + k })),
         blackBtn("Filter party to checked (" + encChecked.length + ")",
-          () => { setEncFilter(encChecked); setTab("players"); setView("party"); },
+          () => { setEncFilter(encChecked); setTab("dashboard"); setView("party"); },
           { key: "apply", disabled: !encChecked.length }),
         encFilter.length > 0 && pill("Clear filter", false, () => setEncFilter([]), { key: "cf" }),
       ])}
@@ -1229,7 +1277,7 @@ function App() {
         (g.boss ? "🔥 " : "") + g.label + " · " + fmtDur(g.duration_s) + " combat · " + fmtC(g.damage) +
           (g.idle_before_s > 5 ? " · idle " + fmtDur(g.idle_before_s) + " before" : ""),
         encFilter.length === g.ids.length && g.ids.every(id => encFilter.includes(id)),
-        () => { setEncFilter(g.ids); setTab("players"); setView("party"); },
+        () => { setEncFilter(g.ids); setTab("dashboard"); setView("party"); },
         { key: "segm-" + i, title: "Filter party to this segment" })))}
       {note("Click an encounter to filter the whole parser to it (banner + Clear on Players). Tick several, then “Filter party to checked” for multi-select. 🔥 = boss.")}
       {bar(encounters.map(e => (
@@ -1239,7 +1287,7 @@ function App() {
             title={"Select " + encLabel(e)} style={{ accentColor: "#111", width: 16, height: 16 }} />
           {pill(encLabel(e) + " · " + fmtDur(e.duration_s) + " · " + fmtC(e.damage),
             encFilter.length === 1 && encFilter[0] === e.id,
-            () => { setEncFilter([e.id]); setTab("players"); setView("party"); },
+            () => { setEncFilter([e.id]); setTab("dashboard"); setView("party"); },
             { key: "enc-" + e.id, title: e.class + " · DPS " + fmtC(e.dps || div(e.damage, e.duration_s)) })}
         </span>
       )))}
@@ -1253,10 +1301,10 @@ function App() {
       onDragOver={e => { if (!liveUrl) { e.preventDefault(); setDrag(true); } }}
       onDragLeave={() => setDrag(false)}
       onDrop={e => { if (!liveUrl) { e.preventDefault(); setDrag(false); onFile(e.dataTransfer.files[0]); } }}>
-      <div style={{ maxWidth: "1400px", margin: "0 auto", padding: "24px 48px 48px" }}>
+      <div style={{ maxWidth: "1080px", margin: "0 auto", padding: "32px 32px 40px" }}>
         <div style={{ display: "flex", gap: 12, flexWrap: "wrap", alignItems: "center" }}>
-          <div style={{ fontSize: 28, fontWeight: 700, letterSpacing: 1 }}>DPSPULSE</div>
-          <div style={{ fontSize: 13, color: muted }}>Neverwinter Combat Log Parser{liveUrl ? " · LIVE" : ""}</div>
+          <div style={{ fontSize: 22, fontWeight: 700, letterSpacing: "-0.02em" }}>DPSPULSE</div>
+          <div style={{ fontSize: 13, color: muted }}>Live combat, exact numbers{liveUrl ? " · LIVE" : ""}</div>
           <div style={{ flex: 1 }} />
           {snap && <span style={{ fontSize: 13, color: muted }}>
             {shownName} · {fmtN(lines)} lines · {fmtN(data.parse_health.parsed)} parsed, {fmtN(data.parse_health.dropped)} dropped
@@ -1297,6 +1345,8 @@ function App() {
         {snap && (
           <div>
             {bar([
+              pill("Dashboard", activeTab === "dashboard",
+                () => { setTab("dashboard"); }, { key: "t-dash" }),
               pill("Players (" + players.length + ")", activeTab === "players",
                 () => { setTab("players"); }, { key: "t-players" }),
               pill("Encounters (" + encounters.length + ")", activeTab === "encounters",
@@ -1324,10 +1374,11 @@ function App() {
         )}
       </div>
 
+      {snap && activeTab === "dashboard" && dashRenderer(dashboardLang(), "dashboard")}
       {snap && activeTab === "players" && view === "party" && dashRenderer(partyLang(), "party")}
       {snap && activeTab === "players" && view === "party" && data.hasDetail && (
         <div>
-          <div style={{ maxWidth: "1400px", margin: "0 auto", padding: "0 48px" }}>{rotationControls()}</div>
+          <div style={{ maxWidth: "1080px", margin: "0 auto", padding: "0 32px" }}>{rotationControls()}</div>
           {dashRenderer(rotationLang(), "rotation")}
         </div>
       )}
@@ -1337,13 +1388,13 @@ function App() {
       {snap && activeTab === "diagnostics" && (
         <div>
           {dashRenderer(diagnosticsLang(), "diagnostics")}
-          <div style={{ maxWidth: "1400px", margin: "0 auto", padding: "0 48px" }}>
+          <div style={{ maxWidth: "1080px", margin: "0 auto", padding: "0 32px" }}>
             {uiRenderer(diagnosticsAccordionLang(), "diag-acc")}
           </div>
         </div>
       )}
 
-      <div style={{ maxWidth: "1400px", margin: "0 auto", padding: "24px 48px", fontSize: 12, color: muted, lineHeight: 1.7 }}>
+      <div style={{ maxWidth: "1080px", margin: "0 auto", padding: "24px 32px", fontSize: 12, color: muted, lineHeight: 1.7 }}>
         DPS = damage / wall-clock duration (idle included) · Combat DPS = damage / sum of encounter durations
         the player was active in — one denominator everywhere. 🔥 boss · 🐾 pet · 🔵 Combat Advantage ·
         🟡 Crit · ⚪ Deflected. DPSPULSE is an unofficial fan tool, not affiliated with Cryptic Studios or
