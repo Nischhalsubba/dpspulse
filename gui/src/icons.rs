@@ -137,3 +137,6 @@ pub static INDEX: &[(&str, usize, usize)] = &[
     ("powers-wardingcarol", 739881, 4873),
 ];
 pub fn icon_png(key: &str) -> Option<&'static [u8]> { INDEX.iter().find(|(k,_,_)| *k==key).map(|&(_,o,l)| &pack()[o..o+l]) }
+
+/// True when the pack has art for `key` (else initials fallback renders).
+pub fn has_icon(key: &str) -> bool { INDEX.iter().any(|(k, _, _)| *k == key) }

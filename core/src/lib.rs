@@ -282,9 +282,32 @@ impl TakenStats {
     }
 }
 
+/// Bounded-RAM caps per player (raised 2026-12-28; golden log peaks at
+/// 17,423 hits / ~9.6k activations for one player, so a full raid parse
+/// stays exact). Overflow drains the oldest entries in batches and is
+/// counted on `PlayerStats` (`*_dropped`) so the UI can label rescopes
+/// approx only when a cap actually overflowed. Worst-case ceiling is
+/// finite: 25k raw hits + 30k activations + 3x25k amount events per
+/// player; archived-encounter aggregates stay exact regardless.
+pub const RAW_HIT_CAP: usize = 25_000;
+pub const ACTIVATION_CAP: usize = 30_000;
+pub const AMOUNT_EVENT_CAP: usize = 25_000;
+
+/// Composite player identity: character name + account handle.
+/// Two characters sharing a name on different accounts are distinct
+/// players; the same name+handle merges. `\u{1}` cannot appear in log
+/// names/handles, so the key splits unambiguously.
+pub fn player_key(name: &str, handle: &str) -> String {
+    format!("{name}\u{1}{handle}")
+}
+/// (name, handle) back out of a `player_key`.
+pub fn split_player_key(key: &str) -> (&str, &str) {
+    key.split_once('\u{1}').unwrap_or((key, ""))
+}
+
 /// One grouped activation: same power+category hits within 1.0s of the
 /// group's first hit. All categories are kept, including Proc and
-/// Unknown (rotation proc chips), capped at 20000 per player.
+/// Unknown (rotation proc chips), capped at ACTIVATION_CAP per player.
 #[derive(Debug, Clone)]
 pub struct Activation {
     pub t: f64,
@@ -302,7 +325,7 @@ pub struct Activation {
 }
 
 /// One counted-damage hit dealt by a player (raw hit table / tooltip).
-/// `PlayerStats::raw_hits` keeps only the last 3000.
+/// `PlayerStats::raw_hits` keeps only the last RAW_HIT_CAP.
 #[derive(Debug, Clone)]
 pub struct RawHit {
     pub t: f64,
@@ -313,6 +336,23 @@ pub struct RawHit {
     pub crit: bool,
     pub flank: bool,
     pub deflected: bool,
+}
+
+/// One timestamped healing/shielding amount (focus rescope source).
+#[derive(Debug, Clone)]
+pub struct AmountEvent {
+    pub t: f64,
+    pub power: String,
+    pub amount: f64,
+}
+/// One timestamped counted-damage hit taken (focus rescope source).
+#[derive(Debug, Clone)]
+pub struct TakenEvent {
+    pub t: f64,
+    pub source: String,
+    pub power: String,
+    pub kind: String,
+    pub amount: f64,
 }
 
 #[derive(Debug, Default, Clone)]
@@ -350,14 +390,32 @@ pub struct PlayerStats {
     /// Counted damage taken per 5s bucket, same bucket origin as
     /// `timeline` (the log's first event, `Aggregator::first_t`).
     pub incoming_timeline: Vec<f64>,
-    /// Last <=3000 counted hits dealt, chronological (oldest drained).
+    /// Last <=RAW_HIT_CAP counted hits dealt, chronological.
     pub raw_hits: Vec<RawHit>,
     pub activations: Vec<Activation>,
+    /// Timestamped healing / shielding / taken events so focus and
+    /// encounter-filter rescopes of those breakdowns are exact (not
+    /// whole-parse). Each capped at AMOUNT_EVENT_CAP, oldest drained.
+    pub heal_events: Vec<AmountEvent>,
+    pub shield_events: Vec<AmountEvent>,
+    pub taken_events: Vec<TakenEvent>,
+    /// Cap-overflow counters: >0 means the matching rescope is approx
+    /// for the drained prefix (archived aggregates remain exact).
+    pub raw_hits_dropped: u64,
+    pub activations_dropped: u64,
+    pub amount_events_dropped: u64,
     /// Open activation group index by (power, category).
     open_activation: HashMap<(String, &'static str), usize>,
 }
 
 impl PlayerStats {
+    /// Composite identity key (name + handle); see `player_key`.
+    pub fn key(&self) -> String { player_key(&self.name, &self.handle) }
+    /// True when no cap overflowed: window rescopes are exact.
+    pub fn rescope_exact(&self) -> bool {
+        self.raw_hits_dropped == 0 && self.activations_dropped == 0
+            && self.amount_events_dropped == 0
+    }
     pub fn avg_mult(&self) -> f64 {
         if self.mult_n == 0 { 0.0 } else { self.mult_sum / self.mult_n as f64 }
     }
@@ -471,6 +529,9 @@ impl Encounter {
 /// Split-pet row aggregate, keyed (owner, pet name) in the aggregator.
 #[derive(Debug, Default, Clone)]
 pub struct PetStats {
+    /// Owner display name/handle (map key carries the composite key).
+    pub owner_name: String,
+    pub owner_handle: String,
     pub damage: f64,
     pub hits: u64,
     pub crits: u64,
@@ -508,15 +569,27 @@ impl Encounter {
 /// Per-encounter per-player aggregate (bounded: players x powers, not raw events).
 #[derive(Debug, Default, Clone)]
 pub struct EncPlayer {
+    pub name: String, pub handle: String,
     pub damage: f64, pub hits: u64, pub crits: u64, pub flanks: u64,
-    pub healing: f64, pub deaths: u64,
+    pub healing: f64, pub shielded: f64, pub incoming: f64, pub deaths: u64,
     pub powers: HashMap<String, PowerStats>,
+    pub healing_powers: HashMap<String, AmountStats>,
+    pub shielding_powers: HashMap<String, AmountStats>,
+    pub taken_by_source: HashMap<(String, String), TakenStats>,
+    pub taken_by_type: HashMap<String, TakenStats>,
+}
+impl EncPlayer {
+    fn named(key: &str) -> Self {
+        let (name, handle) = split_player_key(key);
+        Self { name: name.to_string(), handle: handle.to_string(), ..Default::default() }
+    }
 }
 
 #[derive(Debug, Default)]
 pub struct Aggregator {
     pub parsed: u64,
     pub dropped: u64,
+    /// Keyed by composite `player_key(name, handle)`.
     pub players: HashMap<String, PlayerStats>,
     /// Counted-damage events for encounters / per-encounter detail.
     damage_events: Vec<DmgEvent>,
@@ -531,9 +604,9 @@ pub struct Aggregator {
     pub flags: HashMap<String, u64>,
     /// First <=20 dropped lines, truncated to 160 chars.
     pub dropped_samples: Vec<String>,
-    /// (owner, pet name) -> split-pet aggregate.
+    /// (owner composite key, pet name) -> split-pet aggregate.
     pub pets: HashMap<(String, String), PetStats>,
-    /// (t, owner, amount) player healing, for per-encounter assignment.
+    /// (t, owner composite key, amount) healing, per-encounter assignment.
     heal_events: Vec<(f64, String, f64)>,
     /// Closed encounters folded from raw events (24h bounded memory):
     /// aggregates only, raw damage/heal events dropped after compaction.
@@ -549,28 +622,92 @@ pub struct Aggregator {
     kill_events: Vec<(f64, bool, bool)>,
 }
 
+/// Push with AMOUNT_EVENT_CAP bound: oldest batch-drained + counted.
+fn push_amount_event(v: &mut Vec<AmountEvent>, dropped: &mut u64, ev: AmountEvent) {
+    if v.len() >= AMOUNT_EVENT_CAP {
+        let drain = 4096.min(v.len());
+        v.drain(..drain);
+        *dropped += drain as u64;
+    }
+    v.push(ev);
+}
+
 impl Aggregator {
     pub fn new() -> Self {
         Self { encounter_gap_s: 5.0, ..Default::default() }
     }
 
-    fn player(&mut self, name: &str, t: f64, id: &str) -> &mut PlayerStats {
-        let p = self.players.entry(name.to_string()).or_insert_with(|| PlayerStats {
-            name: name.to_string(),
-            first_t: t,
-            last_t: t,
+    /// Resolve (creating if needed) the composite key for name+handle
+    /// from a log ID. A name first seen without a handle is rekeyed
+    /// (with its pets / pending events / archived rows migrated) when
+    /// the handle arrives; a handle-less sighting joins the sole
+    /// same-name player when unambiguous, else its own entry.
+    fn resolve_key(&mut self, name: &str, t: f64, id: &str) -> String {
+        let handle = handle_from_id(id);
+        let exact = player_key(name, &handle);
+        if self.players.contains_key(&exact) {
+            return exact;
+        }
+        if !handle.is_empty() {
+            let bare = player_key(name, "");
+            if self.players.contains_key(&bare) {
+                // Upgrade the handle-less entry in place + migrate refs.
+                let mut p = self.players.remove(&bare).unwrap();
+                p.handle = handle.clone();
+                self.players.insert(exact.clone(), p);
+                self.migrate_key(&bare, &exact);
+                return exact;
+            }
+        } else {
+            let same: Vec<String> = self.players.values()
+                .filter(|p| p.name == name).map(|p| p.key()).collect();
+            if same.len() == 1 {
+                return same.into_iter().next().unwrap();
+            }
+        }
+        self.players.insert(exact.clone(), PlayerStats {
+            name: name.to_string(), handle, first_t: t, last_t: t,
             ..Default::default()
         });
-        if t < p.first_t {
-            p.first_t = t;
+        exact
+    }
+    fn migrate_key(&mut self, old: &str, new: &str) {
+        for ev in &mut self.damage_events {
+            if ev.owner == old { ev.owner = new.to_string(); }
         }
-        if t > p.last_t {
-            p.last_t = t;
+        for (_, owner, _) in &mut self.heal_events {
+            if owner == old { *owner = new.to_string(); }
         }
-        if p.handle.is_empty() {
-            p.handle = handle_from_id(id);
+        let pet_keys: Vec<(String, String)> = self.pets.keys()
+            .filter(|(o, _)| o == old).cloned().collect();
+        for k in pet_keys {
+            if let Some(mut v) = self.pets.remove(&k) {
+                let (n, h) = split_player_key(new);
+                v.owner_name = n.to_string();
+                v.owner_handle = h.to_string();
+                self.pets.insert((new.to_string(), k.1), v);
+            }
         }
+        for m in &mut self.archived_enc_players {
+            if let Some(mut v) = m.remove(old) {
+                let (n, h) = split_player_key(new);
+                v.name = n.to_string();
+                v.handle = h.to_string();
+                m.insert(new.to_string(), v);
+            }
+        }
+    }
+    fn player(&mut self, name: &str, t: f64, id: &str) -> &mut PlayerStats {
+        let key = self.resolve_key(name, t, id);
+        let p = self.players.get_mut(&key).unwrap();
+        if t < p.first_t { p.first_t = t; }
+        if t > p.last_t { p.last_t = t; }
         p
+    }
+    /// First player with this character name (any handle), for callers
+    /// that only know the display name.
+    pub fn player_by_name(&self, name: &str) -> Option<&PlayerStats> {
+        self.players.values().find(|p| p.name == name)
     }
 
     pub fn feed_line(&mut self, line: &str) {
@@ -627,15 +764,20 @@ impl Aggregator {
                     let p = self.player(&e.target, e.t, &e.target_id);
                     p.shielded += amount;
                     p.shielding_powers.entry(e.power.clone()).or_default().add(amount);
+                    push_amount_event(&mut p.shield_events, &mut p.amount_events_dropped,
+                        AmountEvent { t: e.t, power: e.power.clone(), amount });
                 }
             }
             "HitPoints" => {
                 if e.applied < 0.0 && e.owner_is_player() && !e.owner.is_empty() {
                     let amount = -e.applied;
-                    self.heal_events.push((e.t, e.owner.clone(), amount));
+                    let key = self.resolve_key(&e.owner, e.t, &e.owner_id);
+                    self.heal_events.push((e.t, key.clone(), amount));
                     let p = self.player(&e.owner, e.t, &e.owner_id);
                     p.healing += amount;
                     p.healing_powers.entry(e.power.clone()).or_default().add(amount);
+                    push_amount_event(&mut p.heal_events, &mut p.amount_events_dropped,
+                        AmountEvent { t: e.t, power: e.power.clone(), amount });
                 }
             }
             _ if is_counted_damage(e) => {
@@ -647,11 +789,16 @@ impl Aggregator {
                 let pet = is_pet_source(e);
                 let crit = e.has_flag("Critical");
                 let flank = e.has_flag("Flank");
+                let owner_key = if e.owner_is_player() && !e.owner.is_empty() {
+                    self.resolve_key(&e.owner, e.t, &e.owner_id)
+                } else {
+                    e.owner.clone()
+                };
                 self.damage_events.push(DmgEvent {
                     t: e.t,
                     applied: e.applied,
                     base: e.base,
-                    owner: e.owner.clone(),
+                    owner: owner_key.clone(),
                     owner_is_player: e.owner_is_player(),
                     target: e.target.clone(),
                     target_id: e.target_id.clone(),
@@ -663,10 +810,13 @@ impl Aggregator {
                 if self.damage_events.len() > 120_000 { self.compact_closed_encounters(); }
                 if e.owner_is_player() && !e.owner.is_empty() {
                     if pet {
+                        let (on, oh) = split_player_key(&owner_key);
                         let pet_stats = self
                             .pets
-                            .entry((e.owner.clone(), e.source.clone()))
-                            .or_insert_with(|| PetStats { first_t: e.t, last_t: e.t, ..Default::default() });
+                            .entry((owner_key.clone(), e.source.clone()))
+                            .or_insert_with(|| PetStats {
+                                owner_name: on.to_string(), owner_handle: oh.to_string(),
+                                first_t: e.t, last_t: e.t, ..Default::default() });
                         pet_stats.damage += e.applied;
                         pet_stats.hits += 1;
                         if crit { pet_stats.crits += 1; }
@@ -716,14 +866,18 @@ impl Aggregator {
                         flank,
                         deflected,
                     });
-                    if p.raw_hits.len() > 3000 {
-                        let excess = p.raw_hits.len() - 3000;
-                        p.raw_hits.drain(..excess);
+                    if p.raw_hits.len() > RAW_HIT_CAP {
+                        // Batch-drain oldest (amortized), count overflow.
+                        let drain = (p.raw_hits.len() - RAW_HIT_CAP + 4096)
+                            .min(p.raw_hits.len());
+                        p.raw_hits.drain(..drain);
+                        p.raw_hits_dropped += drain as u64;
                     }
                     // Activations: every category (Proc/Unknown included
                     // for rotation proc chips), same power+category
                     // grouped within 1.0s of the group's first hit,
-                    // capped at 20000 groups per player.
+                    // capped at ACTIVATION_CAP groups per player
+                    // (oldest batch-drained, overflow counted).
                     {
                         let dot = e.has_flag("DoT");
                         let key = (e.power.clone(), category);
@@ -741,7 +895,13 @@ impl Aggregator {
                                 a.hits += 1;
                                 a.dot |= dot;
                             }
-                            None if p.activations.len() < 20000 => {
+                            None => {
+                                if p.activations.len() >= ACTIVATION_CAP {
+                                    let drain = 4096.min(p.activations.len());
+                                    p.activations.drain(..drain);
+                                    p.activations_dropped += drain as u64;
+                                    p.open_activation.clear();
+                                }
                                 p.open_activation.insert(key, p.activations.len());
                                 p.activations.push(Activation {
                                     t: e.t,
@@ -756,7 +916,6 @@ impl Aggregator {
                                     dot,
                                 });
                             }
-                            None => {}
                         }
                     }
                 }
@@ -776,10 +935,18 @@ impl Aggregator {
                     }
                     p.incoming_timeline[bucket] += e.applied;
                     p.taken_by_source
-                        .entry((source_label, e.power.clone()))
+                        .entry((source_label.clone(), e.power.clone()))
                         .or_default()
                         .add(e.applied);
                     p.taken_by_type.entry(e.kind.clone()).or_default().add(e.applied);
+                    if p.taken_events.len() >= AMOUNT_EVENT_CAP {
+                        let drain = 4096.min(p.taken_events.len());
+                        p.taken_events.drain(..drain);
+                        p.amount_events_dropped += drain as u64;
+                    }
+                    p.taken_events.push(TakenEvent {
+                        t: e.t, source: source_label, power: e.power.clone(),
+                        kind: e.kind.clone(), amount: e.applied });
                 }
             }
             _ => {}
@@ -798,7 +965,8 @@ impl Aggregator {
         for ev in &self.damage_events {
             if ev.t >= keep_from || !ev.owner_is_player || ev.owner.is_empty() { continue; }
             if let Some(i) = encounter_at(&closed, ev.t) {
-                let ep = enc_players[i].entry(ev.owner.clone()).or_default();
+                let ep = enc_players[i].entry(ev.owner.clone())
+                    .or_insert_with(|| EncPlayer::named(&ev.owner));
                 ep.damage += ev.applied; ep.hits += 1;
                 if ev.crit { ep.crits += 1; }
                 if ev.flank { ep.flanks += 1; }
@@ -808,17 +976,56 @@ impl Aggregator {
         for (t, owner, amount) in &self.heal_events {
             if *t < keep_from {
                 if let Some(i) = encounter_at(&closed, *t) {
-                    enc_players[i].entry(owner.clone()).or_default().healing += amount;
+                    enc_players[i].entry(owner.clone())
+                        .or_insert_with(|| EncPlayer::named(owner)).healing += amount;
+                }
+            }
+        }
+        // Fold timestamped heal/shield/taken breakdowns of closed
+        // encounters into the archived aggregates (exact focus rescope
+        // even after the per-player event caps drain).
+        for p in self.players.values() {
+            let key = p.key();
+            for ev in &p.heal_events {
+                if ev.t < keep_from {
+                    if let Some(i) = encounter_at(&closed, ev.t) {
+                        enc_players[i].entry(key.clone())
+                            .or_insert_with(|| EncPlayer::named(&key))
+                            .healing_powers.entry(ev.power.clone()).or_default().add(ev.amount);
+                    }
+                }
+            }
+            for ev in &p.shield_events {
+                if ev.t < keep_from {
+                    if let Some(i) = encounter_at(&closed, ev.t) {
+                        let ep = enc_players[i].entry(key.clone())
+                            .or_insert_with(|| EncPlayer::named(&key));
+                        ep.shielded += ev.amount;
+                        ep.shielding_powers.entry(ev.power.clone()).or_default().add(ev.amount);
+                    }
+                }
+            }
+            for ev in &p.taken_events {
+                if ev.t < keep_from {
+                    if let Some(i) = encounter_at(&closed, ev.t) {
+                        let ep = enc_players[i].entry(key.clone())
+                            .or_insert_with(|| EncPlayer::named(&key));
+                        ep.incoming += ev.amount;
+                        ep.taken_by_source.entry((ev.source.clone(), ev.power.clone()))
+                            .or_default().add(ev.amount);
+                        ep.taken_by_type.entry(ev.kind.clone()).or_default().add(ev.amount);
+                    }
                 }
             }
         }
         // deaths in closed encounters
         let death_rows: Vec<(String, f64)> = self.players.values()
-            .flat_map(|p| p.death_log.iter().map(move |(t, _)| (p.name.clone(), *t))).collect();
-        for (name, t) in death_rows {
+            .flat_map(|p| p.death_log.iter().map(move |(t, _)| (p.key(), *t))).collect();
+        for (key, t) in death_rows {
             if t < keep_from {
                 if let Some(i) = encounter_at(&closed, t) {
-                    enc_players[i].entry(name).or_default().deaths += 1;
+                    enc_players[i].entry(key.clone())
+                        .or_insert_with(|| EncPlayer::named(&key)).deaths += 1;
                 }
             }
         }
@@ -1095,7 +1302,7 @@ mod unit {
                    "Smolder", &[], 60.0, 40.0));
         a.feed(&ev(102.0, "Hero", "P[1 Hero@synthetic]", "Mob", "C[7 Mob]",
                    "Mystery Power", &[], 70.0, 40.0));
-        let acts = &a.players["Hero"].activations;
+        let acts = &a.player_by_name("Hero").unwrap().activations;
         assert_eq!(acts.len(), 2);
         assert_eq!(acts[0].category, "Proc");
         assert_eq!(acts[0].hits, 2);
@@ -1113,19 +1320,21 @@ mod unit {
                    "Smash", &[], 30.0, 30.0));
         a.feed(&ev(1007.0, "Mob", "C[7 Mob]", "Hero", "P[1 Hero@synthetic]",
                    "Smash", &[], 40.0, 40.0));
-        let hero = &a.players["Hero"];
+        let hero = a.player_by_name("Hero").unwrap();
         assert_eq!(hero.incoming_timeline, vec![30.0, 40.0]);
         assert_eq!(hero.raw_hits.len(), 1);
         assert_eq!(hero.raw_hits[0].power, "Rapid Strike");
         assert_eq!(hero.raw_hits[0].target, "Mob");
 
         let mut a = Aggregator::new();
-        for i in 0..3005 {
+        for i in 0..(RAW_HIT_CAP + 5) {
             a.feed(&hit(2000.0 + i as f64, "Mob", "C[7 Mob]"));
         }
-        let raw = &a.players["Hero"].raw_hits;
-        assert_eq!(raw.len(), 3000);
-        assert_eq!(raw[0].t, 2005.0); // oldest 5 drained
+        let hero = a.player_by_name("Hero").unwrap();
+        assert!(hero.raw_hits.len() <= RAW_HIT_CAP);
+        assert!(hero.raw_hits_dropped >= 5);
+        assert!(hero.raw_hits[0].t > 2000.0); // oldest batch-drained
+        assert!(!hero.rescope_exact());
     }
 
     #[test]
@@ -1140,7 +1349,9 @@ mod unit {
         e2.t = 101.0;
         e2.applied = 900.0;
         a.feed(&e2);
-        let pet = &a.pets[&("Hero".to_string(), "Scorpion".to_string())];
+        let pet = &a.pets[&(player_key("Hero", "@synthetic"), "Scorpion".to_string())];
+        assert_eq!(pet.owner_name, "Hero");
+        assert_eq!(pet.owner_handle, "@synthetic");
         assert_eq!(pet.max_hit, 900.0);
         assert_eq!(pet.powers["Tail Sting"].hits, 2);
         assert_eq!(pet.powers["Tail Sting"].damage, 1400.0);
@@ -1219,6 +1430,50 @@ mod unit {
         assert!(bundle.contains("\"registry_note\":\""));
         assert!(bundle.ends_with("}"));
     }
+    #[test]
+    fn player_key_name_plus_handle() {
+        // Same character name, two accounts -> two players.
+        let mut a = Aggregator::new();
+        a.feed(&ev(100.0, "Hero", "P[1 Hero@one]", "Mob", "C[7 Mob]", "Rapid Strike", &[], 100.0, 100.0));
+        a.feed(&ev(101.0, "Hero", "P[2 Hero@two]", "Mob", "C[7 Mob]", "Rapid Strike", &[], 300.0, 100.0));
+        assert_eq!(a.players.len(), 2);
+        assert_eq!(a.players[&player_key("Hero", "@one")].damage, 100.0);
+        assert_eq!(a.players[&player_key("Hero", "@two")].damage, 300.0);
+        // Bare sighting first, handle later -> merged + rekeyed, pets too.
+        let mut a = Aggregator::new();
+        a.feed(&ev(100.0, "Hero", "P[1 Hero]", "Mob", "C[7 Mob]", "Rapid Strike", &[], 100.0, 100.0));
+        let mut pet_ev = ev(101.0, "Hero", "P[1 Hero]", "Mob", "C[7 Mob]", "Tail Sting", &[], 50.0, 40.0);
+        pet_ev.source = "Scorpion".into(); pet_ev.source_id = "C[8 Pet_Scorpion]".into();
+        a.feed(&pet_ev);
+        a.feed(&ev(102.0, "Hero", "P[1 Hero@one]", "Mob", "C[7 Mob]", "Rapid Strike", &[], 200.0, 100.0));
+        assert_eq!(a.players.len(), 1);
+        let hero = &a.players[&player_key("Hero", "@one")];
+        assert_eq!(hero.damage, 350.0);
+        assert!(a.pets.contains_key(&(player_key("Hero", "@one"), "Scorpion".to_string())));
+        assert_eq!(split_player_key(&hero.key()), ("Hero", "@one"));
+    }
+
+    #[test]
+    fn timestamped_heal_shield_taken_and_enc_breakdowns() {
+        let mut a = Aggregator::new();
+        a.feed(&hit(100.0, "Mob", "C[7 Mob]"));
+        let mut heal = ev(101.0, "Hero", "P[1 Hero@synthetic]", "Ally", "P[2 Ally@synthetic]", "Healing Word", &[], -500.0, 0.0);
+        heal.kind = "HitPoints".into(); a.feed(&heal);
+        let mut shield = ev(102.0, "Ally", "P[2 Ally@synthetic]", "Hero", "P[1 Hero@synthetic]", "Astral Shield", &[], 250.0, 0.0);
+        shield.kind = "Shield".into(); a.feed(&shield);
+        a.feed(&ev(103.0, "Mob", "C[7 Mob]", "Hero", "P[1 Hero@synthetic]", "Smash", &[], 80.0, 80.0));
+        let hero = a.player_by_name("Hero").unwrap();
+        assert_eq!(hero.heal_events.len(), 1);
+        assert_eq!(hero.heal_events[0].t, 101.0);
+        assert_eq!(hero.shield_events[0].amount, 250.0);
+        assert_eq!(hero.taken_events[0].source, "Mob");
+        assert!(hero.rescope_exact());
+        let j = snapshot_detailed_json(&a, 1, 0.0);
+        for k in ["\"heal_events\"", "\"shield_events\"", "\"taken_events\"",
+                  "\"rescope_exact\":true", "\"shielded\":250", "\"incoming\":80"] {
+            assert!(j.contains(k), "missing {k}");
+        }
+    }
 }
 
 fn json_esc(s: &str) -> String {
@@ -1245,7 +1500,7 @@ fn json_esc(s: &str) -> String {
 /// no encounter (e.g. target-dummy only, where encounters is empty).
 pub fn snapshot_json(agg: &Aggregator, seq: u64, lines_per_sec: f64) -> String {
     let encs = agg.encounters();
-    let in_combat = in_combat_map(&encs, &enc_players_for(agg, &encs));
+    let in_combat = in_combat_map(&encs, &enc_players_for(agg, &encs, false));
     let (eid, ename, elapsed, estate) = match encs.last() {
         Some(e) => (encs.len(), e.top_target.clone(), e.duration(), "active"),
         None => (0, String::new(), 0.0, "idle"),
@@ -1263,7 +1518,7 @@ pub fn snapshot_json(agg: &Aggregator, seq: u64, lines_per_sec: f64) -> String {
         players.push_str(&format!(
             "{{\"name\":\"{}\",\"damage\":{:.0},\"dps\":{:.0},\"combat_dps\":{:.0},\"healing\":{:.0},\"hps\":{:.0},\"incoming\":{:.0},\"shielded\":{:.0},\"hits\":{},\"crit_rate\":{:.4},\"ca_rate\":{:.4},\"deaths\":{},\"share\":{:.4},\"top_powers\":[{}]}}",
             json_esc(&p.name), p.damage, p.damage / span,
-            combat_dps_for(p, in_combat.get(&p.name).map(|v| v.0).unwrap_or(0.0)),
+            combat_dps_for(p, in_combat.get(&p.key()).map(|v| v.0).unwrap_or(0.0)),
             p.healing, p.healing / span, p.incoming, p.shielded, p.hits,
             p.crit_rate(), p.ca_rate(), p.deaths,
             if total_dmg > 0.0 { p.damage / total_dmg } else { 0.0 }, top.join(",")));
@@ -1351,7 +1606,8 @@ fn encounter_at(encs: &[Encounter], t: f64) -> Option<usize> {
 
 /// Per-encounter per-player aggregates for `encs` (archived folds plus
 /// live damage/heal/death events assigned by time).
-fn enc_players_for(agg: &Aggregator, encs: &[Encounter]) -> Vec<HashMap<String, EncPlayer>> {
+fn enc_players_for(agg: &Aggregator, encs: &[Encounter], detail: bool)
+    -> Vec<HashMap<String, EncPlayer>> {
     let mut enc_players: Vec<HashMap<String, EncPlayer>> = agg.archived_enc_players.clone();
     while enc_players.len() < encs.len() { enc_players.push(HashMap::new()); }
     for ev in &agg.damage_events {
@@ -1359,7 +1615,8 @@ fn enc_players_for(agg: &Aggregator, encs: &[Encounter]) -> Vec<HashMap<String, 
             continue;
         }
         if let Some(i) = encounter_at(encs, ev.t) {
-            let ep = enc_players[i].entry(ev.owner.clone()).or_default();
+            let ep = enc_players[i].entry(ev.owner.clone())
+                .or_insert_with(|| EncPlayer::named(&ev.owner));
             ep.damage += ev.applied;
             ep.hits += 1;
             if ev.crit { ep.crits += 1; }
@@ -1372,14 +1629,56 @@ fn enc_players_for(agg: &Aggregator, encs: &[Encounter]) -> Vec<HashMap<String, 
     }
     for (t, owner, amount) in &agg.heal_events {
         if let Some(i) = encounter_at(encs, *t) {
-            enc_players[i].entry(owner.clone()).or_default().healing += amount;
+            enc_players[i].entry(owner.clone())
+                .or_insert_with(|| EncPlayer::named(owner)).healing += amount;
+        }
+    }
+    if detail {
+        // Live (non-archived) heal/shield/taken breakdowns by timestamp.
+        // Archived encounters already carry theirs from compaction;
+        // skip events before archived_until to avoid double counting.
+        for p in agg.players.values() {
+            let key = p.key();
+            for ev in &p.heal_events {
+                if ev.t >= agg.archived_until {
+                    if let Some(i) = encounter_at(encs, ev.t) {
+                        enc_players[i].entry(key.clone())
+                            .or_insert_with(|| EncPlayer::named(&key))
+                            .healing_powers.entry(ev.power.clone()).or_default().add(ev.amount);
+                    }
+                }
+            }
+            for ev in &p.shield_events {
+                if ev.t >= agg.archived_until {
+                    if let Some(i) = encounter_at(encs, ev.t) {
+                        let ep = enc_players[i].entry(key.clone())
+                            .or_insert_with(|| EncPlayer::named(&key));
+                        ep.shielded += ev.amount;
+                        ep.shielding_powers.entry(ev.power.clone()).or_default().add(ev.amount);
+                    }
+                }
+            }
+            for ev in &p.taken_events {
+                if ev.t >= agg.archived_until {
+                    if let Some(i) = encounter_at(encs, ev.t) {
+                        let ep = enc_players[i].entry(key.clone())
+                            .or_insert_with(|| EncPlayer::named(&key));
+                        ep.incoming += ev.amount;
+                        ep.taken_by_source.entry((ev.source.clone(), ev.power.clone()))
+                            .or_default().add(ev.amount);
+                        ep.taken_by_type.entry(ev.kind.clone()).or_default().add(ev.amount);
+                    }
+                }
+            }
         }
     }
     for p in agg.players.values() {
         for (t, _) in &p.death_log {
             if *t < agg.archived_until { continue; } // already in archived aggregates
             if let Some(i) = encounter_at(encs, *t) {
-                enc_players[i].entry(p.name.clone()).or_default().deaths += 1;
+                let key = p.key();
+                enc_players[i].entry(key.clone())
+                    .or_insert_with(|| EncPlayer::named(&key)).deaths += 1;
             }
         }
     }
@@ -1433,7 +1732,7 @@ pub fn snapshot_detailed_json(agg: &Aggregator, seq: u64, lines_per_sec: f64) ->
     let n_buckets = if agg.has_span { (span / 5.0).floor() as usize + 1 } else { 0 };
 
     // Per-encounter per-player breakdown, assigned by event time.
-    let enc_players = enc_players_for(agg, &encs);
+    let enc_players = enc_players_for(agg, &encs, true);
     // in_combat_s + encounter count per player (damage-active encounters).
     let in_combat = in_combat_map(&encs, &enc_players);
 
@@ -1450,7 +1749,7 @@ pub fn snapshot_detailed_json(agg: &Aggregator, seq: u64, lines_per_sec: f64) ->
     for (i, p) in players.iter().enumerate() {
         if i > 0 { top_players.push(','); }
         let span_p = (p.last_t - p.first_t).max(1.0);
-        let (ic, _) = in_combat.get(&p.name).copied().unwrap_or((0.0, 0));
+        let (ic, _) = in_combat.get(&p.key()).copied().unwrap_or((0.0, 0));
         let mut powers: Vec<_> = p.powers.iter().collect();
         powers.sort_by(|a, b| b.1.partial_cmp(a.1).unwrap());
         let top: Vec<String> = powers.iter().take(5)
@@ -1478,7 +1777,7 @@ pub fn snapshot_detailed_json(agg: &Aggregator, seq: u64, lines_per_sec: f64) ->
     for (i, p) in players.iter().enumerate() {
         if i > 0 { detail_players.push(','); }
         let duration = (p.last_t - p.first_t).max(0.0);
-        let (ic, enc_count) = in_combat.get(&p.name).copied().unwrap_or((0.0, 0));
+        let (ic, enc_count) = in_combat.get(&p.key()).copied().unwrap_or((0.0, 0));
         let mut class_input: Vec<(String, f64)> =
             p.power_stats.iter().map(|(n, s)| (n.clone(), s.damage)).collect();
         class_input.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap());
@@ -1520,6 +1819,20 @@ pub fn snapshot_detailed_json(agg: &Aggregator, seq: u64, lines_per_sec: f64) ->
         let timeline_json: Vec<String> = (0..n_buckets)
             .map(|b| format!("{:.0}", p.timeline.get(b).copied().unwrap_or(0.0) / 5.0))
             .collect();
+        let incoming_timeline_json: Vec<String> = (0..n_buckets)
+            .map(|b| format!("{:.0}", p.incoming_timeline.get(b).copied().unwrap_or(0.0) / 5.0))
+            .collect();
+        let raw_hits_json: Vec<String> = p
+            .raw_hits
+            .iter()
+            .map(|h| {
+                format!(
+                    "{{\"t_rel\":{:.1},\"power\":\"{}\",\"target\":\"{}\",\"damage\":{:.0},\"base\":{:.0},\"crit\":{},\"flank\":{},\"deflected\":{}}}",
+                    h.t - first_t, json_esc(&h.power), json_esc(&h.target), h.applied, h.base,
+                    h.crit, h.flank, h.deflected
+                )
+            })
+            .collect();
         let activations_json: Vec<String> = p
             .activations
             .iter()
@@ -1532,8 +1845,19 @@ pub fn snapshot_detailed_json(agg: &Aggregator, seq: u64, lines_per_sec: f64) ->
             })
             .collect();
 
+        let amount_json = |evs: &[AmountEvent]| -> Vec<String> {
+            evs.iter().map(|e| format!(
+                "{{\"t_rel\":{:.1},\"power\":\"{}\",\"amount\":{:.0}}}",
+                e.t - first_t, json_esc(&e.power), e.amount)).collect()
+        };
+        let heal_events_json = amount_json(&p.heal_events);
+        let shield_events_json = amount_json(&p.shield_events);
+        let taken_events_json: Vec<String> = p.taken_events.iter().map(|e| format!(
+            "{{\"t_rel\":{:.1},\"source\":\"{}\",\"power\":\"{}\",\"type\":\"{}\",\"amount\":{:.0}}}",
+            e.t - first_t, json_esc(&e.source), json_esc(&e.power),
+            json_esc(&e.kind), e.amount)).collect();
         detail_players.push_str(&format!(
-            "{{\"name\":\"{}\",\"handle\":\"{}\",\"class\":\"{}\",\"damage\":{:.0},\"dps\":{:.0},\"combat_dps\":{:.0},\"duration_s\":{:.1},\"in_combat_s\":{:.1},\"hits\":{},\"crit_rate\":{:.4},\"ca_rate\":{:.4},\"avg_mult\":{:.4},\"max_hit\":{:.0},\"max_hit_power\":\"{}\",\"healing\":{:.0},\"incoming\":{:.0},\"shielded\":{:.0},\"deaths\":{},\"kills\":{},\"encounters\":{},\"powers\":{},\"healing_powers\":{},\"taken_by_source\":[{}],\"taken_by_type\":[{}],\"shielding_powers\":{},\"death_log\":[{}],\"timeline\":[{}],\"activations\":[{}]}}",
+            "{{\"name\":\"{}\",\"handle\":\"{}\",\"class\":\"{}\",\"damage\":{:.0},\"dps\":{:.0},\"combat_dps\":{:.0},\"duration_s\":{:.1},\"in_combat_s\":{:.1},\"hits\":{},\"crit_rate\":{:.4},\"ca_rate\":{:.4},\"avg_mult\":{:.4},\"max_hit\":{:.0},\"max_hit_power\":\"{}\",\"healing\":{:.0},\"incoming\":{:.0},\"shielded\":{:.0},\"deaths\":{},\"kills\":{},\"encounters\":{},\"powers\":{},\"healing_powers\":{},\"taken_by_source\":[{}],\"taken_by_type\":[{}],\"shielding_powers\":{},\"death_log\":[{}],\"timeline\":[{}],\"incoming_timeline\":[{}],\"raw_hits\":[{}],\"activations\":[{}],\"heal_events\":[{}],\"shield_events\":[{}],\"taken_events\":[{}],\"rescope_exact\":{},\"dropped_events\":{{\"raw_hits\":{},\"activations\":{},\"amount\":{}}}}}",
             json_esc(&p.name),
             json_esc(&p.handle),
             powerdb::class_for_powers(&class_input),
@@ -1561,7 +1885,14 @@ pub fn snapshot_detailed_json(agg: &Aggregator, seq: u64, lines_per_sec: f64) ->
             amount_powers_json(&p.shielding_powers),
             death_json.join(","),
             timeline_json.join(","),
-            activations_json.join(",")
+            incoming_timeline_json.join(","),
+            raw_hits_json.join(","),
+            activations_json.join(","),
+            heal_events_json.join(","),
+            shield_events_json.join(","),
+            taken_events_json.join(","),
+            p.rescope_exact(), p.raw_hits_dropped, p.activations_dropped,
+            p.amount_events_dropped
         ));
     }
 
@@ -1570,10 +1901,10 @@ pub fn snapshot_detailed_json(agg: &Aggregator, seq: u64, lines_per_sec: f64) ->
     pet_rows.sort_by(|a, b| b.1.damage.partial_cmp(&a.1.damage).unwrap());
     let pets_json: Vec<String> = pet_rows
         .iter()
-        .map(|((owner, name), s)| {
+        .map(|((_owner, name), s)| {
             format!(
-                "{{\"owner\":\"{}\",\"name\":\"{}\",\"damage\":{:.0},\"hits\":{},\"crit_rate\":{:.4},\"ca_rate\":{:.4},\"duration_s\":{:.1},\"max_hit\":{:.0},\"powers\":{}}}",
-                json_esc(owner), json_esc(name), s.damage, s.hits,
+                "{{\"owner\":\"{}\",\"owner_handle\":\"{}\",\"name\":\"{}\",\"damage\":{:.0},\"hits\":{},\"crit_rate\":{:.4},\"ca_rate\":{:.4},\"duration_s\":{:.1},\"max_hit\":{:.0},\"powers\":{}}}",
+                json_esc(&s.owner_name), json_esc(&s.owner_handle), json_esc(name), s.damage, s.hits,
                 rate(s.crits, s.hits), rate(s.flanks, s.hits),
                 (s.last_t - s.first_t).max(0.0), s.max_hit,
                 powers_json(&s.powers, true)
@@ -1582,10 +1913,10 @@ pub fn snapshot_detailed_json(agg: &Aggregator, seq: u64, lines_per_sec: f64) ->
         .collect();
     let pet_attr_json: Vec<String> = pet_rows
         .iter()
-        .map(|((owner, name), s)| {
+        .map(|((_owner, name), s)| {
             format!(
-                "{{\"owner\":\"{}\",\"pet\":\"{}\",\"damage\":{:.0},\"hits\":{}}}",
-                json_esc(owner), json_esc(name), s.damage, s.hits
+                "{{\"owner\":\"{}\",\"owner_handle\":\"{}\",\"pet\":\"{}\",\"damage\":{:.0},\"hits\":{}}}",
+                json_esc(&s.owner_name), json_esc(&s.owner_handle), json_esc(name), s.damage, s.hits
             )
         })
         .collect();
@@ -1622,11 +1953,25 @@ pub fn snapshot_detailed_json(agg: &Aggregator, seq: u64, lines_per_sec: f64) ->
         rows.sort_by(|a, b| b.1.damage.partial_cmp(&a.1.damage).unwrap());
         let rows_json: Vec<String> = rows
             .iter()
-            .map(|(name, ep)| {
+            .map(|(_key, ep)| {
+                let mut ts: Vec<_> = ep.taken_by_source.iter().collect();
+                ts.sort_by(|a, b| b.1.damage.partial_cmp(&a.1.damage).unwrap());
+                let ts_json: Vec<String> = ts.iter().map(|((source, power), st)| format!(
+                    "{{\"source\":\"{}\",\"power\":\"{}\",\"hits\":{},\"damage\":{:.0},\"max\":{:.0}}}",
+                    json_esc(source), json_esc(power), st.hits, st.damage, st.max)).collect();
+                let mut tt: Vec<_> = ep.taken_by_type.iter().collect();
+                tt.sort_by(|a, b| b.1.damage.partial_cmp(&a.1.damage).unwrap());
+                let tt_json: Vec<String> = tt.iter().map(|(kind, st)| format!(
+                    "{{\"type\":\"{}\",\"hits\":{},\"damage\":{:.0},\"max\":{:.0}}}",
+                    json_esc(kind), st.hits, st.damage, st.max)).collect();
                 format!(
-                    "{{\"name\":\"{}\",\"damage\":{:.0},\"hits\":{},\"crits\":{},\"flanks\":{},\"healing\":{:.0},\"deaths\":{},\"powers\":{}}}",
-                    json_esc(name), ep.damage, ep.hits, ep.crits, ep.flanks,
-                    ep.healing, ep.deaths, powers_json(&ep.powers, false)
+                    "{{\"name\":\"{}\",\"handle\":\"{}\",\"damage\":{:.0},\"hits\":{},\"crits\":{},\"flanks\":{},\"healing\":{:.0},\"shielded\":{:.0},\"incoming\":{:.0},\"deaths\":{},\"powers\":{},\"healing_powers\":{},\"shielding_powers\":{},\"taken_by_source\":[{}],\"taken_by_type\":[{}]}}",
+                    json_esc(&ep.name), json_esc(&ep.handle), ep.damage, ep.hits,
+                    ep.crits, ep.flanks, ep.healing, ep.shielded, ep.incoming,
+                    ep.deaths, powers_json(&ep.powers, false),
+                    amount_powers_json(&ep.healing_powers),
+                    amount_powers_json(&ep.shielding_powers),
+                    ts_json.join(","), tt_json.join(",")
                 )
             })
             .collect();
@@ -1675,7 +2020,7 @@ pub fn diagnostics_bundle_json(agg: &Aggregator) -> String {
         "{{\"kind\":\"dpspulse-diagnostics-bundle\",\"snapshot\":{},\"registry_note\":\"{}\"}}",
         snapshot_detailed_json(agg, 0, 0.0),
         json_esc(
-            "detail.entities counts counted-damage hits per target name;              encounter outcome/player_deaths/boss_killed are inferred from Kill-flag              events in [start, end+5s] (no explicit encounter-end record in the log);              debuff windows are not in the log and any shown are a multiplier              approximation (debuff_windows_approx); combat_dps = damage / player              in-combat encounter time, span fallback when in no encounter."
+            "detail.entities counts counted-damage hits per target name;              encounter outcome/player_deaths/boss_killed are inferred from Kill-flag              events in [start, end+5s] (no explicit encounter-end record in the log);              player identity is name+handle; healing/taken/shielding carry timestamps for exact focus rescope until per-player caps overflow (dropped_events); debuff windows are not in the log and any shown are a multiplier              approximation (debuff_windows_approx); combat_dps = damage / player              in-combat encounter time, span fallback when in no encounter."
         )
     )
 }

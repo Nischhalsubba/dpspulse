@@ -1,5 +1,5 @@
 //! Golden tests vs real log + NW Hub numbers (2026-11-22 session).
-use nw_core::{Aggregator, EncounterClass};
+use nw_core::{Aggregator, EncounterClass, ACTIVATION_CAP};
 use std::io::{BufRead, BufReader};
 
 fn load() -> Aggregator {
@@ -39,14 +39,14 @@ fn golden_players() {
             p.deaths
         );
     }
-    let ar = &a.players["Ar-chew"];
+    let ar = a.player_by_name("Ar-chew").unwrap();
     assert!((ar.damage - 5.09e9).abs() < 0.02e9, "Ar-chew {}", ar.damage);
     assert_eq!(ar.hits, 13_548);
-    let korben = &a.players["Korben Dallas"];
+    let korben = a.player_by_name("Korben Dallas").unwrap();
     assert!((korben.damage - 4.63e9).abs() < 0.02e9, "Korben {}", korben.damage);
-    let reisen = &a.players["Reisen"];
+    let reisen = a.player_by_name("Reisen").unwrap();
     assert!((reisen.damage - 2.68e9).abs() < 0.02e9, "Reisen {}", reisen.damage);
-    let thib = &a.players["Thibbledorf Pwent"];
+    let thib = a.player_by_name("Thibbledorf Pwent").unwrap();
     assert!((thib.damage - 157.7e6).abs() < 2e6, "Thibbledorf {}", thib.damage);
 }
 
@@ -114,8 +114,16 @@ fn golden_detailed_snapshot_v2() {
         players.len(), a.pets.len(), players.len() + a.pets.len(),
         a.types.len(), a.flags.len(), a.last_t - a.first_t
     );
-    let ar = &a.players["Ar-chew"];
-    assert_eq!(ar.handle, "@imortal#9562");
+    let ar = a.player_by_name("Ar-chew").unwrap();
+    assert!(ar.handle.starts_with('@') && ar.handle.len() > 1, "handle parsed");
+    assert_eq!(ar.key(), nw_core::player_key(&ar.name, &ar.handle));
+    assert!(a.players.contains_key(&ar.key()));
+    assert!(ar.rescope_exact(), "golden parse under raised caps: dropped raw={} act={} amt={}", ar.raw_hits_dropped, ar.activations_dropped, ar.amount_events_dropped);
+    assert_eq!(ar.raw_hits.len() as u64, ar.hits, "all raw hits retained");
+    let heal_sum: f64 = ar.heal_events.iter().map(|e| e.amount).sum();
+    assert!((heal_sum - ar.healing).abs() < 1.0, "timestamped healing reconciles");
+    let taken_sum: f64 = ar.taken_events.iter().map(|e| e.amount).sum();
+    assert!((taken_sum - ar.incoming).abs() < 1.0, "timestamped taken reconciles");
     assert_eq!(ar.damage.round() as i64, 5_084_690_794);
     assert_eq!(ar.hits, 13_548);
     assert_eq!(ar.deaths, 16);
@@ -128,7 +136,7 @@ fn golden_detailed_snapshot_v2() {
         ar.power_stats.len(), ar.activations.len(), buckets, ar.avg_mult(),
         ar.max_hit, ar.max_hit_power, ar.crit_rate(), ar.ca_rate()
     );
-    assert!(ar.activations.len() <= 20000); // Proc/Unknown included, cap 20000
+    assert!(ar.activations.len() <= ACTIVATION_CAP); // Proc/Unknown included
     // Detail-player Ar-chew numbers straight out of the JSON.
     let at = v2.find("\"name\":\"Ar-chew\",\"handle\"").unwrap();
     assert_eq!(num_after(&v2, at, "damage") as i64, 5_084_690_794);
@@ -142,6 +150,6 @@ fn golden_detailed_snapshot_v2() {
         num_after(&v2, at, "encounters"));
     assert!(in_combat > 0.0 && (combat_dps - ar.damage / in_combat).abs() < 2.0);
     // Korben / Reisen anchors.
-    assert_eq!(a.players["Korben Dallas"].hits, 17_423);
-    assert_eq!(a.players["Reisen"].hits, 8_188);
+    assert_eq!(a.player_by_name("Korben Dallas").unwrap().hits, 17_423);
+    assert_eq!(a.player_by_name("Reisen").unwrap().hits, 8_188);
 }

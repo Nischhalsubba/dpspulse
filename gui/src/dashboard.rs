@@ -138,6 +138,9 @@ pub struct DashState {
     pub enc_class_filter: Option<&'static str>,
     pub mob_query: String,
     pub expanded_enc: Option<usize>,
+    // left-nav accordion open groups + player-detail section filter
+    pub nav_open: HashSet<&'static str>,
+    pub detail_section: Option<&'static str>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -180,7 +183,9 @@ impl Default for DashState {
         compare_act_cat: None, detail_more: false, timeline_buffs: false,
         timeline_chip: "All", dmg_cat_filter: None, drill_power: None,
         timing_include_encounter: false, enc_class_filter: None,
-        mob_query: String::new(), expanded_enc: None } }
+        mob_query: String::new(), expanded_enc: None,
+        nav_open: ["Parse", "Players"].into_iter().collect(),
+        detail_section: None } }
 }
 
 /// Owned snapshot cloned from the aggregator (lock held only for the clone).
@@ -227,7 +232,7 @@ impl Snap {
             .map(|(k, v)| (k.clone(), *v)).collect();
         entity_counts.sort_by(|a, b| b.1.cmp(&a.1));
         let combat_time_by_player = players.iter().map(|pl| {
-            (pl.name.clone(), player_combat_time(pl, &encounters))
+            (pl.key(), player_combat_time(pl, &encounters))
         }).collect();
         Self { players, encounters, parsed: agg.parsed, dropped: agg.dropped,
             types, flags, dropped_samples: agg.dropped_samples.clone(), pets,
@@ -252,7 +257,7 @@ impl Snap {
     /// Combat DPS for one player: damage / that player's in-combat
     /// encounter time (COMBAT_DPS_LABEL everywhere).
     pub fn combat_dps_player(&self, p: &PlayerStats) -> f64 {
-        let t = self.combat_time_by_player.get(&p.name).cloned()
+        let t = self.combat_time_by_player.get(&p.key()).cloned()
             .filter(|t| *t > 0.0).unwrap_or_else(|| self.combat_time());
         if t > 0.0 { p.damage / t } else { 0.0 }
     }
@@ -340,10 +345,11 @@ pub fn focus_windows(snap: &Snap, focus_enc: Option<usize>,
     focus_enc.and_then(|i| snap.encounters.get(i)).map(|e| vec![(e.start, e.end)])
 }
 /// Rescope one player to time windows. Exact for damage/powers/hits/
-/// deaths/timeline from raw hits + activations; healing/shielding/taken
-/// breakdowns carry no timestamps in core, so they stay whole-parse and
-/// the UI labels that honestly. `enc` (archived EncPlayer) overrides
-/// damage/powers/healing/deaths exactly when present.
+/// deaths/timeline from raw hits + activations AND for healing/
+/// shielding/taken totals + breakdowns from timestamped core events
+/// (approx only when a per-player cap overflowed — see
+/// `PlayerStats::rescope_exact`). `enc` (archived EncPlayer) overrides
+/// every aggregate exactly when present.
 pub fn scope_player(p: &PlayerStats, windows: Option<&[(f64, f64)]>,
                     enc: Option<&EncPlayer>) -> PlayerStats {
     let Some(windows) = windows else { return p.clone() };
@@ -352,12 +358,41 @@ pub fn scope_player(p: &PlayerStats, windows: Option<&[(f64, f64)]>,
     out.raw_hits.retain(|h| in_windows(h.t, windows));
     out.death_log.retain(|(t, _)| in_windows(*t, windows));
     out.deaths = out.death_log.len() as u64;
+    out.heal_events.retain(|e| in_windows(e.t, windows));
+    out.shield_events.retain(|e| in_windows(e.t, windows));
+    out.taken_events.retain(|e| in_windows(e.t, windows));
+    out.healing = out.heal_events.iter().map(|e| e.amount).sum();
+    out.shielded = out.shield_events.iter().map(|e| e.amount).sum();
+    out.incoming = out.taken_events.iter().map(|e| e.amount).sum();
+    out.healing_powers.clear();
+    for e in &out.heal_events {
+        let st = out.healing_powers.entry(e.power.clone()).or_default();
+        st.amount += e.amount; st.hits += 1; st.max = st.max.max(e.amount);
+    }
+    out.shielding_powers.clear();
+    for e in &out.shield_events {
+        let st = out.shielding_powers.entry(e.power.clone()).or_default();
+        st.amount += e.amount; st.hits += 1; st.max = st.max.max(e.amount);
+    }
+    out.taken_by_source.clear();
+    out.taken_by_type.clear();
+    for e in &out.taken_events {
+        let st = out.taken_by_source.entry((e.source.clone(), e.power.clone())).or_default();
+        st.damage += e.amount; st.hits += 1; st.max = st.max.max(e.amount);
+        let st = out.taken_by_type.entry(e.kind.clone()).or_default();
+        st.damage += e.amount; st.hits += 1; st.max = st.max.max(e.amount);
+    }
     // timeline/incoming buckets are rescoped by the caller via
     // scope_timeline (bucket origin = snap.first_t).
     if let Some(enc) = enc {
         out.damage = enc.damage; out.hits = enc.hits;
         out.crits = enc.crits; out.flanks = enc.flanks;
         out.healing = enc.healing; out.deaths = enc.deaths;
+        out.shielded = enc.shielded; out.incoming = enc.incoming;
+        out.healing_powers = enc.healing_powers.clone();
+        out.shielding_powers = enc.shielding_powers.clone();
+        out.taken_by_source = enc.taken_by_source.clone();
+        out.taken_by_type = enc.taken_by_type.clone();
         out.power_stats = enc.powers.clone();
         out.max_hit = enc.powers.values().map(|s| s.max).fold(0.0, f64::max);
         return out;
@@ -425,8 +460,8 @@ pub fn split_pet_rows(snap: &Snap) -> Vec<(bool, String, String, f64, u64)> {
         e.0 += s.damage; e.1 += s.hits;
     }
     let mut rows: Vec<(bool, String, String, f64, u64)> = snap.players.iter().map(|p| {
-        let (pd, ph) = pet_by_owner.get(p.name.as_str()).cloned().unwrap_or((0.0, 0));
-        (false, p.name.clone(), p.name.clone(),
+        let (pd, ph) = pet_by_owner.get(p.key().as_str()).cloned().unwrap_or((0.0, 0));
+        (false, p.key(), p.name.clone(),
          (p.damage - pd).max(0.0), p.hits.saturating_sub(ph))
     }).collect();
     for ((owner, pet), s) in &snap.pets {
@@ -620,7 +655,7 @@ pub fn players_csv(snap: &Snap) -> String {
     s
 }
 pub fn compare_csv(snap: &Snap, selected: &HashSet<String>) -> String {
-    let chosen: Vec<&PlayerStats> = snap.players.iter().filter(|p| selected.contains(&p.name)).collect();
+    let chosen: Vec<&PlayerStats> = snap.players.iter().filter(|p| selected.contains(&p.key())).collect();
     let mut s = String::from(PLAYERS_CSV_HEADER); s.push('\n');
     for p in &chosen { s.push_str(&player_csv_row(snap, p)); s.push('\n'); }
     s.push_str("\nCategory");
@@ -685,6 +720,35 @@ fn do_export(st: &mut DashState, file_name: &str, contents: &str) {
     }
 }
 
+/// Two-letter initials for the icon fallback tile.
+pub fn initials(label: &str) -> String {
+    let mut words = label.split_whitespace().filter(|w| w.chars().next().is_some_and(|c| c.is_alphanumeric()));
+    match (words.next(), words.next()) {
+        (Some(a), Some(b)) => format!("{}{}",
+            a.chars().next().unwrap().to_uppercase(),
+            b.chars().next().unwrap().to_uppercase()),
+        (Some(a), None) => a.chars().take(2).collect::<String>().to_uppercase(),
+        _ => "?".to_string(),
+    }
+}
+/// Powers present in the parse with no icon art in the pack (initials
+/// fallback), damage-desc: (power, category, hits, damage). The explicit
+/// fallback list Diagnostics shows; empty = full icon coverage.
+pub fn power_icon_fallbacks(snap: &Snap) -> Vec<(String, &'static str, u64, f64)> {
+    let mut m: HashMap<String, (&'static str, u64, f64)> = HashMap::new();
+    for pl in &snap.players {
+        for (name, st) in &pl.power_stats {
+            if crate::icons::has_icon(&format!("powers-{}", norm(name))) { continue; }
+            let e = m.entry(name.clone())
+                .or_insert((powerdb::category(name, st.pet()), 0, 0.0));
+            e.1 += st.hits; e.2 += st.damage;
+        }
+    }
+    let mut v: Vec<_> = m.into_iter().map(|(n, (c, h, d))| (n, c, h, d)).collect();
+    v.sort_by(|a, b| b.3.partial_cmp(&a.3).unwrap_or(std::cmp::Ordering::Equal));
+    v
+}
+
 // ---------- icons ----------
 fn decode_png(bytes: &[u8]) -> Option<egui::ColorImage> {
     let decoder = png::Decoder::new(std::io::Cursor::new(bytes));
@@ -719,23 +783,28 @@ impl DashState {
         }
         self.textures.get(key).and_then(|t| t.as_ref()).map(|t| t.id())
     }
-    fn icon(&mut self, ui: &mut egui::Ui, key: &str, size: f32) {
+    fn icon(&mut self, ui: &mut egui::Ui, key: &str, size: f32, label: &str) {
         let _ = self.icon_texture(ui, key);
         match self.textures.get(key).and_then(|t| t.as_ref()) {
             Some(t) => { ui.add(egui::Image::new((t.id(), egui::vec2(size, size))).corner_radius(6)); }
             None => {
-                let (rect, _) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
+                // Initials fallback (no wiki art in pack for this power):
+                // honest placeholder, listed in Diagnostics fallback list.
+                let (rect, resp) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
                 ui.painter().rect_filled(rect, 6.0, th_sel_bg());
+                ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER,
+                    initials(label), egui::FontId::proportional(size * 0.38), th_muted());
+                resp.on_hover_text(format!("{label} (initials fallback — no icon in pack)"));
             }
         }
     }
     fn power_icon(&mut self, ui: &mut egui::Ui, power: &str) {
         let key = format!("powers-{}", norm(power));
-        self.icon(ui, &key, 28.0);
+        self.icon(ui, &key, 28.0, power);
     }
     fn class_icon(&mut self, ui: &mut egui::Ui, class: &str) {
         let key = format!("classes-{}", norm(class));
-        self.icon(ui, &key, 28.0);
+        self.icon(ui, &key, 28.0, class);
     }
 
     /// Streaming build-in progress for the next card (staggered).
@@ -1174,6 +1243,130 @@ fn focus_chips(ui: &mut egui::Ui, snap: &Snap, focus: &mut Option<usize>,
     });
 }
 
+// ---------- left-nav accordion (NW Hub tree, pure model + render) ----------
+pub const DETAIL_SECTIONS: [&str; 10] = ["Overview", "Timeline & Powers",
+    "Damage Out", "Deaths", "Healing", "Damage Taken", "Shielding",
+    "Timing", "Positioning", "Other"];
+pub fn detail_visible(selected: Option<&str>, section: &str) -> bool {
+    selected.is_none() || selected == Some(section)
+}
+pub fn detail_any_visible(selected: Option<&str>, sections: &[&str]) -> bool {
+    selected.is_none() || sections.contains(&selected.unwrap())
+}
+#[derive(Debug, Clone, PartialEq)]
+pub enum NavAction {
+    Tab(Tab), Player(String), Section(Option<&'static str>),
+    EncounterFilter(usize), ToggleSplitPets, ClearEncFilter,
+}
+#[derive(Debug, Clone, PartialEq)]
+pub struct NavItem { pub label: String, pub action: NavAction, pub selected: bool }
+#[derive(Debug, Clone, PartialEq)]
+pub struct NavGroup { pub title: &'static str, pub items: Vec<NavItem> }
+/// Full NW Hub left-nav tree: Parse / Players (every player, name+handle)
+/// / Player detail sections (when a player is open) / Encounters (boss
+/// filter toggles) / Log. Pure + tested; render only applies actions.
+pub fn nav_model(snap: &Snap, st: &DashState) -> Vec<NavGroup> {
+    let item = |label: String, action: NavAction, selected: bool|
+        NavItem { label, action, selected };
+    let mut groups = vec![
+        NavGroup { title: "Parse", items: vec![
+            item("Dashboard".into(), NavAction::Tab(Tab::Dashboard), st.tab == Tab::Dashboard),
+            item(format!("Players ({})", snap.players.len()), NavAction::Tab(Tab::Players),
+                 st.tab == Tab::Players && st.selected_player.is_none()),
+            item("Compare Players".into(), NavAction::Tab(Tab::Compare), st.tab == Tab::Compare),
+            item("Party Rotation".into(), NavAction::Tab(Tab::Rotation), st.tab == Tab::Rotation),
+        ]},
+        NavGroup { title: "Players", items: snap.players.iter().map(|pl| {
+            let label = if pl.handle.is_empty() { pl.name.clone() }
+                        else { format!("{} {}", pl.name, pl.handle) };
+            item(format!("{label} · {}", fmt_short(pl.damage)),
+                 NavAction::Player(pl.key()),
+                 st.selected_player.as_deref() == Some(pl.key().as_str()))
+        }).chain([item(format!("{} Split Pets", if st.split_pets { "☑" } else { "☐" }),
+                       NavAction::ToggleSplitPets, st.split_pets)]).collect() },
+    ];
+    if let Some(key) = &st.selected_player {
+        if let Some(pl) = snap.players.iter().find(|pl| &pl.key() == key) {
+            let mut items = vec![item(format!("{} — all sections", pl.name),
+                NavAction::Section(None), st.detail_section.is_none())];
+            for sec in DETAIL_SECTIONS {
+                items.push(item(sec.to_string(), NavAction::Section(Some(sec)),
+                                st.detail_section == Some(sec)));
+            }
+            groups.push(NavGroup { title: "Player detail", items });
+        }
+    }
+    let mut enc_items = vec![
+        item(format!("Encounters ({})", snap.encounters.len()),
+             NavAction::Tab(Tab::Encounters), st.tab == Tab::Encounters)];
+    for (i, e) in snap.encounters.iter().enumerate() {
+        if e.class != EncounterClass::Boss { continue; }
+        enc_items.push(item(
+            format!("{} 🔥 #{} {}{}", if st.enc_filter.contains(&i) { "☑" } else { "☐" },
+                    i + 1, e.top_target,
+                    if e.extra > 0 { format!(" +{}", e.extra) } else { String::new() }),
+            NavAction::EncounterFilter(i), st.enc_filter.contains(&i)));
+    }
+    if !st.enc_filter.is_empty() {
+        enc_items.push(item("Clear encounter filter".into(),
+                            NavAction::ClearEncFilter, false));
+    }
+    groups.push(NavGroup { title: "Encounters", items: enc_items });
+    groups.push(NavGroup { title: "Log", items: vec![
+        item("Diagnostics".into(), NavAction::Tab(Tab::Diagnostics),
+             st.tab == Tab::Diagnostics),
+    ]});
+    groups
+}
+pub fn nav_toggle(open: &mut HashSet<&'static str>, title: &'static str) {
+    if !open.remove(title) { open.insert(title); }
+}
+fn apply_nav(st: &mut DashState, action: NavAction) {
+    match action {
+        NavAction::Tab(tab) => {
+            st.tab = tab;
+            if tab != Tab::Players { st.selected_player = None; st.selected_pet = None; }
+        }
+        NavAction::Player(key) => {
+            st.tab = Tab::Players; st.selected_pet = None;
+            st.selected_player = Some(key);
+            st.nav_open.insert("Player detail");
+        }
+        NavAction::Section(sec) => {
+            st.detail_section = sec;
+            if sec.is_some() { st.detail_more = true; }
+        }
+        NavAction::EncounterFilter(i) => {
+            if !st.enc_filter.remove(&i) { st.enc_filter.insert(i); }
+        }
+        NavAction::ToggleSplitPets => { st.split_pets = !st.split_pets; st.tab = Tab::Players; }
+        NavAction::ClearEncFilter => st.enc_filter.clear(),
+    }
+}
+fn left_nav(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap) {
+    card_frame(ui, 1.0, |ui| {
+        for group in nav_model(snap, st) {
+            let open = st.nav_open.contains(group.title);
+            let header = egui::Button::new(egui::RichText::new(
+                format!("{} {}", if open { "▾" } else { "▸" }, group.title))
+                .size(13.0).strong().color(th_ink())).frame(false);
+            if ui.add(header).clicked() { nav_toggle(&mut st.nav_open, group.title); }
+            if open {
+                for it in group.items {
+                    let btn = egui::Button::new(egui::RichText::new(&it.label)
+                        .size(12.5).color(if it.selected { ACCENT } else { th_ink() })
+                        .strong()).frame(false);
+                    if ui.add(btn).on_hover_text(&it.label).clicked() {
+                        apply_nav(st, it.action);
+                    }
+                }
+            }
+            ui.add_space(8.0);
+        }
+        muted(ui, "NW Hub left-nav accordion; top tabs stay available.".into());
+    });
+}
+
 pub fn show(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap, live_status: &str) {
     set_dark(st.dark);
     // frame timing for tweens; restart build-in on tab switch / first data
@@ -1202,7 +1395,7 @@ pub fn show(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap, live_status: &st
             .inner_margin(egui::Margin::symmetric(14, 8)).show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label(egui::RichText::new(format!(
-                    "Filtered to {} encounter(s) \u{2014} Players/detail/Compare rescoped by encounter time windows (approx)",
+                    "Filtered to {} encounter(s) \u{2014} Players/detail/Compare rescoped by encounter time windows (exact from timestamped events; approx only past per-player caps)",
                     st.enc_filter.len())).size(12.0).strong().color(th_ink()));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ghost_button(ui, "Clear filter") { st.enc_filter.clear(); }
@@ -1211,31 +1404,10 @@ pub fn show(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap, live_status: &st
         });
         ui.add_space(12.0);
     }
-    // Optional collapsible left-nav rail (accordion alternative to the
-    // top pill tabs, which remain the deliberate default layout).
+    // NW Hub left-nav accordion (full tree; top pill tabs remain).
     if st.left_rail {
         ui.horizontal_top(|ui| {
-            ui.allocate_ui(egui::vec2(188.0, 0.0), |ui| {
-                card_frame(ui, 1.0, |ui| {
-                    caption(ui, "Parse");
-                    for (tab, label) in [(Tab::Players, "Players"),
-                                         (Tab::Compare, "Compare Players"),
-                                         (Tab::Rotation, "Party Rotation")] {
-                        if chip(ui, label, st.tab == tab) { st.tab = tab; }
-                        ui.add_space(4.0);
-                    }
-                    ui.add_space(8.0);
-                    caption(ui, "Log");
-                    for (tab, label) in [(Tab::Encounters, "Encounters"),
-                                         (Tab::Diagnostics, "Diagnostics"),
-                                         (Tab::Dashboard, "Dashboard")] {
-                        if chip(ui, label, st.tab == tab) { st.tab = tab; }
-                        ui.add_space(4.0);
-                    }
-                    ui.add_space(8.0);
-                    muted(ui, "Top tabs stay the default; this rail is the NW Hub left-nav alternative.".into());
-                });
-            });
+            ui.allocate_ui(egui::vec2(236.0, 0.0), |ui| left_nav(ui, st, snap));
             ui.add_space(4.0);
             ui.vertical(|ui| show_tab(ui, st, snap, live_status));
         });
@@ -1251,7 +1423,7 @@ fn show_tab(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap, live_status: &st
             if let Some((owner, pet)) = st.selected_pet.clone() {
                 pet_detail(ui, st, snap, &owner, &pet);
             } else if let Some(name) = st.selected_player.clone() {
-                if let Some(p) = snap.players.iter().find(|p| p.name == name).cloned() {
+                if let Some(p) = snap.players.iter().find(|p| p.key() == name).cloned() {
                     player_detail(ui, st, snap, &p);
                 } else { st.selected_player = None; players(ui, st, snap); }
             } else { players(ui, st, snap); }
@@ -1312,7 +1484,7 @@ fn dashboard(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap, live_status: &s
                     st.class_icon(ui, class);
                     if ui.add(egui::Button::new(egui::RichText::new(&p.name).size(14.0).strong().color(th_ink()))
                         .frame(false)).clicked() {
-                        st.selected_player = Some(p.name.clone()); st.tab = Tab::Players;
+                        st.selected_player = Some(p.key()); st.tab = Tab::Players;
                     }
                     muted(ui, class.to_string());
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1393,7 +1565,7 @@ fn player_row(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap, i: usize, p: &
     np.text(egui::pos2(name_x, rect.top() + 18.0), egui::Align2::LEFT_CENTER,
         &p.name, egui::FontId::proportional(15.0), ACCENT);
     let sub = if p.handle.is_empty() { class.to_string() }
-              else { format!("{class} · @{}", p.handle) };
+              else { format!("{class} · {}", p.handle) };
     np.text(egui::pos2(name_x, rect.top() + 38.0), egui::Align2::LEFT_CENTER,
         sub, egui::FontId::proportional(12.0), th_muted());
     // numeric columns: caption above value, right-aligned in fixed slots
@@ -1436,7 +1608,7 @@ fn players(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap) {
             });
         });
         muted(ui, format!("{COMBAT_DPS_LABEL} (one denominator everywhere native). DPS = damage / wall-clock span incl. idle. Click a player for full attack breakdown.{}",
-            if windows.is_some() { " Encounter filter active: rescoped by time windows (approx)." } else { "" }));
+            if windows.is_some() { " Encounter filter active: rescoped by time windows (exact; approx only past caps)." } else { "" }));
         ui.add_space(8.0);
         ui.horizontal_wrapped(|ui| {
             caption(ui, "Sort");
@@ -1482,7 +1654,7 @@ fn players(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap) {
                         egui::Align2::LEFT_CENTER, format!("\u{1f43e} {name}"),
                         egui::FontId::proportional(14.0), th_ink());
                     np.text(egui::pos2(name_x, rect.top() + 33.0),
-                        egui::Align2::LEFT_CENTER, format!("companion of {owner}"),
+                        egui::Align2::LEFT_CENTER, format!("companion of {}", nw_core::split_player_key(&owner).0),
                         egui::FontId::proportional(12.0), th_muted());
                     for (label, _x0, x1) in &cols {
                         painter.text(egui::pos2(x1 - 8.0, rect.top() + 13.0),
@@ -1502,7 +1674,7 @@ fn players(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap) {
                     if resp.on_hover_text("Open companion detail").clicked() {
                         clicked_pet = Some((owner.clone(), name.clone()));
                     }
-                } else if let Some(pl) = scoped.iter().find(|pl| pl.name == owner) {
+                } else if let Some(pl) = scoped.iter().find(|pl| pl.key() == *owner) {
                     // reduced owner clone for display; click opens the player
                     let mut reduced = pl.clone();
                     let pet_dmg: f64 = snap.pets.iter()
@@ -1527,7 +1699,7 @@ fn players(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap) {
             let mut rows: Vec<PlayerStats> = scoped.clone();
             sort_players(&mut rows, snap, st.sort_key, st.sort_asc);
             for (i, pl) in rows.iter().enumerate() {
-                if player_row(ui, st, snap, i, pl) { clicked = Some(pl.name.clone()); }
+                if player_row(ui, st, snap, i, pl) { clicked = Some(pl.key()); }
                 ui.add_space(2.0);
             }
         }
@@ -1554,7 +1726,7 @@ fn pet_detail(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap,
     ui.horizontal(|ui| {
         if ghost_button(ui, "\u{2190} Players") { st.selected_pet = None; }
         ui.label(egui::RichText::new(format!("\u{1f43e} {pet}")).size(22.0).strong());
-        muted(ui, format!("companion of {owner}"));
+        muted(ui, format!("companion of {}", nw_core::split_player_key(&owner).0));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if ghost_button(ui, "Open owner") {
                 st.selected_pet = None;
@@ -1622,13 +1794,13 @@ fn pet_detail(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap,
 
 fn compare(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap) {
     // Focus chips + encounter multi-filter rescope KPI/category/timeline
-    // by encounter time windows (labelled approx).
+    // by encounter time windows (exact from timestamped events).
     let windows = focus_windows(snap, st.compare_focus_enc, &st.enc_filter);
     let (cmp_focus, cmp_filter_empty) = (st.compare_focus_enc, st.enc_filter.is_empty());
     let scoped_of = |pl: &PlayerStats| -> PlayerStats {
         let enc = if cmp_filter_empty {
             cmp_focus.and_then(|i| snap.enc_players.get(i))
-                .and_then(|m| m.get(&pl.name))
+                .and_then(|m| m.get(&pl.key()))
         } else { None };
         let mut out = scope_player(pl, windows.as_deref(), enc);
         if let Some(w) = &windows {
@@ -1652,13 +1824,13 @@ fn compare(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap) {
         ui.add_space(8.0);
         focus_chips(ui, snap, &mut st.compare_focus_enc, &mut st.compare_show_non_boss);
         if windows.is_some() {
-            muted(ui, "Focus active: KPI / category / timeline rescoped by encounter time windows (approx).".into());
+            muted(ui, "Focus active: KPI / category / timeline / healing / taken / shielding rescoped by encounter time windows (exact from timestamped events; approx only past per-player caps).".into());
         }
         muted(ui, COMBAT_DPS_LABEL.into());
         ui.add_space(10.0);
         for (i, pl) in snap.players.iter().enumerate() {
             let p = scoped_of(pl);
-            let selected = st.compare.contains(&pl.name);
+            let selected = st.compare.contains(&pl.key());
             let width = ui.available_width();
             let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, 46.0), egui::Sense::click());
             let bg = if selected { th_sel_bg() }
@@ -1676,20 +1848,20 @@ fn compare(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap) {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     muted(ui, format!("Crit {:.1}% · CA {:.1}%", p.crit_rate() * 100.0, p.ca_rate() * 100.0));
                     ui.label(egui::RichText::new(format!("{} Combat DPS",
-                        fmt_short(p.damage / snap.player_combat_time_of(&p.name).max(1.0))))
+                        fmt_short(p.damage / snap.player_combat_time_of(&p.key()).max(1.0))))
                         .size(13.0).strong().color(th_ink()));
                     ui.label(egui::RichText::new(fmt_short(p.damage)).size(13.0).color(th_ink()));
                 });
             });
             if resp.clicked() {
-                if selected { st.compare.remove(&pl.name); } else { st.compare.insert(pl.name.clone()); }
+                if selected { st.compare.remove(&pl.key()); } else { st.compare.insert(pl.key()); }
             }
             ui.add_space(2.0);
         }
         if snap.players.is_empty() { muted(ui, "Waiting for combat — players appear here live.".into()); }
     });
     let chosen: Vec<PlayerStats> = snap.players.iter()
-        .filter(|pl| st.compare.contains(&pl.name)).map(|pl| scoped_of(pl)).collect();
+        .filter(|pl| st.compare.contains(&pl.key())).map(|pl| scoped_of(pl)).collect();
     if chosen.len() < 2 {
         ui.add_space(16.0);
         card_frame(ui, st.card_progress(), |ui| {
@@ -1719,7 +1891,7 @@ fn compare(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap) {
                         ui.add_space(8.0);
                         for (label, value) in [
                             ("DPS", fmt_short(p.damage / span)),
-                            ("Combat DPS", fmt_short(p.damage / snap.player_combat_time_of(&p.name).max(1.0))),
+                            ("Combat DPS", fmt_short(p.damage / snap.player_combat_time_of(&p.key()).max(1.0))),
                             ("Duration", fmt_dur(span)),
                             ("Crit", format!("{:.1}%", p.crit_rate() * 100.0)),
                             ("Flank (CA)", format!("{:.1}%", p.ca_rate() * 100.0)),
@@ -2323,13 +2495,13 @@ fn amount_section(ui: &mut egui::Ui, st: &mut DashState, title: &str,
 
 fn player_detail(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap, orig: &PlayerStats) {
     // Focus rescope: All + boss encounters (+ non-boss), or the encounter
-    // multi-filter. Powers/deaths/timeline exact from raw hits; archived
-    // encounters exact via EncPlayer; healing/taken/shielding breakdowns
-    // have no timestamps in core and stay whole-parse (labelled).
+    // multi-filter. Powers/deaths/timeline/healing/taken/shielding exact
+    // from timestamped core events; archived encounters exact via
+    // EncPlayer aggregates even past the per-player caps.
     let windows = focus_windows(snap, st.focus_enc, &st.enc_filter);
     let enc = if st.enc_filter.is_empty() {
         st.focus_enc.and_then(|i| snap.enc_players.get(i))
-            .and_then(|m| m.get(&orig.name))
+            .and_then(|m| m.get(&orig.key()))
     } else { None };
     let mut scoped = scope_player(orig, windows.as_deref(), enc);
     if let Some(w) = &windows {
@@ -2341,14 +2513,14 @@ fn player_detail(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap, orig: &Play
     let class = class_of(orig);
     let combat_t = match &windows {
         Some(w) => w.iter().map(|(a, b)| (b - a).max(0.0)).sum::<f64>().max(1.0),
-        None => snap.player_combat_time_of(&orig.name).max(1.0),
+        None => snap.player_combat_time_of(&orig.key()).max(1.0),
     };
     ui.horizontal(|ui| {
         if ghost_button(ui, "← Players") { st.selected_player = None; }
         st.class_icon(ui, class);
         ui.label(egui::RichText::new(&p.name).size(22.0).strong().color(th_ink()));
         ui.label(egui::RichText::new(class).size(12.0).color(ACCENT).strong());
-        if !p.handle.is_empty() { muted(ui, format!("@{}", p.handle)); }
+        if !p.handle.is_empty() { muted(ui, p.handle.clone()); }
         if p.deaths > 0 {
             egui::Frame::new().fill(egui::Color32::from_rgb(220, 38, 38))
                 .corner_radius(255).inner_margin(egui::Margin::symmetric(8, 2))
@@ -2378,11 +2550,16 @@ fn player_detail(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap, orig: &Play
     if windows.is_some() {
         muted(ui, if enc.is_some() {
             "Focus active: exact per-encounter aggregates (archived encounter).".into()
+        } else if orig.rescope_exact() {
+            "Focus active: exact rescope by encounter time window (damage, healing, taken, shielding from timestamped events).".into()
         } else {
-            "Focus active: powers/deaths/timeline rescoped by encounter time window (approx; raw hits capped in core); healing/taken/shielding breakdowns stay whole-parse (no timestamps in core).".into()
+            format!("Focus active: rescope approx for drained prefix (cap overflow: {} raw hits, {} activations, {} amount events dropped; archived encounters stay exact).",
+                orig.raw_hits_dropped, orig.activations_dropped, orig.amount_events_dropped)
         });
     }
     ui.add_space(12.0);
+    let progress = st.progress();
+    if detail_visible(st.detail_section, "Overview") {
     ui.columns(5, |cols| {
         st.kpi(&mut cols[0], &format!("pd-dmg-{}", p.name), "Damage", p.damage, fmt_short, "total");
         st.kpi(&mut cols[1], &format!("pd-cdps-{}", p.name), "Combat DPS",
@@ -2400,7 +2577,6 @@ fn player_detail(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap, orig: &Play
                |v| format!("{v:.0}"), &format!("{} kills", p.kills));
     });
     ui.add_space(16.0);
-    let progress = st.progress();
     ui.columns(2, |cols| {
         card_frame(&mut cols[0], st.card_progress(), |ui| {
             heading(ui, "Category share");
@@ -2438,6 +2614,8 @@ fn player_detail(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap, orig: &Play
         }
         if top.is_empty() { muted(ui, "No powers yet".into()); }
     });
+    }
+    if detail_visible(st.detail_section, "Damage Out") {
     ui.add_space(16.0);
     // Damage Out — category click-filter, row tooltip, raw-hits drilldown
     card_frame(ui, st.card_progress(), |ui| {
@@ -2507,6 +2685,8 @@ fn player_detail(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap, orig: &Play
             fmt_full(p.hits as f64), fmt_short(p.damage), p.crit_rate() * 100.0,
             p.ca_rate() * 100.0, fmt_short(p.max_hit), p.max_hit_power));
     });
+    }
+    if detail_visible(st.detail_section, "Timeline & Powers") {
     ui.add_space(16.0);
     // Timeline & Powers: DPS|Buffs(approx), full activations, heatmap,
     // usage frequency, raw-hits drilldown.
@@ -2662,6 +2842,8 @@ fn player_detail(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap, orig: &Play
             if hits.is_empty() { muted(ui, "No raw hits for this power in scope".into()); }
         }
     });
+    }
+    if detail_visible(st.detail_section, "Deaths") {
     ui.add_space(16.0);
     // Deaths (core section, always visible): badge + incoming + log
     card_frame(ui, st.card_progress(), |ui| {
@@ -2686,15 +2868,17 @@ fn player_detail(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap, orig: &Play
             muted(ui, format!("☠ {} — killed by {}", fmt_dur(t - snap.first_t), killer));
         }
     });
+    }
     // Fewer-tabs: Healing/Taken/Shielding/Timing/Positioning/Other hide
     // behind "+7 more" (with Diagnostics, the 7 hidden NW Hub tabs).
-    if st.fewer_tabs && !st.detail_more {
+    if st.fewer_tabs && !st.detail_more && st.detail_section.is_none() {
         ui.add_space(16.0);
         if chip(ui, "+7 more (Healing, Damage Taken, Shielding, Timing, Positioning, Other, Diagnostics)", false) {
             st.detail_more = true;
         }
         return;
     }
+    if detail_visible(st.detail_section, "Timing") {
     ui.add_space(16.0);
     // Timing: +/-15s approx debuff-window analysis
     let debuff_windows = nw_core::debuff_windows_approx(&p.activations);
@@ -2751,6 +2935,8 @@ fn player_detail(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap, orig: &Play
             }
         }); });
     });
+    }
+    if detail_visible(st.detail_section, "Positioning") {
     ui.add_space(16.0);
     let pos = positioning(p);
     ui.columns(2, |cols| {
@@ -2806,12 +2992,18 @@ fn player_detail(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap, orig: &Play
             ], 140.0, progress);
         });
     });
+    }
     ui.add_space(16.0);
+    if detail_any_visible(st.detail_section, &["Healing", "Shielding", "Damage Taken", "Other"]) {
     ui.columns(2, |cols| {
         card_frame(&mut cols[0], st.card_progress(), |ui| {
-            amount_section(ui, st, "Healing", &p.healing_powers, p.healing, progress);
-            ui.add_space(16.0);
-            amount_section(ui, st, "Shielding", &p.shielding_powers, p.shielded, progress);
+            if detail_visible(st.detail_section, "Healing") {
+                amount_section(ui, st, "Healing", &p.healing_powers, p.healing, progress);
+                ui.add_space(16.0);
+            }
+            if detail_visible(st.detail_section, "Shielding") {
+                amount_section(ui, st, "Shielding", &p.shielding_powers, p.shielded, progress);
+            }
         });
         card_frame(&mut cols[1], st.card_progress(), |ui| {
             heading(ui, "Damage Taken (by source)");
@@ -2875,6 +3067,7 @@ fn player_detail(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap, orig: &Play
             }
         });
     });
+    }
 }
 
 /// Encounter visibility under class filter + mob-type search (tested).
@@ -2909,7 +3102,7 @@ fn encounters(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap) {
             }
         });
         let segs = segments(snap, st.segment);
-        muted(ui, format!("{} segments · combat {} · check encounters to filter Players/detail/Compare by their time windows (approx) · leave /combatlog 1 on all day, segments stay bounded in RAM",
+        muted(ui, format!("{} segments · combat {} · check encounters to filter Players/detail/Compare by their time windows (exact) · leave /combatlog 1 on all day, segments stay bounded in RAM",
             segs.len(), fmt_dur(snap.combat_time())));
         ui.add_space(10.0);
         if !segs.is_empty() {
@@ -3233,10 +3426,10 @@ fn diagnostics(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap) {
         egui::CollapsingHeader::new("Pet Attribution").show(ui, |ui| {
             if snap.pets.is_empty() { muted(ui, "No companion damage attributed".into()); }
             for ((owner, pet), s) in &snap.pets {
-                let owner_dmg = snap.players.iter().find(|pl| &pl.name == owner)
+                let owner_dmg = snap.players.iter().find(|pl| &pl.key() == owner)
                     .map(|pl| pl.damage).unwrap_or(0.0);
                 ui.horizontal(|ui| {
-                    trunc_label(ui, format!("🐾 {pet} → {owner}"), 12.0, th_ink(), false);
+                    trunc_label(ui, format!("🐾 {pet} → {}", s.owner_name), 12.0, th_ink(), false);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         muted(ui, format!("{:.1}% of owner · {} hits",
                             if owner_dmg > 0.0 { s.damage / owner_dmg * 100.0 } else { 0.0 },
@@ -3245,6 +3438,30 @@ fn diagnostics(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap) {
                     });
                 });
             }
+        });
+        // 9 · Icon / Power-DB Fallbacks
+        egui::CollapsingHeader::new("Icon / Power-DB Fallbacks").show(ui, |ui| {
+            let fallbacks = power_icon_fallbacks(snap);
+            muted(ui, format!("{} icon(s) in pack · {} power(s) in this parse use the initials fallback",
+                crate::icons::INDEX.len(), fallbacks.len()));
+            if fallbacks.is_empty() { muted(ui, "Full icon coverage for this parse".into()); }
+            for (name, cat, hits, dmg) in fallbacks.iter().take(40) {
+                ui.horizontal(|ui| {
+                    st.power_icon(ui, name);
+                    trunc_label(ui, format!("{name} · {cat}"), 12.0, th_ink(), false);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        nowrap(ui, format!("{} hits · {}", fmt_full(*hits as f64), fmt_short(*dmg)),
+                               12.0, th_muted(), false);
+                    });
+                });
+            }
+            let (mut rd, mut ad, mut md) = (0u64, 0u64, 0u64);
+            for pl in &snap.players {
+                rd += pl.raw_hits_dropped; ad += pl.activations_dropped;
+                md += pl.amount_events_dropped;
+            }
+            muted(ui, format!("Cap overflow (0 = exact rescope): raw hits {rd} · activations {ad} · amount events {md} (caps {}/{}/{} per player)",
+                nw_core::RAW_HIT_CAP, nw_core::ACTIVATION_CAP, nw_core::AMOUNT_EVENT_CAP));
         });
         ui.add_space(12.0);
         muted(ui, "DPSPULSE native Rust dashboard. Icons: Official Neverwinter Wiki game art (Cryptic/Gearbox), unofficial fan tool. Browser opens only when you click Open Web Sync.".into());
@@ -3358,7 +3575,7 @@ mod tests {
         let csv = players_csv(&snap);
         assert!(csv.starts_with(PLAYERS_CSV_HEADER));
         assert!(csv.contains("\"Alpha, One\""), "csv escapes commas: {csv}");
-        let sel: HashSet<String> = ["Alpha, One".to_string(), "Beta".to_string()].into();
+        let sel: HashSet<String> = snap.players.iter().map(|p| p.key()).collect();
         let cmp = compare_csv(&snap, &sel);
         assert!(cmp.contains("Category,\"Alpha, One\",Beta"));
         assert!(cmp.contains("At-Will,600,300"));
@@ -3434,11 +3651,29 @@ mod tests {
                           raw(50.0, "Rapid Strike", 700.0)];
         p.death_log = vec![(6.0, "X".into()), (55.0, "Y".into())];
         p.deaths = 2;
+        p.healing = 900.0; p.shielded = 400.0; p.incoming = 250.0;
+        p.heal_events = vec![
+            nw_core::AmountEvent { t: 5.0, power: "Healing Word".into(), amount: 600.0 },
+            nw_core::AmountEvent { t: 50.0, power: "Healing Word".into(), amount: 300.0 }];
+        p.shield_events = vec![
+            nw_core::AmountEvent { t: 6.0, power: "Astral Shield".into(), amount: 400.0 }];
+        p.taken_events = vec![
+            nw_core::TakenEvent { t: 7.0, source: "Mob".into(), power: "Smash".into(),
+                kind: "Physical".into(), amount: 100.0 },
+            nw_core::TakenEvent { t: 51.0, source: "Mob".into(), power: "Smash".into(),
+                kind: "Physical".into(), amount: 150.0 }];
         let scoped = scope_player(&p, Some(&[(0.0, 10.0)]), None);
         assert_eq!(scoped.damage, 300.0);
         assert_eq!(scoped.hits, 1);
         assert_eq!(scoped.deaths, 1);
         assert_eq!(scoped.power_stats["Rapid Strike"].damage, 300.0);
+        // timestamped heal/shield/taken rescope exactly, not whole-parse
+        assert_eq!(scoped.healing, 600.0);
+        assert_eq!(scoped.healing_powers["Healing Word"].hits, 1);
+        assert_eq!(scoped.shielded, 400.0);
+        assert_eq!(scoped.incoming, 100.0);
+        assert_eq!(scoped.taken_by_source[&("Mob".into(), "Smash".into())].damage, 100.0);
+        assert_eq!(scoped.taken_by_type["Physical"].hits, 1);
         // no windows = whole parse
         assert_eq!(scope_player(&p, None, None).damage, 1000.0);
         assert!(in_windows(5.0, &[(0.0, 10.0)]));
@@ -3450,14 +3685,70 @@ mod tests {
     #[test]
     fn split_pets_reduce_owners_and_interleave() {
         let mut snap = snap_with(vec![player("A", 1000.0), player("B", 500.0)]);
-        snap.pets = vec![(("A".into(), "Companion".into()), nw_core::PetStats {
-            damage: 400.0, hits: 10, ..Default::default() })];
+        snap.pets = vec![((snap.players[0].key(), "Companion".into()), nw_core::PetStats {
+            owner_name: "A".into(), damage: 400.0, hits: 10, ..Default::default() })];
         let rows = split_pet_rows(&snap);
         // A reduced 1000-400=600, B 500, pet 400 interleaved by damage
         assert_eq!(rows.len(), 3);
-        assert_eq!(rows[0], (false, "A".into(), "A".into(), 600.0, 90));
+        assert_eq!(rows[0], (false, snap.players[0].key(), "A".into(), 600.0, 90));
         assert_eq!(rows[1].2, "B");
-        assert_eq!(rows[2], (true, "A".into(), "Companion".into(), 400.0, 10));
+        assert_eq!(rows[2], (true, snap.players[0].key(), "Companion".into(), 400.0, 10));
+    }
+    #[test]
+    fn nav_accordion_model_full_tree() {
+        let mut a = player("Hero", 1000.0); a.handle = "@one".into();
+        let mut b = player("Hero", 500.0); b.handle = "@two".into();
+        let mut snap = snap_with(vec![a, b]);
+        snap.encounters = vec![enc(0.0, 10.0, true), enc(20.0, 30.0, false)];
+        let mut st = DashState::default();
+        let groups = nav_model(&snap, &st);
+        let titles: Vec<_> = groups.iter().map(|g| g.title).collect();
+        assert_eq!(titles, ["Parse", "Players", "Encounters", "Log"]);
+        // same name, different handles: two distinct nav entries/keys
+        let players = &groups[1].items;
+        assert!(players[0].label.contains("Hero @one"));
+        assert!(players[1].label.contains("Hero @two"));
+        assert_ne!(players[0].action, players[1].action);
+        // boss encounter filter item, trash excluded
+        assert!(groups[2].items.iter().any(|i| i.label.contains("🔥 #1")));
+        assert!(!groups[2].items.iter().any(|i| i.label.contains("#2")));
+        // open player -> detail section group with all 10 sections + all
+        apply_nav(&mut st, players[0].action.clone());
+        assert_eq!(st.selected_player.as_deref(), Some(snap.players[0].key().as_str()));
+        let groups = nav_model(&snap, &st);
+        let detail = groups.iter().find(|g| g.title == "Player detail").unwrap();
+        assert_eq!(detail.items.len(), DETAIL_SECTIONS.len() + 1);
+        apply_nav(&mut st, NavAction::Section(Some("Healing")));
+        assert_eq!(st.detail_section, Some("Healing"));
+        assert!(detail_visible(st.detail_section, "Healing"));
+        assert!(!detail_visible(st.detail_section, "Overview"));
+        assert!(detail_any_visible(st.detail_section, &["Healing", "Other"]));
+        // accordion toggle
+        nav_toggle(&mut st.nav_open, "Parse");
+        assert!(!st.nav_open.contains("Parse"));
+        nav_toggle(&mut st.nav_open, "Parse");
+        assert!(st.nav_open.contains("Parse"));
+        // encounter filter toggle + clear item appears
+        apply_nav(&mut st, NavAction::EncounterFilter(0));
+        assert!(st.enc_filter.contains(&0));
+        let groups = nav_model(&snap, &st);
+        assert!(groups.iter().find(|g| g.title == "Encounters").unwrap()
+            .items.iter().any(|i| i.label.contains("Clear")));
+    }
+    #[test]
+    fn icon_initials_and_fallback_list() {
+        assert_eq!(initials("Mark of the Giant Slayer"), "MO");
+        assert_eq!(initials("Smolder"), "SM");
+        assert_eq!(initials(""), "?");
+        let mut p = player("A", 1000.0);
+        p.power_stats.insert("Definitely Not A Real Power".into(),
+            nw_core::PowerStats { damage: 10.0, hits: 3, ..Default::default() });
+        let snap = snap_with(vec![p]);
+        let fb = power_icon_fallbacks(&snap);
+        assert!(fb.iter().any(|(n, c, h, _)| n == "Definitely Not A Real Power"
+            && *c == "Unknown" && *h == 3), "{fb:?}");
+        assert!(!fb.iter().any(|(n, ..)| n == "Rapid Strike")
+            || !crate::icons::has_icon("powers-rapidstrike"));
     }
     #[test]
     fn fewer_tabs_hides_and_expands() {

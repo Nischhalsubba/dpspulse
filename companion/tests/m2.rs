@@ -52,7 +52,7 @@ fn replay_golden_and_ws_snapshots() {
     assert!(snap.contains("\"name\":\"Ar-chew\""), "Ar-chew in snap");
     // extract Ar-chew damage
     let agg = sh.agg.lock().unwrap();
-    let ar = agg.players.get("Ar-chew").unwrap();
+    let ar = agg.player_by_name("Ar-chew").unwrap();
     assert!((ar.damage - 5_085_000_000.0).abs() < 5_000_000.0, "Ar-chew damage {}", ar.damage);
     assert_eq!(ar.hits, 13_548);
     drop(agg);
@@ -82,7 +82,7 @@ fn tail_partial_lines_and_rotation() {
     {
         // Completed partial line was pre-existing: EOF was mid-line, so
         // its remainder is skipped for Live (never double-counted).
-        assert_eq!(sh.history.lock().unwrap().players["Gal"].damage, 1000.0);
+        assert_eq!(sh.history.lock().unwrap().player_by_name("Gal").unwrap().damage, 1000.0);
         assert_eq!(sh.agg.lock().unwrap().parsed, 0);
     }
     stop.store(true, std::sync::atomic::Ordering::SeqCst);
@@ -101,7 +101,7 @@ fn tail_folder_auto_switches_to_new_live_log() {
     let (d, s2, st) = (dir.clone(), sh.clone(), stop.clone());
     let h = std::thread::spawn(move || tail_folder(d, s2, st, true));
     std::thread::sleep(Duration::from_millis(500));
-    assert_eq!(sh.history.lock().unwrap().players["Gal"].damage, 1000.0, "existing latest in History");
+    assert_eq!(sh.history.lock().unwrap().player_by_name("Gal").unwrap().damage, 1000.0, "existing latest in History");
     assert!(sh.agg.lock().unwrap().players.is_empty(), "Live clean at start");
     assert!(sh.status().contains("Recording live"), "status: {}", sh.status());
     // /combatlog 1 creates a NEW file: must reset + record from its first line
@@ -109,12 +109,12 @@ fn tail_folder_auto_switches_to_new_live_log() {
     std::fs::write(&f2, line(700)).unwrap();
     std::thread::sleep(Duration::from_millis(600));
     assert!(sh.log_file.lock().unwrap().contains("01-00-00"), "switched to new log");
-    assert_eq!(sh.agg.lock().unwrap().players["Gal"].damage, 700.0, "fresh session, first line counted");
+    assert_eq!(sh.agg.lock().unwrap().player_by_name("Gal").unwrap().damage, 700.0, "fresh session, first line counted");
     // appended lines tail live
     let mut f = std::fs::OpenOptions::new().append(true).open(&f2).unwrap();
     f.write_all(line(300).as_bytes()).unwrap(); drop(f);
     std::thread::sleep(Duration::from_millis(600));
-    assert_eq!(sh.agg.lock().unwrap().players["Gal"].damage, 1000.0, "appended line tailed live");
+    assert_eq!(sh.agg.lock().unwrap().player_by_name("Gal").unwrap().damage, 1000.0, "appended line tailed live");
     stop.store(true, std::sync::atomic::Ordering::SeqCst);
     h.join().unwrap();
     std::fs::remove_dir_all(&dir).ok();
@@ -138,7 +138,7 @@ fn live_from_now_dummy_starts_zero() {
     let mut f = std::fs::OpenOptions::new().append(true).open(&f1).unwrap();
     f.write_all(line(5000).as_bytes()).unwrap(); drop(f);
     std::thread::sleep(Duration::from_millis(600));
-    assert_eq!(sh.agg.lock().unwrap().players["Gal"].damage, 5000.0, "only new dummy hit counts");
+    assert_eq!(sh.agg.lock().unwrap().player_by_name("Gal").unwrap().damage, 5000.0, "only new dummy hit counts");
     stop.store(true, std::sync::atomic::Ordering::SeqCst);
     h.join().unwrap();
     std::fs::remove_dir_all(&dir).ok();
@@ -158,14 +158,14 @@ fn parse_existing_then_live_both_sessions() {
     let (d, s2, st) = (dir.clone(), sh.clone(), stop.clone());
     let h = std::thread::spawn(move || tail_folder_mode(d, s2, st, StartMode::ParseExistingThenLive));
     std::thread::sleep(Duration::from_millis(700));
-    assert_eq!(sh.history.lock().unwrap().players["Gal"].damage, 1500.0, "old parse in History");
+    assert_eq!(sh.history.lock().unwrap().player_by_name("Gal").unwrap().damage, 1500.0, "old parse in History");
     assert!(sh.agg.lock().unwrap().players.is_empty(), "Live starts 0");
     assert!(sh.history_label().contains("History"));
     let mut f = std::fs::OpenOptions::new().append(true).open(&f1).unwrap();
     f.write_all(line(13, 700).as_bytes()).unwrap(); drop(f);
     std::thread::sleep(Duration::from_millis(700));
-    assert_eq!(sh.agg.lock().unwrap().players["Gal"].damage, 700.0, "live records new only");
-    assert_eq!(sh.history.lock().unwrap().players["Gal"].damage, 1500.0, "history unchanged");
+    assert_eq!(sh.agg.lock().unwrap().player_by_name("Gal").unwrap().damage, 700.0, "live records new only");
+    assert_eq!(sh.history.lock().unwrap().player_by_name("Gal").unwrap().damage, 1500.0, "history unchanged");
     stop.store(true, std::sync::atomic::Ordering::SeqCst);
     h.join().unwrap();
     std::fs::remove_dir_all(&dir).ok();
@@ -187,7 +187,7 @@ fn last_fight_only_history() {
     let n = parse_existing_into_history(&f1, &sh, StartMode::LastFightOnly);
     assert_eq!(n, 2, "only last-fight lines fed");
     let hist = sh.history.lock().unwrap();
-    assert_eq!(hist.players["Gal"].damage, 3500.0);
+    assert_eq!(hist.player_by_name("Gal").unwrap().damage, 3500.0);
     let encs = hist.encounters();
     assert_eq!(encs.len(), 1);
     assert_eq!(encs[0].class_label(), "Boss");
