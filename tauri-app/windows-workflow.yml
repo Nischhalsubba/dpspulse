@@ -24,6 +24,17 @@ jobs:
         env:
           RUSTFLAGS: "-C target-feature=+crt-static"
         run: cargo build --release --manifest-path tauri-app/src-tauri/Cargo.toml --target x86_64-pc-windows-msvc
+      - name: Assert embedded frontend (no localhost devUrl)
+        shell: pwsh
+        run: |
+          $conf = Get-Content tauri-app/src-tauri/tauri.conf.json -Raw
+          if ($conf -match 'devUrl') { throw "tauri.conf.json must not contain devUrl (dev server leak)" }
+          if ($conf -notmatch 'frontendDist') { throw "frontendDist missing" }
+          $exe = "tauri-app/src-tauri/target/x86_64-pc-windows-msvc/release/DPSPULSE.exe"
+          $bytes = [IO.File]::ReadAllBytes((Resolve-Path $exe).Path)
+          $text = [Text.Encoding]::ASCII.GetString($bytes)
+          if ($text.Contains("localhost:1420")) { throw "exe contains localhost:1420 devUrl - dev-mode build leaked" }
+          Write-Host "embedded frontend ok: no devUrl, no localhost:1420 in exe"
       - name: Smoke test early log
         shell: pwsh
         run: |

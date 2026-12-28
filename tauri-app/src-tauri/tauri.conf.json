@@ -19,7 +19,6 @@
     "withGlobalTauri": true
   },
   "build": {
-    "devUrl": "http://localhost:1420",
     "frontendDist": "../dist"
   },
   "bundle": {

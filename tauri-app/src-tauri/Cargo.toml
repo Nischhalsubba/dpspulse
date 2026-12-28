@@ -8,6 +8,14 @@ description = "DPSPULSE Tauri v2 shell: embedded nw-companion tailer + localhost
 name = "DPSPULSE"
 path = "src/main.rs"
 
+[features]
+# REQUIRED for production: without custom-protocol, plain `cargo build`
+# builds in DEV mode and the webview loads build.devUrl (localhost) instead
+# of the embedded frontendDist assets. The Tauri CLI enables this for
+# `tauri build` and disables default features for `tauri dev`.
+default = ["custom-protocol"]
+custom-protocol = ["tauri/custom-protocol"]
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 

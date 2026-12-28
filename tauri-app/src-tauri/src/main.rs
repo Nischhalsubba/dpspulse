@@ -447,7 +447,15 @@ fn main() {
         write_log(&format!("PANIC: {info}"));
     }));
     if std::env::args().any(|a| a == "--smoke") {
-        write_log("SMOKE ok (config dir + log writable, exiting before GUI)");
+        // Production must serve the embedded frontendDist via tauri://
+        // (http://tauri.localhost on Windows), never a dev server.
+        // is_dev() is true when built without the custom-protocol feature,
+        // which is exactly the localhost-refused bug users hit.
+        if tauri::is_dev() {
+            write_log("SMOKE FAIL: dev-mode build (custom-protocol feature missing); webview would load a localhost devUrl");
+            std::process::exit(2);
+        }
+        write_log("SMOKE ok (production embedded frontend, config dir + log writable, exiting before GUI)");
         return;
     }
 
@@ -612,5 +620,18 @@ mod tests {
             web_url(17321, "123456"),
             "https://dpspulse.vercel.app/?live=ws://127.0.0.1:17321/?code=123456"
         );
+    }
+
+    #[test]
+    fn no_dev_url_leak() {
+        // Regression: prod exe showed "localhost refused to connect"
+        // because cargo build without custom-protocol = dev mode = devUrl.
+        let conf = include_str!("../tauri.conf.json");
+        assert!(!conf.contains("devUrl"), "devUrl must not leak into prod config");
+        assert!(!conf.contains("localhost:1420"));
+        assert!(conf.contains("frontendDist"));
+        let cargo = include_str!("../Cargo.toml");
+        assert!(cargo.contains("default = [\"custom-protocol\"]"));
+        assert!(!tauri::is_dev(), "tests/prod must build with custom-protocol");
     }
 }
