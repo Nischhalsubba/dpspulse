@@ -332,3 +332,44 @@ fn past_parse_progress_and_cancel() {
     assert_eq!(sh3.history.lock().unwrap().parsed, 155_198);
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn perf_measure_payload_and_delta() {
+    let sh = Shared::new();
+    let t0 = std::time::Instant::now();
+    let n = parse_existing_into_history(std::path::Path::new(LOG), &sh, StartMode::ParseExistingThenLive);
+    let parse_t = t0.elapsed();
+    // Light snapshot (1Hz path) size + generation time.
+    let t1 = std::time::Instant::now();
+    let light = snapshot_detailed_live_json_past_opts(&sh, true, false, false);
+    let light_t = t1.elapsed();
+    let t2 = std::time::Instant::now();
+    let full = snapshot_detailed_live_json_past_opts(&sh, true, true, true);
+    let full_t = t2.elapsed();
+    eprintln!("PERF parse {n} lines {:?} ({:.0}/s) · light {} bytes gen {:?} · full {} bytes gen {:?}",
+        parse_t, n as f64 / parse_t.as_secs_f64(), light.len(), light_t, full.len(), full_t);
+    assert!(light.len() < 1_500_000, "light payload {} bytes", light.len());
+    assert!(full.len() > light.len() * 4, "detail must stay lazy-only");
+    // Delta fingerprint: stable when idle, moves on new data.
+    let fp = sh.change_fingerprint();
+    assert_eq!(fp, sh.change_fingerprint(), "idle fingerprint stable = no send");
+    sh.feed("26:11:22:10:36:50.0::Gal,P[1@x Gal@x],Gal,P[1@x Gal@x],Dummy,C[2 Dummy],Hit,Pn.Hit,Physical,,100,100");
+    assert_ne!(fp, sh.change_fingerprint(), "new line moves fingerprint");
+}
+
+#[test]
+fn past_snapshot_embedded_before_watching_and_final() {
+    // Regression: WS marked Past sent during parse while snapshot fn
+    // gated embedding on past_watching (false until parse end), so the
+    // final Past snapshot never arrived -> choosing a log showed nothing.
+    let sh = Shared::new();
+    let n = parse_existing_into_history(std::path::Path::new(LOG), &sh, StartMode::ParseExistingThenLive);
+    assert_eq!(n, 155_220);
+    sh.past_watching.store(false, std::sync::atomic::Ordering::SeqCst); // simulate mid-parse
+    let j = snapshot_detailed_live_json_past_opts(&sh, true, false, false);
+    assert!(j.contains("\"past\":{"), "past embedded even before watching");
+    assert!(j.contains("\"parsed\":155198"), "golden parsed exact in past");
+    let fp1 = sh.change_fingerprint();
+    sh.past_watching.store(true, std::sync::atomic::Ordering::SeqCst);
+    assert_ne!(fp1, sh.change_fingerprint(), "watching transition triggers send");
+}

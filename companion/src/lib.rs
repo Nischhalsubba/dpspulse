@@ -179,6 +179,22 @@ impl Shared {
                     .map(|d| d.as_secs()).unwrap_or(0), Ordering::Relaxed);
         }
     }
+    /// Cheap change fingerprint: WS sends a snapshot only when this
+    /// moves (or 5s heartbeat / detail due) — idle app = zero payload,
+    /// zero React re-render. Parse progress included (1% steps).
+    pub fn change_fingerprint(&self) -> u64 {
+        let mut h = self.lines_total.load(Ordering::Relaxed)
+            ^ self.history_lines.load(Ordering::Relaxed).wrapping_mul(0x9e3779b97f4a7c15)
+            ^ self.past_updates.load(Ordering::Relaxed).wrapping_mul(0xbf58476d1ce4e5b9);
+        if self.parse_active.load(Ordering::Relaxed) {
+            h ^= (self.parse_pct() as u64).wrapping_mul(0x94d049bb133111eb) ^ 0x7061727365;
+        }
+        // Parse finish / watching transition must trigger a send even
+        // when history_lines is unchanged since the last mid-parse send.
+        if self.past_watching.load(Ordering::Relaxed) { h ^= 0x7761746368; }
+        if self.past_paused.load(Ordering::Relaxed) { h ^= 0x7061757365; }
+        h
+    }
     pub fn cancel_parse(&self) { self.parse_cancel.store(true, Ordering::SeqCst); }
     pub fn parse_pct(&self) -> f64 {
         let total = self.parse_total_bytes.load(Ordering::Relaxed);
@@ -246,7 +262,7 @@ pub fn snapshot_detailed_live_json_past_opts(sh: &Shared, include_past: bool, li
         sh.parse_done_bytes.load(Ordering::Relaxed),
         sh.parse_total_bytes.load(Ordering::Relaxed),
         esc(&sh.parse_file.lock().unwrap())));
-    if include_past && sh.past_watching.load(Ordering::Relaxed) {
+    if include_past && (sh.past_watching.load(Ordering::Relaxed) || sh.history_lines.load(Ordering::Relaxed) > 0) {
         let hist = sh.history.lock().unwrap();
         let past = nw_core::snapshot_detailed_json_opts(&hist, seq, 0.0, past_events);
         drop(hist);
@@ -853,6 +869,7 @@ fn handle_client(mut s: TcpStream, cfg: &WsConfig, sh: &Shared, stop: &AtomicBoo
     let mut last_send = Instant::now() - Duration::from_secs(2);
     let mut last_detail = Instant::now() - Duration::from_secs(10);
     let mut last_past_send = Instant::now() - Duration::from_secs(10);
+    let mut last_fingerprint = u64::MAX; // delta sends only
     let mut rx: Vec<u8> = Vec::new();
     while !stop.load(Ordering::SeqCst) {
         let mut b = [0u8; 4096];
@@ -878,7 +895,12 @@ fn handle_client(mut s: TcpStream, cfg: &WsConfig, sh: &Shared, stop: &AtomicBoo
         }
         let detail_due = detail_sub.is_some()
             && (pending_detail || last_detail.elapsed() >= Duration::from_secs(5));
-        if last_send.elapsed() >= Duration::from_millis(1000) || detail_due {
+        let fingerprint = sh.change_fingerprint();
+        let changed = fingerprint != last_fingerprint;
+        // Delta: 1Hz only when data moved; 5s heartbeat otherwise.
+        if detail_due || (changed && last_send.elapsed() >= Duration::from_millis(500))
+            || last_send.elapsed() >= Duration::from_secs(5) {
+            last_fingerprint = fingerprint;
             let hist_lines = sh.history_lines.load(Ordering::Relaxed);
             let parsing = sh.parse_active.load(Ordering::Relaxed);
             // Light first: while parsing, Past snapshot at most every 5s
@@ -888,7 +910,8 @@ fn handle_client(mut s: TcpStream, cfg: &WsConfig, sh: &Shared, stop: &AtomicBoo
                 && (!parsing || last_past_send.elapsed() >= Duration::from_secs(5));
             let include_past = past_changed
                 || (!parsing && detail_due && detail_sub == Some("past"));
-            if include_past { last_hist_sent = hist_lines; last_past_send = Instant::now(); }
+            let past_embedded = include_past && (sh.past_watching.load(Ordering::Relaxed) || hist_lines > 0);
+            if past_embedded { last_hist_sent = hist_lines; last_past_send = Instant::now(); }
             let msg = snapshot_detailed_live_json_past_opts(
                 sh, include_past,
                 detail_due && detail_sub == Some("live"),

@@ -740,7 +740,7 @@ function App() {
     return tauriInvoke(cmd, args).then(res => {
       const info = tauriInfoOf(res);
       if (info.cancelled) { setTauriInfo(prev); return false; }
-      applyTauriInfo(info, { toLive: cmd === "bootstrap" || cmd === "choose_log_folder" });
+      applyTauriInfo(info, { toLive: false }); if (cmd === "choose_log_folder") setSessionMode("history");
       if (doneMsg && !info.status) setStatus(doneMsg);
       return true;
     }).catch(e => {
@@ -819,7 +819,8 @@ function App() {
           ? "● Connected · Syncing live from the native app"
           : "● Connected · Syncing live — keep companion window open"); };
         ws.onmessage = e => { const m = JSON.parse(e.data); if (m.type === "snapshot") {
-          setLiveSnap(m);
+          // Delta guard: identical seq = no state churn / re-render.
+          setLiveSnap(prev => (prev && prev.seq === m.seq && !m.past) ? prev : m);
           if (O(m.detail).events) setDetailSnap({ session: "live", snap: m });
           if (m.past && O(O(m.past).detail).events)
             setDetailSnap({ session: "history", snap: m.past });
