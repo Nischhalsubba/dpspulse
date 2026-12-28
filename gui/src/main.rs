@@ -13,13 +13,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-// OpenUI tokens (dark mirror, Inter)
-const BG: egui::Color32 = egui::Color32::from_rgb(13, 13, 13);
-const SURFACE: egui::Color32 = egui::Color32::from_rgb(23, 23, 23);
-const BORDER: egui::Color32 = egui::Color32::from_rgb(38, 38, 38);
-const INK: egui::Color32 = egui::Color32::from_rgb(250, 250, 250);
-const MUTED: egui::Color32 = egui::Color32::from_rgb(161, 161, 161);
-const ACCENT: egui::Color32 = egui::Color32::from_rgb(99, 91, 255);
+// OpenUI tokens (light mirror like openui.com, Inter)
+const BG: egui::Color32 = egui::Color32::from_rgb(250, 250, 250);
+const SURFACE: egui::Color32 = egui::Color32::from_rgb(255, 255, 255);
+const BORDER: egui::Color32 = egui::Color32::from_rgb(229, 229, 229);
+const INK: egui::Color32 = egui::Color32::from_rgb(23, 23, 23);
+const MUTED: egui::Color32 = egui::Color32::from_rgb(115, 115, 115);
+const ACCENT: egui::Color32 = egui::Color32::from_rgb(79, 70, 229);
+const BLACK: egui::Color32 = egui::Color32::from_rgb(23, 23, 23);
 const EMBER: egui::Color32 = egui::Color32::from_rgb(255, 110, 40);
 const GOOD: egui::Color32 = egui::Color32::from_rgb(7, 148, 85);
 const BAD: egui::Color32 = egui::Color32::from_rgb(220, 38, 38);
@@ -92,6 +93,45 @@ pub fn local_url(port: u16) -> String { format!("http://127.0.0.1:{port}/") }
 pub fn web_url(port: u16, code: &str) -> String {
     format!("https://dpspulse.vercel.app/?live=ws://127.0.0.1:{port}/?code={code}")
 }
+pub fn truncate_middle(s: &str, max: usize) -> String {
+    let c: Vec<char> = s.chars().collect();
+    if c.len() <= max { return s.to_string(); }
+    let keep = max.saturating_sub(1) / 2;
+    format!("{}…{}", c[..keep].iter().collect::<String>(), c[c.len()-keep..].iter().collect::<String>())
+}
+pub fn decode_b64(s: &str) -> Vec<u8> {
+    let mut table = [255u8; 256];
+    for (i, c) in b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/".iter().enumerate() { table[*c as usize] = i as u8; }
+    let mut out = Vec::with_capacity(s.len() * 3 / 4);
+    let mut acc: u32 = 0; let mut nbits = 0;
+    for &c in s.as_bytes() {
+        if c == b'=' { break; }
+        let v = table[c as usize]; if v == 255 { continue; }
+        acc = (acc << 6) | v as u32; nbits += 6;
+        if nbits >= 8 { nbits -= 8; out.push((acc >> nbits) as u8); }
+    }
+    out
+}
+fn wrap_label(ui: &mut egui::Ui, text: egui::RichText) {
+    ui.add(egui::Label::new(text).wrap());
+}
+/// Single instance: if another DPSPULSE already serves dashboard, return its port.
+fn existing_instance_port() -> Option<u16> {
+    use std::io::{Read, Write};
+    for port in PORT..=PORT+20 {
+        if let Ok(mut s) = std::net::TcpStream::connect_timeout(
+            &format!("127.0.0.1:{port}").parse().ok()?, Duration::from_millis(150)) {
+            let _ = s.set_read_timeout(Some(Duration::from_millis(300)));
+            if s.write_all(b"GET /dpspulse-ping HTTP/1.0\r\n\r\n").is_ok() {
+                let mut b = [0u8; 512];
+                if let Ok(n) = s.read(&mut b) {
+                    if String::from_utf8_lossy(&b[..n]).contains("\"DPSPULSE\"") { return Some(port); }
+                }
+            }
+        }
+    }
+    None
+}
 fn open_browser(url: &str) -> Result<(), String> {
     // rundll32 avoids cmd.exe splitting URL at '&'; no console window either way.
     #[cfg(target_os = "windows")]
@@ -116,6 +156,7 @@ struct App {
     include_existing: bool, // default false = LIVE FROM NOW
     self_name: String,
     auto_started: bool,
+    port: u16,
 }
 
 impl App {
@@ -124,7 +165,7 @@ impl App {
         let mut app = Self {
             choice, code: gen_pairing_code(), running: false, shared: None, stop: None,
             error: None, status_log: Vec::new(), show_overlay: false, include_existing: false,
-            self_name: String::new(), auto_started: false,
+            self_name: String::new(), auto_started: false, port: PORT,
         };
         app.log("DPSPULSE GUI starting (no console build)");
         if let Some(c) = &app.choice {
@@ -175,22 +216,25 @@ impl App {
             port: PORT, pairing_code: self.code.clone(),
             allowed_origins: vec!["https://dpspulse.vercel.app".into()],
         };
-        match serve_ws(cfg, sh.clone(), stop.clone()) {
+        // Recording starts FIRST and always — dashboard port busy never blocks it.
+        let (sh2, stop2) = (sh.clone(), stop.clone());
+        let include_existing = self.include_existing;
+        std::thread::spawn(move || match choice {
+            LogChoice::Folder(f) => tail_folder(f, sh2, stop2, include_existing),
+            LogChoice::File(f) => tail_file(f, sh2, stop2, include_existing),
+        });
+        self.shared = Some(sh.clone());
+        self.stop = Some(stop.clone());
+        self.running = true;
+        match serve_ws(cfg, sh, stop) {
             Ok(port) => {
-                let (sh2, stop2) = (sh.clone(), stop.clone());
-                let include_existing = self.include_existing;
-                std::thread::spawn(move || match choice {
-                    LogChoice::Folder(f) => tail_folder(f, sh2, stop2, include_existing),
-                    LogChoice::File(f) => tail_file(f, sh2, stop2, include_existing),
-                });
-                self.shared = Some(sh);
-                self.stop = Some(stop);
-                self.running = true;
+                self.port = port;
+                if port != PORT { self.log(&format!("Port {PORT} was busy — dashboard moved to {port} automatically")); }
                 self.log(&format!("Live sync STARTED on 127.0.0.1:{port}, pairing code {}", self.code));
                 self.log(&format!("Local dashboard: {}", local_url(port)));
             }
-            Err(e) => self.fail(format!(
-                "Could not start live sync on 127.0.0.1:{PORT} ({e}).\nDPSPULSE may already be running — close the other DPSPULSE window, then press Start Live again.")),
+            Err(e) => self.log(&format!(
+                "Recording live ✓ (dashboard unavailable: ports {PORT}–{} busy, {e}). Overlay + recording still work; close other DPSPULSE windows and restart for dashboard.", PORT+20)),
         }
     }
     fn stop_live(&mut self) {
@@ -233,9 +277,9 @@ impl App {
 }
 
 fn pill(ui: &mut egui::Ui, text: &str, fill: egui::Color32) {
-    egui::Frame::new().fill(fill).corner_radius(8)
+    egui::Frame::new().fill(fill).corner_radius(255)
         .inner_margin(egui::Margin::symmetric(8, 2))
-        .show(ui, |ui| { ui.label(egui::RichText::new(text).size(11.0).color(INK).strong()); });
+        .show(ui, |ui| { ui.label(egui::RichText::new(text).size(11.0).color(egui::Color32::WHITE).strong()); });
 }
 
 impl eframe::App for App {
@@ -245,10 +289,20 @@ impl eframe::App for App {
             self.auto_started = true;
             if self.choice.is_some() { self.start(); } // seamless: remembered folder = auto live
         }
-        let mut visuals = egui::Visuals::dark();
+        let mut visuals = egui::Visuals::light();
         visuals.panel_fill = BG;
         visuals.window_fill = BG;
         visuals.override_text_color = Some(INK);
+        visuals.widgets.inactive.bg_fill = SURFACE;
+        visuals.widgets.inactive.weak_bg_fill = SURFACE;
+        visuals.widgets.inactive.bg_stroke = egui::Stroke::new(1.0_f32, BORDER);
+        visuals.widgets.inactive.fg_stroke = egui::Stroke::new(1.0_f32, INK);
+        visuals.widgets.hovered.bg_fill = egui::Color32::from_rgb(245,245,245);
+        visuals.widgets.active.bg_fill = BLACK;
+        for w in [&mut visuals.widgets.inactive, &mut visuals.widgets.hovered, &mut visuals.widgets.active, &mut visuals.widgets.noninteractive] {
+            w.corner_radius = egui::CornerRadius::same(999.min(255) as u8);
+        }
+        visuals.selection.bg_fill = ACCENT;
         ctx.set_visuals(visuals);
 
         egui::CentralPanel::default()
@@ -258,41 +312,39 @@ impl eframe::App for App {
                     ui.label(egui::RichText::new("DPSPULSE").size(22.0).strong().color(INK));
                     ui.label(egui::RichText::new("Live combat, exact numbers").size(12.0).color(MUTED));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if self.running { pill(ui, "● LIVE", GOOD); } else { pill(ui, "STOPPED", SURFACE); }
+                        if self.running { pill(ui, "● LIVE", GOOD); } else { pill(ui, "STOPPED", MUTED); }
                     });
                 });
                 ui.add_space(12.0);
 
                 // Folder
-                egui::Frame::new().fill(SURFACE).corner_radius(12).stroke(egui::Stroke::new(1.0_f32, BORDER))
+                egui::Frame::new().fill(SURFACE).corner_radius(16).stroke(egui::Stroke::new(1.0_f32, BORDER))
                     .inner_margin(egui::Margin::same(12)).show(ui, |ui| {
                     ui.label(egui::RichText::new("1 · Record live combat").size(13.0).strong());
                     ui.label(egui::RichText::new("Recommended: choose the folder Neverwinter\\Live\\logs\\GameClient. DPSPULSE watches it — type /combatlog 1 in game and the NEW log is recorded live from its first line. Or choose one log file to tail it live.")
                         .size(11.0).color(MUTED));
                     ui.add_space(6.0);
                     match &self.choice {
-                        Some(c) => { ui.label(egui::RichText::new(c.label()).size(12.0).color(GOOD)); }
+                        Some(c) => { wrap_label(ui, egui::RichText::new(truncate_middle(&c.label(), 88)).size(12.0).color(GOOD)); }
                         None => { ui.label(egui::RichText::new("Not chosen yet").size(12.0).color(EMBER)); }
                     }
                     ui.add_space(6.0);
                     ui.horizontal(|ui| {
-                        if ui.add(egui::Button::new(egui::RichText::new("📁  Choose Log Folder… (live)").strong()).fill(ACCENT)).clicked() { self.pick_folder(); }
+                        if ui.add(egui::Button::new(egui::RichText::new("Choose Log Folder… (live)").strong().color(egui::Color32::WHITE)).fill(BLACK).corner_radius(255)).clicked() { self.pick_folder(); }
                         if ui.button("📄  Choose Log File…").clicked() { self.pick_file(); }
                     });
                 });
                 ui.add_space(10.0);
 
                 // Live controls
-                egui::Frame::new().fill(SURFACE).corner_radius(12).stroke(egui::Stroke::new(1.0_f32, BORDER))
+                egui::Frame::new().fill(SURFACE).corner_radius(16).stroke(egui::Stroke::new(1.0_f32, BORDER))
                     .inner_margin(egui::Margin::same(12)).show(ui, |ui| {
                     ui.label(egui::RichText::new("2 · Live sync (local only, no backend, no internet needed)").size(13.0).strong());
                     ui.add_space(6.0);
                     ui.horizontal(|ui| {
                         if !self.running {
-                            if ui.add(egui::Button::new(egui::RichText::new("▶  Start Live").strong())
-                                .fill(ACCENT)).clicked() { self.start(); }
-                        } else if ui.add(egui::Button::new(egui::RichText::new("■  Stop").strong())
-                            .fill(BAD)).clicked() { self.stop_live(); }
+                            if ui.add(egui::Button::new(egui::RichText::new("▶  Start Live").strong().color(egui::Color32::WHITE)).fill(BLACK).corner_radius(255)).clicked() { self.start(); }
+                        } else if ui.add(egui::Button::new(egui::RichText::new("■  Stop").strong().color(egui::Color32::WHITE)).fill(BAD).corner_radius(255)).clicked() { self.stop_live(); }
                         if self.running && ui.button("↺  Reset session").clicked() {
                             if let Some(sh) = &self.shared { sh.reset_session(); sh.set_status("Session reset — recording live from now"); }
                             self.log("Session reset — fresh recording from now (new /combatlog 1 also auto-resets)");
@@ -311,7 +363,7 @@ impl eframe::App for App {
                         if ui.button("Open Local Dashboard").clicked() {
                             if !self.running { self.start(); }
                             if self.running {
-                                match open_browser(&local_url(PORT)) {
+                                match open_browser(&local_url(self.port)) {
                                     Ok(()) => self.log("Opened local dashboard in browser"),
                                     Err(e) => self.fail(e),
                                 }
@@ -320,7 +372,7 @@ impl eframe::App for App {
                         if ui.button("Open Web Sync (dpspulse.vercel.app) ↗").clicked() {
                             if !self.running { self.start(); }
                             if self.running {
-                                match open_browser(&web_url(PORT, &self.code)) {
+                                match open_browser(&web_url(self.port, &self.code)) {
                                     Ok(()) => self.log("Opened DPSPULSE Web sync (Allow Local Network if browser asks)"),
                                     Err(e) => self.fail(e),
                                 }
@@ -332,7 +384,7 @@ impl eframe::App for App {
 
                 // Error banner (never silent)
                 if let Some(err) = self.error.clone() {
-                    egui::Frame::new().fill(egui::Color32::from_rgb(69, 10, 10)).corner_radius(12)
+                    egui::Frame::new().fill(egui::Color32::from_rgb(254, 242, 242)).corner_radius(16)
                         .stroke(egui::Stroke::new(1.0_f32, BAD)).inner_margin(egui::Margin::same(12))
                         .show(ui, |ui| {
                             ui.label(egui::RichText::new("⚠ Something needs attention").size(13.0).strong().color(INK));
@@ -343,13 +395,13 @@ impl eframe::App for App {
                 }
 
                 // Status
-                egui::Frame::new().fill(SURFACE).corner_radius(12).stroke(egui::Stroke::new(1.0_f32, BORDER))
+                egui::Frame::new().fill(SURFACE).corner_radius(16).stroke(egui::Stroke::new(1.0_f32, BORDER))
                     .inner_margin(egui::Margin::same(12)).show(ui, |ui| {
                     ui.label(egui::RichText::new("Status").size(13.0).strong());
                     if let Some(sh) = &self.shared {
                         let log = sh.log_file.lock().unwrap().clone();
-                        ui.label(egui::RichText::new(format!(
-                            "Log file: {}", if log.is_empty() { "waiting for combatlog_*.log (/combatlog 1 in game)".into() } else { log }))
+                        wrap_label(ui, egui::RichText::new(format!(
+                            "Log file: {}", if log.is_empty() { "waiting for combatlog_*.log (/combatlog 1 in game)".into() } else { truncate_middle(&log, 80) }))
                             .size(12.0).color(MUTED));
                         ui.label(egui::RichText::new(sh.status()).size(12.0).color(GOOD).strong());
                         let last = sh.last_line_unix.load(Ordering::SeqCst);
@@ -367,7 +419,7 @@ impl eframe::App for App {
                     ui.add_space(6.0);
                     egui::ScrollArea::vertical().max_height(130.0).stick_to_bottom(true).show(ui, |ui| {
                         for line in &self.status_log {
-                            ui.label(egui::RichText::new(line).size(11.0).color(MUTED));
+                            wrap_label(ui, egui::RichText::new(truncate_middle(line, 110)).size(11.0).color(MUTED));
                         }
                     });
                 });
@@ -400,7 +452,7 @@ impl eframe::App for App {
                         None => nw_overlay::demo_model(),
                     };
                     egui::CentralPanel::default()
-                        .frame(egui::Frame::new().fill(BG).inner_margin(egui::Margin::same(12)))
+                        .frame(egui::Frame::new().fill(egui::Color32::from_rgb(13,13,13)).inner_margin(egui::Margin::same(12)))
                         .show(ctx, |ui| {
                             ui.horizontal(|ui| {
                                 let title = match m.state {
@@ -408,11 +460,11 @@ impl eframe::App for App {
                                     nw_overlay::OverlayState::Idle => "Idle — no encounter".to_string(),
                                     _ => m.encounter_name.clone(),
                                 };
-                                ui.label(egui::RichText::new(title).size(13.0).strong().color(INK));
+                                ui.label(egui::RichText::new(title).size(13.0).strong().color(egui::Color32::WHITE));
                                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                     match m.state {
                                         nw_overlay::OverlayState::Live => pill(ui, "LIVE", GOOD),
-                                        _ => pill(ui, "IDLE", SURFACE),
+                                        _ => pill(ui, "IDLE", MUTED),
                                     }
                                     ui.label(egui::RichText::new(nw_overlay::fmt_timer(m.elapsed_s)).size(12.0).color(MUTED));
                                 });
@@ -437,7 +489,7 @@ impl eframe::App for App {
                                         .size(12.0).color(name_color));
                                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                         ui.label(egui::RichText::new(nw_overlay::fmt_short(r.damage)).size(11.0).color(MUTED));
-                                        ui.label(egui::RichText::new(nw_overlay::fmt_short(r.combat_dps)).size(12.0).strong().color(INK));
+                                        ui.label(egui::RichText::new(nw_overlay::fmt_short(r.combat_dps)).size(12.0).strong().color(egui::Color32::WHITE));
                                     });
                                 });
                                 let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 4.0), egui::Sense::hover());
@@ -480,10 +532,23 @@ fn main() {
         .with_position([120.0, 80.0])
         .with_visible(true);
     let options = eframe::NativeOptions { viewport, ..Default::default() };
+    // Single instance: second launch opens existing dashboard, exits quietly.
+    if !std::env::args().any(|a| a=="--allow-second") {
+        if let Some(port) = existing_instance_port() {
+            write_log(&format!("DPSPULSE already running on port {port} — opening its dashboard, exiting"));
+            let _ = open_browser(&local_url(port));
+            return;
+        }
+    }
     write_log("calling eframe::run_native (glow)");
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| eframe::run_native("DPSPULSE", options, Box::new(|cc| {
         write_log("eframe app creator running");
-        let _ = cc;
+        // Inter everywhere (OpenUI font), embedded
+        let mut fonts = egui::FontDefinitions::default();
+        let inter = decode_b64(concat!(include_str!("../assets/inter-0.b64"), include_str!("../assets/inter-1.b64"), include_str!("../assets/inter-2.b64")));
+        fonts.font_data.insert("Inter".to_owned(), egui::FontData::from_owned(inter).into());
+        fonts.families.entry(egui::FontFamily::Proportional).or_default().insert(0, "Inter".to_owned());
+        cc.egui_ctx.set_fonts(fonts);
         Ok(Box::new(App::new()))
     })))).unwrap_or_else(|_| Err(eframe::Error::AppCreation(Box::new(std::io::Error::new(std::io::ErrorKind::Other, "panic during GUI startup (see dpspulse.log)")))));
     if let Err(e) = result {
@@ -510,6 +575,14 @@ mod tests {
     fn urls() {
         assert_eq!(local_url(17321), "http://127.0.0.1:17321/");
         assert!(web_url(17321, "123456").contains("code=123456"));
+    }
+    #[test]
+    fn b64_roundtrip() { assert_eq!(decode_b64("aGVsbG8="), b"hello"); }
+    #[test]
+    fn truncate_paths() {
+        assert_eq!(truncate_middle("short", 88), "short");
+        let t = truncate_middle(&"x".repeat(200), 88);
+        assert!(t.chars().count() <= 89 && t.contains('…'));
     }
     #[test]
     fn config_dir_uses_appdata() {

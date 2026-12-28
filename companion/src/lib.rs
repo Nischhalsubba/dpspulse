@@ -341,8 +341,17 @@ impl WsConfig {
 
 /// Serve WS on 127.0.0.1:port. Client must connect to /?code=PAIRING and
 /// (if browser) send allowlisted Origin. Sends hello then snapshot 4x/sec.
-pub fn serve_ws(cfg: WsConfig, sh: Arc<Shared>, stop: Arc<AtomicBool>) -> std::io::Result<u16> {
-    let listener = TcpListener::bind(("127.0.0.1", cfg.port))?;
+pub fn serve_ws(mut cfg: WsConfig, sh: Arc<Shared>, stop: Arc<AtomicBool>) -> std::io::Result<u16> {
+    // Port fallback: if 17321 busy (another DPSPULSE / stale), try next 20.
+    // Recording must never be blocked by a busy dashboard port.
+    let mut listener = None; let mut last_err = None;
+    for p in cfg.port..=cfg.port.saturating_add(20) {
+        match TcpListener::bind(("127.0.0.1", p)) {
+            Ok(l) => { cfg.port = p; listener = Some(l); break; }
+            Err(e) => last_err = Some(e),
+        }
+    }
+    let listener = match listener { Some(l) => l, None => return Err(last_err.unwrap()) };
     let port = listener.local_addr()?.port();
     listener.set_nonblocking(true)?;
     let cfg = Arc::new(cfg);
@@ -415,7 +424,9 @@ fn handle_client(mut s: TcpStream, cfg: &WsConfig, sh: &Shared, stop: &AtomicBoo
         // Local dashboard = SAME full NW Hub clone as dpspulse.vercel.app,
         // embedded in the exe (offline). /basic = simplified fallback, labelled.
         let port = s.local_addr().map(|a| a.port()).unwrap_or(17321);
-        let (ctype, body): (&str, String) = if path.starts_with("/app.js") {
+        let (ctype, body): (&str, String) = if path.starts_with("/dpspulse-ping") {
+            ("application/json", format!(r#"{{"app":"DPSPULSE","port":{port}}}"#))
+        } else if path.starts_with("/app.js") {
             ("text/javascript; charset=utf-8", CLONE_JS.to_string())
         } else if path.starts_with("/app.css") {
             ("text/css; charset=utf-8", CLONE_CSS.to_string())
