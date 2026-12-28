@@ -171,6 +171,37 @@ fn focus_existing_window() -> bool {
 #[cfg(not(target_os = "windows"))]
 fn focus_existing_window() -> bool { false }
 
+/// User log proved window EXISTS (inner 668,321-1908,1181, minimized=false)
+/// but focused=false — it opens BEHIND other windows. Steal foreground +
+/// flash taskbar button so it cannot be missed.
+#[cfg(target_os = "windows")]
+fn foreground_own_window() {
+    #[repr(C)]
+    struct FlashInfo { cb_size: u32, hwnd: *mut std::ffi::c_void, flags: u32, count: u32, timeout: u32 }
+    #[link(name = "user32")]
+    extern "system" {
+        fn FindWindowW(class: *const u16, title: *const u16) -> *mut std::ffi::c_void;
+        fn ShowWindow(hwnd: *mut std::ffi::c_void, cmd: i32) -> i32;
+        fn SetForegroundWindow(hwnd: *mut std::ffi::c_void) -> i32;
+        fn BringWindowToTop(hwnd: *mut std::ffi::c_void) -> i32;
+        fn FlashWindowEx(info: *const FlashInfo) -> i32;
+    }
+    let title: Vec<u16> = "DPSPULSE \u{2014} Live combat, exact numbers".encode_utf16().chain([0]).collect();
+    unsafe {
+        let hwnd = FindWindowW(std::ptr::null(), title.as_ptr());
+        if !hwnd.is_null() {
+            ShowWindow(hwnd, 5);
+            BringWindowToTop(hwnd);
+            SetForegroundWindow(hwnd);
+            // FLASHW_ALL | FLASHW_TIMERNOFG = 3 | 12
+            let info = FlashInfo { cb_size: std::mem::size_of::<FlashInfo>() as u32, hwnd, flags: 15, count: 5, timeout: 0 };
+            FlashWindowEx(&info);
+        }
+    }
+}
+#[cfg(not(target_os = "windows"))]
+fn foreground_own_window() {}
+
 #[derive(Debug, PartialEq)]
 pub enum SingleInstance { Launch, FocusExisting, LaunchDespiteStale }
 /// Pure decision, tested: only exit for an existing instance whose window
@@ -186,6 +217,39 @@ pub fn single_instance_action(existing_port: Option<u16>, window_shown: bool) ->
 /// Idle repaint cadence: live = 2Hz status, idle = 1Hz. Animations request
 /// their own frames only while moving (dashboard), never a busy loop.
 pub fn repaint_interval_ms(running: bool) -> u64 { if running { 500 } else { 1000 } }
+
+/// Renderer attempts. ROOT-CAUSE HYPOTHESIS for "in Task Manager, no GUI"
+/// on the user's Acer Nitro (Ryzen 7 260 / Radeon 780M, Win11): glow =
+/// OpenGL via glutin; AMD Windows OpenGL drivers are a known hang/no-window
+/// source, and a hang inside run_native never returns an Err to fall back
+/// from. So on Windows the FIRST attempt is now wgpu/DX12 (native path),
+/// then glow, then wgpu software adapter (WARP/CPU). `--renderer=glow|
+/// wgpu|software` forces one. Fallback only fires if an attempt returns
+/// Err before any frame was painted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RendererChoice { Wgpu, Glow, Software }
+impl RendererChoice {
+    pub fn label(self) -> &'static str {
+        match self { Self::Wgpu => "wgpu (DX12 on Windows)", Self::Glow => "glow (OpenGL)", Self::Software => "software (wgpu CPU/WARP adapter)" }
+    }
+}
+pub fn renderer_attempts(args: &[String]) -> Vec<RendererChoice> {
+    for a in args {
+        if let Some(v) = a.strip_prefix("--renderer=") {
+            return match v.to_lowercase().as_str() {
+                "glow" | "opengl" | "gl" => vec![RendererChoice::Glow],
+                "software" | "cpu" | "warp" => vec![RendererChoice::Software],
+                _ => vec![RendererChoice::Wgpu],
+            };
+        }
+    }
+    if cfg!(target_os = "windows") {
+        vec![RendererChoice::Wgpu, RendererChoice::Glow, RendererChoice::Software]
+    } else {
+        vec![RendererChoice::Glow, RendererChoice::Wgpu, RendererChoice::Software]
+    }
+}
+fn checkpoint(n: u8, msg: &str) { write_log(&format!("STARTUP[{n}] {msg}")); }
 
 // ---------- app ----------
 struct App {
@@ -208,6 +272,8 @@ struct App {
     show_log: bool,
     frames: u64,
     snap_lines: u64,
+    born: std::time::Instant,
+    topmost_released: bool,
 }
 
 impl App {
@@ -218,6 +284,7 @@ impl App {
             choice, code: gen_pairing_code(), running: false, shared: None, stop: None,
             error: None, status_log: Vec::new(), show_overlay: false, include_existing: false,
             self_name: String::new(), auto_started: false, port: PORT, dash: Default::default(), snap: None, snap_at: std::time::Instant::now(), show_setup: !has_choice, show_log: false, frames: 0, snap_lines: u64::MAX,
+            born: std::time::Instant::now(), topmost_released: false,
         };
         app.log("DPSPULSE GUI starting (no console build)");
         if let Some(c) = &app.choice {
@@ -340,11 +407,24 @@ impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _f: &mut eframe::Frame) {
         ctx.request_repaint_after(Duration::from_millis(repaint_interval_ms(self.running)));
         self.frames += 1;
+        // Window exists but opens behind others (focused=false in user log):
+        // always-on-top for first 5s + foreground steal + taskbar flash,
+        // then release topmost so it behaves normally over/under the game.
+        if !self.topmost_released {
+            if self.born.elapsed() < Duration::from_secs(5) {
+                ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(egui::WindowLevel::AlwaysOnTop));
+            } else {
+                self.topmost_released = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(egui::WindowLevel::Normal));
+                checkpoint(9, "released always-on-top after 5s (window now normal level)");
+            }
+        }
         if self.frames <= 3 {
             // Force visible/foreground on launch — never start minimized/hidden.
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
             ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            foreground_own_window();
             if self.frames == 1 {
                 let vp = ctx.input(|i| i.viewport().clone());
                 write_log(&format!("first GUI frame: window created, inner_rect={:?} outer_rect={:?} minimized={:?} focused={:?}",
@@ -371,8 +451,11 @@ impl eframe::App for App {
                 None => dashboard::Snap::from_agg(&nw_core::Aggregator::new()),
             });
         }
-        if !self.auto_started {
+        // Window paints FIRST; tailer/server threads start only after a few
+        // frames, so thread startup can never block window creation.
+        if !self.auto_started && self.frames >= 3 {
             self.auto_started = true;
+            checkpoint(8, "first frames painted — auto-starting live recording threads now");
             if self.choice.is_some() { self.start(); } // seamless: remembered folder = auto live
         }
         // OpenUI design system: Inter type scale, 8pt spacing, pill buttons,
@@ -660,81 +743,147 @@ impl eframe::App for App {
     }
 }
 
-fn main() {
-    write_log("=== DPSPULSE GUI launching (MSVC build) ===");
-    if std::env::args().any(|a| a=="--smoke") { write_log("smoke ok: early log works, exiting before GUI"); return; }
-    // Debug: create dpspulse-debug.txt beside exe or pass --debug for startup popup
-    let debug = std::env::args().any(|a| a=="--debug") || std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join("dpspulse-debug.txt").exists())).unwrap_or(false);
-    if debug { rfd::MessageDialog::new().set_title("DPSPULSE starting").set_description("Exe started OK. Log: dpspulse.log beside exe + Desktop. Click OK, GUI window should appear.").show(); }
-    std::panic::set_hook(Box::new(|info| { write_log(&format!("PANIC: {info}")); let _ = rfd::MessageDialog::new().set_title("DPSPULSE crashed").set_description(format!("{info}\n\nLog: dpspulse.log")).set_level(rfd::MessageLevel::Error).show(); }));
+fn native_options(choice: RendererChoice) -> eframe::NativeOptions {
+    // Smaller + centered: user log showed 1240x860 window created at
+    // 668,321-1908,1181 but focused=false (behind other windows).
     let viewport = egui::ViewportBuilder::default()
         .with_title("DPSPULSE — Live combat, exact numbers")
-        .with_inner_size([1240.0, 860.0])
-        .with_min_inner_size([900.0, 620.0])
-        .with_clamp_size_to_monitor_size(true)
+        .with_inner_size([1100.0, 760.0])
+        .with_min_inner_size([860.0, 560.0])
         .with_decorations(true)
         .with_resizable(true)
         .with_taskbar(true)
         .with_maximized(false)
         .with_active(true)
-        .with_visible(true);
-    // centered + persist_window=false: ALWAYS open on-screen in front,
-    // never restore a minimized/off-screen position from a previous run.
-    let options = eframe::NativeOptions { viewport, centered: true, persist_window: false, ..Default::default() };
-    write_log("window options: centered, visible, active, not maximized, persist_window=false");
+        .with_visible(true)
+        .with_always_on_top(); // released to Normal after 5s in update()
+    let mut options = eframe::NativeOptions {
+        viewport, centered: true, persist_window: false, ..Default::default()
+    };
+    match choice {
+        RendererChoice::Glow => {
+            options.renderer = eframe::Renderer::Glow;
+            options.hardware_acceleration = eframe::HardwareAcceleration::Preferred;
+        }
+        RendererChoice::Wgpu | RendererChoice::Software => {
+            options.renderer = eframe::Renderer::Wgpu;
+            if choice == RendererChoice::Software {
+                options.hardware_acceleration = eframe::HardwareAcceleration::Off;
+                // Force CPU/WARP adapter: no GPU driver in the path at all.
+                let mut setup = eframe::egui_wgpu::WgpuSetupCreateNew::default();
+                setup.native_adapter_selector = Some(std::sync::Arc::new(|adapters, _surface| {
+                    adapters.iter()
+                        .find(|a| a.get_info().device_type == eframe::wgpu::DeviceType::Cpu)
+                        .cloned()
+                        .or_else(|| adapters.first().cloned())
+                        .ok_or_else(|| "no wgpu adapter".to_string())
+                }));
+                options.wgpu_options.wgpu_setup = eframe::egui_wgpu::WgpuSetup::CreateNew(setup);
+            }
+        }
+    }
+    options
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    write_log("=== DPSPULSE GUI launching (MSVC build) ===");
+    checkpoint(1, &format!("exe started, args={args:?}"));
+    if args.iter().any(|a| a=="--smoke") { write_log("smoke ok: early log works, exiting before GUI"); return; }
+    let debug = args.iter().any(|a| a=="--debug") || std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join("dpspulse-debug.txt").exists())).unwrap_or(false);
+    if debug { rfd::MessageDialog::new().set_title("DPSPULSE starting [1]").set_description("Checkpoint 1: exe started OK.\nLog: dpspulse.log beside exe + Desktop.\nClick OK, GUI window should appear.").show(); }
+    std::panic::set_hook(Box::new(|info| { write_log(&format!("PANIC: {info}")); let _ = rfd::MessageDialog::new().set_title("DPSPULSE crashed").set_description(format!("{info}\n\nLog: dpspulse.log beside exe")).set_level(rfd::MessageLevel::Error).show(); }));
+    checkpoint(2, "panic hook + config paths ready; overlay OFF by default (no auto viewport)");
     // Single instance: second launch focuses existing window, exits quietly
-    // ONLY if that window was actually shown. Running process with no
-    // visible window (stale/hidden/minimized-off-screen) must not swallow
-    // the launch — start a fresh GUI instead (sync port falls back).
-    if !std::env::args().any(|a| a=="--allow-second") {
+    // ONLY if that window was actually shown.
+    if !args.iter().any(|a| a=="--allow-second") {
         let existing = existing_instance_port();
         let mut shown = false;
         if existing.is_some() {
-            for _ in 0..3 { // window may still be creating
+            for _ in 0..3 {
                 if focus_existing_window() { shown = true; break; }
                 std::thread::sleep(Duration::from_millis(200));
             }
         }
         match single_instance_action(existing, shown) {
             SingleInstance::FocusExisting => {
-                write_log(&format!("DPSPULSE already running on port {} — window focused (no browser), exiting", existing.unwrap_or(PORT)));
+                checkpoint(3, &format!("already running on port {} — window focused+flashed, exiting (no browser)", existing.unwrap_or(PORT)));
                 return;
             }
             SingleInstance::LaunchDespiteStale => {
-                write_log(&format!("WARNING: DPSPULSE process on port {} has NO visible window (stale/hidden) — launching fresh GUI anyway; close the old process in Task Manager if duplicates appear", existing.unwrap_or(PORT)));
+                checkpoint(3, &format!("WARNING: process on port {} has NO visible window — launching fresh GUI anyway", existing.unwrap_or(PORT)));
             }
-            SingleInstance::Launch => {}
+            SingleInstance::Launch => checkpoint(3, "no existing instance — launching GUI"),
+        }
+    } else {
+        checkpoint(3, "--allow-second: skipping single-instance check");
+    }
+    let attempts = renderer_attempts(&args);
+    checkpoint(4, &format!("renderer attempts: {:?}", attempts.iter().map(|c| c.label()).collect::<Vec<_>>()));
+    let frame_seen = Arc::new(AtomicBool::new(false));
+    // Watchdog: if no frame paints in 8s, user gets a popup + log line to
+    // report instead of a silent Task-Manager-only process.
+    {
+        let frame_seen = frame_seen.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(8));
+            if !frame_seen.load(Ordering::SeqCst) {
+                write_log("WATCHDOG: no GUI frame after 8s — window/renderer stuck. Report dpspulse.log STARTUP lines.");
+                rfd::MessageDialog::new()
+                    .set_title("DPSPULSE window is stuck")
+                    .set_description("DPSPULSE is running but its window did not paint within 8 seconds.\n\n1) End DPSPULSE.exe in Task Manager\n2) Send dpspulse.log (next to DPSPULSE.exe, also on Desktop) — the STARTUP[..] lines\n3) Try launching with: DPSPULSE.exe --renderer=software")
+                    .set_level(rfd::MessageLevel::Error)
+                    .show();
+            }
+        });
+    }
+    let mut last_err: Option<String> = None;
+    for (i, choice) in attempts.iter().enumerate() {
+        checkpoint(5, &format!("attempt {}: calling eframe::run_native with {}", i + 1, choice.label()));
+        let frame_seen2 = frame_seen.clone();
+        let options = native_options(*choice);
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            eframe::run_native("DPSPULSE", options, Box::new(|cc| {
+                checkpoint(6, "eframe app creator running — window created, building first frame");
+                frame_seen2.store(true, Ordering::SeqCst);
+                let mut fonts = egui::FontDefinitions::default();
+                let inter = decode_b64(concat!(include_str!("../assets/inter-0.b64"), include_str!("../assets/inter-1.b64"), include_str!("../assets/inter-2.b64")));
+                fonts.font_data.insert("Inter".to_owned(), egui::FontData::from_owned(inter).into());
+                fonts.families.entry(egui::FontFamily::Proportional).or_default().insert(0, "Inter".to_owned());
+                cc.egui_ctx.set_fonts(fonts);
+                checkpoint(7, "fonts set, App constructed — first frame next");
+                Ok(Box::new(App::new()))
+            }))
+        }));
+        match result {
+            Ok(Ok(())) => {
+                checkpoint(10, &format!("run_native({}) returned Ok, frame_seen={}", choice.label(), frame_seen.load(Ordering::SeqCst)));
+                if !frame_seen.load(Ordering::SeqCst) {
+                    rfd::MessageDialog::new()
+                        .set_title("DPSPULSE window did not appear")
+                        .set_description("DPSPULSE started but its window never appeared.\n\nClose any DPSPULSE.exe in Task Manager, run again, and send dpspulse.log (next to the exe) if it repeats.")
+                        .set_level(rfd::MessageLevel::Error)
+                        .show();
+                }
+                return;
+            }
+            Ok(Err(e)) => {
+                write_log(&format!("renderer {} failed before/without GUI: {e}", choice.label()));
+                last_err = Some(e.to_string());
+                if frame_seen.load(Ordering::SeqCst) { break; } // GUI ran; don't relaunch
+            }
+            Err(_) => {
+                write_log(&format!("renderer {} panicked during startup", choice.label()));
+                last_err = Some("panic during GUI startup (see dpspulse.log)".into());
+                if frame_seen.load(Ordering::SeqCst) { break; }
+            }
         }
     }
-    write_log("calling eframe::run_native (glow) — creating window");
-    let frame_seen = Arc::new(AtomicBool::new(false));
-    let frame_seen2 = frame_seen.clone();
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| eframe::run_native("DPSPULSE", options, Box::new(|cc| {
-        write_log("eframe app creator running — window created, building first frame");
-        frame_seen2.store(true, Ordering::SeqCst);
-        // Inter everywhere (OpenUI font), embedded
-        let mut fonts = egui::FontDefinitions::default();
-        let inter = decode_b64(concat!(include_str!("../assets/inter-0.b64"), include_str!("../assets/inter-1.b64"), include_str!("../assets/inter-2.b64")));
-        fonts.font_data.insert("Inter".to_owned(), egui::FontData::from_owned(inter).into());
-        fonts.families.entry(egui::FontFamily::Proportional).or_default().insert(0, "Inter".to_owned());
-        cc.egui_ctx.set_fonts(fonts);
-        Ok(Box::new(App::new()))
-    })))).unwrap_or_else(|_| Err(eframe::Error::AppCreation(Box::new(std::io::Error::new(std::io::ErrorKind::Other, "panic during GUI startup (see dpspulse.log)")))));
-    write_log(&format!("eframe::run_native returned: ok={} window_created={}", result.is_ok(), frame_seen.load(Ordering::SeqCst)));
-    if result.is_ok() && !frame_seen.load(Ordering::SeqCst) {
-        write_log("ERROR: GUI exited without ever creating a window");
-        rfd::MessageDialog::new()
-            .set_title("DPSPULSE window did not appear")
-            .set_description("DPSPULSE started but its window never appeared.\n\nClose any DPSPULSE.exe in Task Manager and run it again.\nDetails: dpspulse.log next to DPSPULSE.exe")
-            .set_level(rfd::MessageLevel::Error)
-            .show();
-    }
-    if let Err(e) = result {
-        write_log(&format!("GUI failed to start: {e}. Try updating GPU drivers."));
-        // No console to print to: native error popup so failure is never silent.
+    if let Some(e) = last_err {
+        write_log(&format!("all renderer attempts failed: {e}"));
         rfd::MessageDialog::new()
             .set_title("DPSPULSE could not start")
-            .set_description(format!("{e}\n\nTry updating GPU drivers.\nDetails: dpspulse.log next to DPSPULSE.exe"))
+            .set_description(format!("{e}\n\nTried wgpu/DX12, OpenGL and software rendering.\nSend dpspulse.log (next to DPSPULSE.exe, also on Desktop)."))
             .set_level(rfd::MessageLevel::Error)
             .show();
     }
@@ -769,6 +918,18 @@ mod tests {
         assert_eq!(single_instance_action(Some(17321), false), SingleInstance::LaunchDespiteStale);
         assert_eq!(repaint_interval_ms(true), 500);
         assert_eq!(repaint_interval_ms(false), 1000);
+    }
+    #[test]
+    fn renderer_attempts_order_and_override() {
+        let none: Vec<String> = vec![];
+        let a = renderer_attempts(&none);
+        assert_eq!(a.len(), 3);
+        assert_eq!(a[2], RendererChoice::Software); // software always last fallback
+        #[cfg(target_os = "windows")]
+        assert_eq!(a[0], RendererChoice::Wgpu); // DX12 first, not AMD OpenGL
+        assert_eq!(renderer_attempts(&["--renderer=glow".into()]), vec![RendererChoice::Glow]);
+        assert_eq!(renderer_attempts(&["--renderer=software".into()]), vec![RendererChoice::Software]);
+        assert_eq!(renderer_attempts(&["--renderer=wgpu".into()]), vec![RendererChoice::Wgpu]);
     }
     #[test]
     fn config_dir_uses_appdata() {
