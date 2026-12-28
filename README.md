@@ -16,6 +16,17 @@ Golden tests skip unless `DPSPULSE_GOLDEN_LOG=/path/to/combatlog.log` is set (lo
 
 Unofficial fan project, not affiliated with Cryptic Studios / Arc Games.
 
+## License
+
+DPSPULSE is released under the [MIT License](LICENSE).
+
+## Code signing
+
+Windows code signing is being set up through the SignPath Foundation free
+open-source program. See [CODE_SIGNING.md](CODE_SIGNING.md) for the signing
+policy and verification steps. Until signing is approved and configured,
+release builds are unsigned.
+
 ## First open
 DPSPULSE starts by itself from your remembered GameClient folder: past fights parse into **History**, new combat records in **Live**. Use **Open Past Log…** (or drag & drop a `.log`) for any older file.
 Windows SmartScreen may show “More info → Run anyway” for a new unsigned build — that popup is from Windows, not DPSPULSE; only code-signing removes it fully.
