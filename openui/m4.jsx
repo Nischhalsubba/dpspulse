@@ -4,6 +4,7 @@ import { ThemeProvider, library } from "@openuidev/dashboard-library";
 import { Renderer } from "@openuidev/react-lang";
 import { openuiLibrary, ThemeProvider as UITheme, createTheme } from "@openuidev/react-ui";
 import "@openuidev/react-ui/styles/index.css";
+import "./host.css";
 import "@fontsource/inter/400.css";
 import "@fontsource/inter/500.css";
 import "@fontsource/inter/600.css";
@@ -21,6 +22,43 @@ import ICONS from "./icons.js";
    table, KPI, card, accordion below is OpenUI Lang rendered by
    dashboard-library / react-ui. State lives in React; Lang is generated
    per view from the detailed snapshot (CLONE-SCHEMA.md), defensively. */
+
+
+// OpenUI dashboard/react-ui inject component CSS into runtime <style> tags.
+// In the Tauri exe those tags are CSP-blocked (Tauri adds a nonce to
+// style-src, which nullifies 'unsafe-inline' for style elements) — cards
+// rendered unstyled while external app.css + inline style attrs worked.
+// Mirror any blocked style tag into a constructable stylesheet (not
+// CSP-gated) and keep it in sync as libraries append rules.
+(function mirrorBlockedStyles() {
+  if (typeof document === "undefined" || !("adoptedStyleSheets" in document) ||
+      typeof CSSStyleSheet === "undefined") return;
+  const mirrored = new WeakMap();
+  const sync = tag => {
+    try {
+      const text = tag.textContent || "";
+      if (text.trim().length < 10) return;
+      let rules = -1;
+      try { rules = tag.sheet ? tag.sheet.cssRules.length : -1; } catch { rules = 0; }
+      if (rules > 0) return; // tag applied normally (web) — no mirror needed
+      let sheet = mirrored.get(tag);
+      if (!sheet) {
+        sheet = new CSSStyleSheet();
+        mirrored.set(tag, sheet);
+        document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
+        new MutationObserver(() => sync(tag))
+          .observe(tag, { childList: true, characterData: true, subtree: true });
+      }
+      if (sheet.__dpsText !== text) { sheet.__dpsText = text; sheet.replaceSync(text); }
+    } catch {}
+  };
+  const scan = () => document.querySelectorAll("style").forEach(sync);
+  scan();
+  new MutationObserver(scan).observe(document.documentElement,
+    { childList: true, subtree: true });
+  // goober writes on a microtask + libraries may append later; cheap re-scans
+  [0, 50, 250, 1000, 3000].forEach(t => setTimeout(scan, t));
+})();
 
 const params = new URLSearchParams(location.search);
 const initialLiveUrl = params.get("live") || (typeof window !== "undefined" ? window.__DPSPULSE_LIVE__ : null);
@@ -117,42 +155,6 @@ const uiDark = createTheme({ background: "#0b1220", foreground: "#111a2e",
   interactiveAccentHover: "#a5b4fc", textAccentPrimary: "#0b1220",
   borderDefault: "rgba(148,163,184,0.22)", radiusM: "10px" });
 // Host chrome follows the same tokens + Inter scale (12/13/14/16/20/28).
-const HOST_CSS = `
-*{box-sizing:border-box} body{margin:0;-webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility}
-::selection{background:rgba(79,70,229,.28)}
-.dps-root{font-family:Inter,system-ui,sans-serif;font-feature-settings:"cv11","ss01";letter-spacing:-0.011em}
-.dps-num{font-variant-numeric:tabular-nums}
-.dps-pill{transition:transform .24s ease,box-shadow .24s ease,background .24s ease,color .24s ease,border-color .24s ease,opacity .24s ease}
-.dps-pill:hover:not(:disabled){transform:translateY(-1px);box-shadow:0 4px 14px -6px rgba(79,70,229,.45);border-color:#4f46e5!important}
-.dps-pill:active:not(:disabled){transform:translateY(0)}
-.dps-root :focus-visible{outline:2px solid #4f46e5;outline-offset:2px;border-radius:8px}
-.dps-dark :focus-visible{outline-color:#a5b4fc}
-.dps-skip{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);clip-path:inset(50%);white-space:nowrap;left:8px;top:8px;z-index:100;background:#4f46e5;color:#fff;padding:8px 16px;border-radius:8px;font:600 14px Inter,sans-serif}
-.dps-skip:focus{width:auto;height:auto;overflow:visible;clip:auto;clip-path:none}
-@keyframes dpsFadeUp{from{opacity:0;transform:translateY(12px)}to{opacity:1;transform:none}}
-@keyframes dpsPulse{0%,100%{opacity:1}50%{opacity:.35}}
-@keyframes dpsShimmer{from{background-position:200% 0}to{background-position:-200% 0}}
-.dps-stream>*{animation:dpsFadeUp .36s cubic-bezier(.22,1,.36,1) both}
-.dps-stream>*:nth-child(2){animation-delay:.05s}.dps-stream>*:nth-child(3){animation-delay:.10s}
-.dps-stream>*:nth-child(4){animation-delay:.15s}.dps-stream>*:nth-child(5){animation-delay:.20s}
-.dps-stream>*:nth-child(6){animation-delay:.25s}.dps-stream>*:nth-child(n+7){animation-delay:.30s}
-.dps-card{box-shadow:0 3px 8px -3px rgba(13,13,13,.06),0 1px 2px -2px rgba(13,13,13,.04);transition:box-shadow .28s ease,transform .28s ease}
-
-.dps-row{transition:background .24s ease}
-.dps-row:hover{background:rgba(79,70,229,.07)!important}
-
-.dps-row img{transition:transform .28s ease}
-.dps-th{cursor:pointer;user-select:none;transition:color .24s ease}.dps-th:hover{color:#4f46e5!important}
-.dps-crumb{background:none;border:none;cursor:pointer;font-family:Inter,sans-serif;font-size:13px;padding:2px 4px;border-radius:6px;transition:color .24s ease}
-.dps-crumb:hover{color:#4f46e5!important;text-decoration:underline}
-.dps-help-pop{animation:dpsFadeUp .28s cubic-bezier(.22,1,.36,1) both}
-.dps-live-dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:#16b76f;animation:dpsPulse 1.6s ease-in-out infinite}
-.dps-skel{border-radius:12px;background:linear-gradient(100deg,rgba(100,116,139,.14) 40%,rgba(100,116,139,.28) 50%,rgba(100,116,139,.14) 60%);background-size:200% 100%;animation:dpsShimmer 1.4s ease-in-out infinite}
-.dps-progress{height:8px;border-radius:8px;background:rgba(100,116,139,.22);overflow:hidden}
-.dps-progress>div{height:100%;border-radius:8px;background:#4f46e5;transition:width .32s ease}
-.dps-kbd{margin-left:auto;font-size:11px;font-weight:600;color:inherit;opacity:.72;border:1px solid currentColor;border-radius:6px;padding:1px 6px;line-height:1.5}
-@media (prefers-reduced-motion:reduce){.dps-root *, .dps-root *::before, .dps-root *::after{animation:none!important;transition:none!important}}
-`;
 // Animated number: eases from previous value (live ticks + first build-in).
 function AnimatedNumber({ value, format }) {
   const [shown, setShown] = React.useState(0);
@@ -725,6 +727,7 @@ function App() {
   // WebSocket (web sync only). Identical payload shape.
   const applySnapshot = m => {
     if (!m || m.type !== "snapshot") return;
+    ipcRef.current.gotData = true;
     if (m.fingerprint) ipcRef.current.fp = String(m.fingerprint);
     if (typeof m.history_lines === "number") ipcRef.current.curHist = m.history_lines;
     if (typeof m.past_generation === "number") ipcRef.current.curGen = m.past_generation;
@@ -837,17 +840,24 @@ function App() {
     let dead = false, timer = null, tries = 0;
     const attempt = () => {
       tries++;
-      const timeout = new Promise((_, rej) =>
-        setTimeout(() => rej(new Error("timed out after 3s")), 3000));
-      Promise.race([tauriInvoke("bootstrap"), timeout]).then(res => {
+      const invokeP = tauriInvoke("bootstrap");
+      // Late success (after a timeout retry) still applies + clears any
+      // stale "bootstrap failed" status — data may already be flowing
+      // over the IPC snapshot poll.
+      invokeP.then(res => {
         if (dead) return;
         const info = tauriInfoOf(res);
         applyTauriInfo(info);
-        if (!info.liveUrl && !initialLiveUrl)
+        if (!ipcRef.current.gotData && !info.liveUrl && !initialLiveUrl)
           setStatus(info.status ? s(info.status)
             : "Native app ready — choose a log folder or Open Past Log to start.");
-      }).catch(e => {
-        if (dead) return;
+        else setStatus(prev => /bootstrap failed|native bridge slow/.test(prev)
+          ? "● Live (native IPC)" : prev);
+      }).catch(() => {});
+      const timeout = new Promise((_, rej) =>
+        setTimeout(() => rej(new Error("timed out after 3s")), 3000));
+      Promise.race([invokeP, timeout]).then(() => {}).catch(e => {
+        if (dead || ipcRef.current.gotData) return; // snapshots flowing: no stale banner
         if (tries < 4) {
           setStatus("Starting DPSPULSE — native bridge slow (" + s(e && e.message || e) +
             "), retrying " + tries + "/3… Remembered source is shown above; Open Past Log still works.");
@@ -1938,7 +1948,7 @@ function App() {
   // (OpenUI streaming feel); charts/tables/KPIs animate + hover via dashboard-library.
   const dashRenderer = (lang, key) => (
     <ThemeProvider key={key + "-" + mode} mode={mode} lightTheme={lightTheme} darkTheme={darkTheme}>
-      <div className="dps-stream" style={{maxWidth:"1240px",margin:"0 auto",padding:"0 32px"}}>
+      <div className="dps-stream" style={{margin:"0 auto",padding:"0 32px"}}>
         <Renderer response={lang} library={library} />
       </div>
     </ThemeProvider>
@@ -2032,7 +2042,7 @@ function App() {
       setZoom(nz); setRotStart(Math.min(Math.max(0, span - nvis), Math.max(0, center - frac * nvis)));
     };
     return (
-      <div style={{ maxWidth: "1240px", margin: "16px auto 0", padding: "0 32px" }}>
+      <div style={{ margin: "16px auto 0", padding: "0 32px" }}>
         <div className="dps-card" style={{ border: "1px solid " + line, borderRadius: 16,
           background: surface, padding: "20px", overflow: "hidden" }}>
           <div style={{ display: "flex", gap: 12, alignItems: "baseline", flexWrap: "wrap" }}>
@@ -2347,7 +2357,7 @@ function App() {
 
   // NW Hub exact attack breakdown with power/class icons (host table, OpenUI tokens)
   const iconTable = (title, cols, rows, foot) => (
-    <div style={{maxWidth:"1240px",margin:"16px auto 0",padding:"0 32px"}}>
+    <div style={{margin:"16px auto 0",padding:"0 32px"}}>
       <div className="dps-card" style={{border:"1px solid "+line,borderRadius:16,overflow:"hidden",background:surface}}>
         <div style={{padding:"20px 20px 8px",fontWeight:700,fontSize:16,letterSpacing:"-0.015em"}}>{title}</div>
         <div style={{overflowX:"auto"}}><table style={{width:"100%",borderCollapse:"collapse",fontSize:14}}>
@@ -2381,7 +2391,7 @@ function App() {
     const p=scopedPlayer(base,enc,petsIncluded);
     const tab=fewer&&EXTRA_TABS.includes(playerTab)?"Overview":playerTab;
     const header=(
-      <div style={{maxWidth:"1240px",margin:"16px auto 0",padding:"0 32px"}}>
+      <div style={{margin:"16px auto 0",padding:"0 32px"}}>
         <div className="dps-card" style={{display:"flex",gap:16,alignItems:"center",border:"1px solid "+line,borderRadius:16,padding:"20px",background:surface}}>
           <ClassIcon cls={p.class} size={56}/>
           <div style={{flex:1}}><div style={{fontSize:24,fontWeight:700,letterSpacing:"-0.02em"}}>{p.name}{p.handle?" @"+p.handle:""}</div>
@@ -2510,7 +2520,7 @@ function App() {
     const shown = acts.slice(0, 120);
     const max = Math.max(1, ...shown.map(a => a.damage));
     return (
-      <div style={{ maxWidth: "1240px", margin: "16px auto 0", padding: "0 32px" }}>
+      <div style={{ margin: "16px auto 0", padding: "0 32px" }}>
         <div className="dps-card" style={{ border: "1px solid " + line, borderRadius: 16, background: surface, padding: "20px" }}>
           <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
             <span style={{ fontWeight: 700, fontSize: 16 }}>Activations — bar per cast</span>
@@ -2549,7 +2559,7 @@ function App() {
     const rows = [...A(pt.powers)].sort((a, b) => b.damage - a.damage);
     return (
       <div>
-        <div style={{ maxWidth: "1240px", margin: "0 auto", padding: "0 32px" }}>
+        <div style={{ margin: "0 auto", padding: "0 32px" }}>
           {bar([pill("← Players", false, () => setView("party"), { key: "pet-back" }),
             label13("🐾 " + pt.name + " → owner " + pt.owner)])}
         </div>
@@ -2598,7 +2608,7 @@ function App() {
       : ["🔥 Boss fights", "Medium fights", "Trash / mob packs"].indexOf(a[0]) -
         ["🔥 Boss fights", "Medium fights", "Trash / mob packs"].indexOf(b[0]));
     return (
-      <div style={{ maxWidth: "1240px", margin: "16px auto 0", padding: "0 32px" }}>
+      <div style={{ margin: "16px auto 0", padding: "0 32px" }}>
         {encFilter.length > 0 && bar([
           <span key="b" style={{ fontSize: 13, fontWeight: 600, color: dark ? "#fdba74" : "#c2410c" }}>
             🔶 Filtered to {encFilter.map(id => { const e = encounters.find(x => x.id === id); return e ? encLabel(e) : "#" + id; }).join(", ")}
@@ -2683,7 +2693,7 @@ function App() {
     return <div>{sel.map(p => {
       const rows = [...p.powers].sort((a,b)=>b.damage-a.damage).slice(0,8);
       return <div key={pkey(p)}>
-        <div style={{maxWidth:"1240px",margin:"20px auto 0",padding:"0 32px",display:"flex",gap:12,alignItems:"center"}}>
+        <div style={{margin:"20px auto 0",padding:"0 32px",display:"flex",gap:12,alignItems:"center"}}>
           <ClassIcon cls={p.class} size={36}/>
           <div><button className="dps-pill" title={"Open " + p.name} aria-label={"Open " + p.name}
             onClick={() => openPlayer(pkey(p))}
@@ -2875,7 +2885,6 @@ function App() {
       onDragOver={e => { e.preventDefault(); setDrag(true); }}
       onDragLeave={() => setDrag(false)}
       onDrop={e => { e.preventDefault(); setDrag(false); onFile(e.dataTransfer.files[0]); }}>
-      <style>{HOST_CSS}</style>
       <a className="dps-skip" href="#dps-main">Skip to dashboard</a>
       <input ref={fileRef} type="file" accept=".log,.txt" style={{ display: "none" }}
         aria-label="Choose combat log file" title="Choose combat log file"
@@ -3003,7 +3012,7 @@ function App() {
       <div style={{ display: "flex", alignItems: "flex-start" }}>
       {leftNav && leftNavEl()}
       <main id="dps-main" style={{ flex: 1, minWidth: 0 }} aria-label="DPSPULSE dashboard">
-      <div style={{ maxWidth: "1240px", margin: "0 auto", padding: "24px 32px" }}>
+      <div style={{ margin: "0 auto", padding: "24px 32px" }}>
         <div role="status" aria-live="polite" style={{ fontSize: 13, color: muted, padding: "0 0 4px" }}>{status}</div>
         {errorBanner && (
           <div role="alert" style={{ border: "1px solid " + (dark ? "#f87171" : "#dc2626"),
@@ -3143,7 +3152,7 @@ function App() {
             {activeTab === "players" && view === "compare" && compareControls()}
             {activeTab === "players" && view === "player" && playerControls()}
             {activeTab === "players" && view === "rotation" && (
-              <div style={{ maxWidth: "1240px", margin: "0 auto" }}>{rotationControls()}</div>)}
+              <div style={{ margin: "0 auto" }}>{rotationControls()}</div>)}
             {activeTab === "players" && view === "compare" && compareSel.length < 2 &&
               emptyState("⚖️", "Pick 2+ players to compare",
                 "Tick the checkbox next to two or more players below, then hit Compare. You get DPS timeline, category totals, every cast, and per-encounter splits side by side.",
@@ -3176,7 +3185,7 @@ function App() {
       </div>
 
       {snap && activeTab === "dashboard" && (
-        <div style={{ maxWidth: "1240px", margin: "0 auto", padding: "0 32px" }}>
+        <div style={{ margin: "0 auto", padding: "0 32px" }}>
           {bar([label13("🏠 Home · Overview — start here, then drill in"),
             helpBtn("home", "Home · Overview",
               "The whole run at a glance: party damage, combat time, top Combat DPS, leaderboard, party DPS graph, top powers and recent fights. Combat DPS = damage ÷ encounter time (idle excluded); DPS includes idle. Click Players or Encounters to drill in."),
@@ -3207,7 +3216,7 @@ function App() {
         </div>)}
       {snap && activeTab === "players" && view === "party" && data.hasDetail && (
         <div>
-          <div style={{ maxWidth: "1240px", margin: "0 auto", padding: "0 32px" }}>{rotationControls()}</div>
+          <div style={{ margin: "0 auto", padding: "0 32px" }}>{rotationControls()}</div>
           <RotationLanes />
           {dashRenderer(rotationLang(), "rotation")}
         </div>
@@ -3216,7 +3225,7 @@ function App() {
         <div><RotationLanes />{dashRenderer(rotationLang(), "rotation-page")}</div>
       )}
       {snap && activeTab === "players" && view === "rotation" && !data.hasDetail && (
-        <div style={{ maxWidth: "1240px", margin: "0 auto", padding: "0 32px" }}>
+        <div style={{ margin: "0 auto", padding: "0 32px" }}>
           {emptyState("🔁", "No rotation data yet", "Cast-by-cast lanes need detailed combat lines. They appear automatically once fighting starts (Live) or a full Past Log is parsed.")}
         </div>
       )}
@@ -3235,13 +3244,13 @@ function App() {
       {snap && activeTab === "diagnostics" && (
         <div>
           {dashRenderer(diagnosticsLang(), "diagnostics")}
-          <div style={{ maxWidth: "1240px", margin: "0 auto", padding: "0 32px" }}>
+          <div style={{ margin: "0 auto", padding: "0 32px" }}>
             {uiRenderer(diagnosticsAccordionLang(), "diag-acc")}
           </div>
         </div>
       )}
 
-      <div style={{ maxWidth: "1240px", margin: "0 auto", padding: "24px 32px 32px", fontSize: 12, color: muted, lineHeight: 1.7 }}>
+      <div style={{ margin: "0 auto", padding: "24px 32px 32px", fontSize: 12, color: muted, lineHeight: 1.7 }}>
         DPS = damage / wall-clock duration (idle included) · Combat DPS = damage / sum of encounter durations
         the player was active in — one denominator everywhere. 🔥 boss · 🐾 pet · 🔵 Combat Advantage ·
         🟡 Crit · ⚪ Deflected · 🟣/🟩 approx debuff glow/window (debuffs not in log). DPSPULSE is an unofficial fan tool, not affiliated with Cryptic Studios or
