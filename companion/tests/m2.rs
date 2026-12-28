@@ -373,3 +373,101 @@ fn past_snapshot_embedded_before_watching_and_final() {
     sh.past_watching.store(true, std::sync::atomic::Ordering::SeqCst);
     assert_ne!(fp1, sh.change_fingerprint(), "watching transition triggers send");
 }
+
+fn line(sec: u32, dmg: u32) -> String { format!(
+    "26:11:22:10:37:{sec:02}.6::Gal,P[1 Gal@x],,*,Boss,C[3 Boss_X],Lashing Blade,Pn.a,Physical,,{dmg},2000\n") }
+fn wait_for(mut f: impl FnMut() -> bool) -> bool {
+    for _ in 0..60 { if f() { return true; } std::thread::sleep(Duration::from_millis(100)); } f()
+}
+
+#[test]
+fn ws_tauri_windows_https_origin_accepted() {
+    // Regression: Tauri v2 Windows origin https://tauri.localhost was
+    // not allowlisted -> WS 403 -> Live AND Past Log both dead silent.
+    let sh = Shared::new(); let stop = Arc::new(AtomicBool::new(false));
+    let port = serve_ws(WsConfig { port: 0, pairing_code: "123456".into(),
+        allowed_origins: vec!["https://dpspulse.vercel.app".into()] }, sh.clone(), stop.clone()).unwrap();
+    for origin in ["https://tauri.localhost", "http://tauri.localhost", "tauri://localhost"] {
+        let mut c = ws_connect(port, "/?code=123456", Some(origin));
+        assert!(read_until(&mut c, "hello").contains("101"), "{origin} must connect");
+    }
+    let mut evil = ws_connect(port, "/?code=123456", Some("https://evil.example"));
+    assert!(read_until(&mut evil, "403").contains("403"));
+    assert!(sh.events().iter().any(|e| e.contains("WS REJECTED")), "reject logged: {:?}", sh.events());
+    stop.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+#[test]
+fn resolve_windows_style_nested_folder_and_case() {
+    // Simulated Windows tree: user picks Neverwinter/ (or logs/), logs
+    // live in Live/logs/GameClient with mixed-case name.
+    let dir = std::env::temp_dir().join(format!("nw-resolve-{}", std::process::id()));
+    let gc = dir.join("Live").join("logs").join("GameClient");
+    std::fs::create_dir_all(&gc).unwrap();
+    std::fs::write(gc.join("CombatLog_2026-01-01_00-00-00.LOG"), line(11, 1000)).unwrap();
+    assert_eq!(resolve_log_folder(&dir), gc);
+    assert_eq!(resolve_log_folder(&dir.join("Live")), gc);
+    assert_eq!(resolve_log_folder(&dir.join("Live").join("logs")), gc);
+    assert!(folder_has_logs(&dir));
+    assert!(newest_log(&gc).is_some(), "case-insensitive log name");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn empty_folder_missing_and_empty_file_errors_not_silent() {
+    let dir = std::env::temp_dir().join(format!("nw-errors-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    // Empty folder: explicit error, still watching for /combatlog 1 file.
+    let sh = Shared::new(); let stop = Arc::new(AtomicBool::new(false));
+    let (d, s2, st) = (dir.clone(), sh.clone(), stop.clone());
+    let h = std::thread::spawn(move || tail_folder_mode(d, s2, st, StartMode::ParseExistingThenLive));
+    assert!(wait_for(|| sh.error().contains("No combatlog")), "err: {}", sh.error());
+    std::fs::write(dir.join("combatlog_2026-01-01_00-00-00.log"), line(11, 700)).unwrap();
+    assert!(wait_for(|| sh.agg.lock().unwrap().parsed == 1), "new file picked up live");
+    assert!(wait_for(|| sh.error().is_empty()), "error cleared: {}", sh.error());
+    stop.store(true, std::sync::atomic::Ordering::SeqCst); h.join().unwrap();
+    // Missing file + empty file + garbage file.
+    let sh2 = Shared::new();
+    assert_eq!(parse_existing_into_history(&dir.join("nope.log"), &sh2, StartMode::ParseExistingThenLive), 0);
+    assert!(sh2.error().contains("Could not open"), "{}", sh2.error());
+    assert!(!sh2.parse_active.load(std::sync::atomic::Ordering::Relaxed), "parse_active not stuck");
+    let empty = dir.join("combatlog_empty.log"); std::fs::write(&empty, "").unwrap();
+    parse_existing_into_history(&empty, &sh2, StartMode::ParseExistingThenLive);
+    assert!(sh2.error().contains("empty"), "{}", sh2.error());
+    assert!(sh2.past_watching.load(std::sync::atomic::Ordering::Relaxed), "empty file still watched");
+    let junk = dir.join("combatlog_junk.log"); std::fs::write(&junk, "hello\nworld\n").unwrap();
+    parse_existing_into_history(&junk, &sh2, StartMode::ParseExistingThenLive);
+    assert!(sh2.error().contains("0 combat lines"), "{}", sh2.error());
+    // Snapshot carries error + generation for UI banner.
+    let j = snapshot_detailed_live_json_past_opts(&sh2, true, false, false);
+    assert!(j.contains("\"source_error\":\"") && j.contains("0 combat lines"), "error in snapshot");
+    assert!(j.contains("\"past_generation\":"));
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn e2e_choose_file_ws_past_then_append_live() {
+    // Full path user hit: WS connected first, then choose combatlog,
+    // Past snapshot must arrive; appends must update Live + Past.
+    let dir = std::env::temp_dir().join(format!("nw-e2e-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let f1 = dir.join("combatlog_2026-01-01_00-00-00.log");
+    std::fs::write(&f1, format!("{}{}", line(11, 1000), line(12, 500))).unwrap();
+    let sh = Shared::new(); let stop = Arc::new(AtomicBool::new(false));
+    let port = serve_ws(WsConfig { port: 0, pairing_code: "123456".into(), allowed_origins: vec![] },
+        sh.clone(), stop.clone()).unwrap();
+    let mut c = ws_connect(port, "/?code=123456", Some("https://tauri.localhost"));
+    assert!(read_until(&mut c, "hello").contains("101"));
+    let (p, s2, st) = (f1.clone(), sh.clone(), stop.clone());
+    let h = std::thread::spawn(move || tail_file_mode(p, s2, st, StartMode::ParseExistingThenLive));
+    let got = read_until(&mut c, "\"past\":{");
+    assert!(got.contains("\"past\":{") && got.contains("Gal"), "past snapshot over WS");
+    let mut f = std::fs::OpenOptions::new().append(true).open(&f1).unwrap();
+    f.write_all(line(13, 700).as_bytes()).unwrap(); drop(f);
+    assert!(wait_for(|| sh.agg.lock().unwrap().parsed == 1), "live append parsed");
+    assert!(wait_for(|| sh.history.lock().unwrap().parsed == 3), "past append parsed");
+    let got2 = read_until(&mut c, "\"live_lines_total\":1");
+    assert!(got2.contains("\"live_lines_total\":1"), "live update over WS");
+    stop.store(true, std::sync::atomic::Ordering::SeqCst); h.join().unwrap();
+    std::fs::remove_dir_all(&dir).ok();
+}

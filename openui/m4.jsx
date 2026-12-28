@@ -75,6 +75,7 @@ function tauriInfoOf(res) {
     startupMode: pick("startup_mode", "startupMode", "start_mode", "startMode", "mode"),
     webSyncUrl: web || (live && /^https?:\/\//.test(String(live)) ? live : undefined),
     status: pick("status", "message"),
+    error: pick("error", "source_error"),
   };
 }
 const STARTUP_MODES = [
@@ -680,7 +681,8 @@ function App() {
   const fileRef = React.useRef(null);
   const pastUploadedRef = React.useRef(false); // user-uploaded Past Log wins over companion sync
   const [pastStatus, setPastStatus] = React.useState("");
-  const [nativeParse, setNativeParse] = React.useState(null); // {pct,file,lines} background Past Log parse
+  const [nativeParse, setNativeParse] = React.useState(null);
+  const [errorBanner, setErrorBanner] = React.useState(""); // never silent-fail // {pct,file,lines} background Past Log parse
   const dark = mode === "dark";
 
   const resetViews = () => {
@@ -730,6 +732,7 @@ function App() {
     }
     if (info.pastFile) setFileName(s(info.pastFile).split(/[\\/]/).pop());
     if (info.status) setStatus(s(info.status));
+    if (info.error !== undefined) setErrorBanner(s(info.error));
     return true;
   };
   // Run one native command: optimistic local patch, apply whatever the
@@ -740,12 +743,15 @@ function App() {
     return tauriInvoke(cmd, args).then(res => {
       const info = tauriInfoOf(res);
       if (info.cancelled) { setTauriInfo(prev); return false; }
-      applyTauriInfo(info, { toLive: false }); if (cmd === "choose_log_folder") setSessionMode("history");
+      applyTauriInfo(info, { toLive: false });
+      if (cmd === "choose_log_folder")
+        setSessionMode(tauriInfo.startupMode === "live" ? "live" : "history");
       if (doneMsg && !info.status) setStatus(doneMsg);
       return true;
     }).catch(e => {
       setTauriInfo(prev);
-      setStatus("Native app: " + cmd + " failed — " + s(e && e.message || e));
+      setErrorBanner("Native app: " + cmd + " failed — " + s(e && e.message || e) +
+        " · Try again, or Export diagnostics (Advanced) and share the file.");
       return false;
     });
   };
@@ -758,10 +764,13 @@ function App() {
       const info = tauriInfoOf(res);
       if (info.cancelled) { setStatus("Open Past Log cancelled."); return; }
       pastUploadedRef.current = false; // watched natively: mirror socket Past
+      setHistorySnap(null); setDetailSnap(null); setErrorBanner("");
+      setNativeParse({ pct: 0, file: "", lines: 0 }); // instant feedback, socket refines
       applyTauriInfo(info, { toLive: false });
       setSessionMode("history");
       if (!info.status) setStatus("🕘 Past Log opened natively — watched, new lines update it live.");
-    }).catch(e => setStatus("Native app: open_past_log failed — " + s(e && e.message || e)));
+    }).catch(e => { setNativeParse(null); setErrorBanner("Open Past Log failed — " +
+      s(e && e.message || e) + " · Try again, or Export diagnostics (Advanced) and share the file."); });
   };
   const chooseLogFolder = () => tauriCall("choose_log_folder", {},
     null, "Log folder chosen — DPSPULSE watches it; /combatlog 1 auto-records live.");
@@ -815,10 +824,13 @@ function App() {
       const connect = () => {
         setStatus(tries ? "Reconnecting to DPSPULSE companion…" : "Connecting to DPSPULSE companion…");
         ws = new WebSocket(liveUrl); wsRef.current = ws;
-        ws.onopen = () => { tries = 0; setStatus(isTauri
+        ws.onopen = () => { tries = 0; setErrorBanner(""); setStatus(isTauri
           ? "● Connected · Syncing live from the native app"
           : "● Connected · Syncing live — keep companion window open"); };
-        ws.onmessage = e => { const m = JSON.parse(e.data); if (m.type === "snapshot") {
+        ws.onmessage = e => { let m; try { m = JSON.parse(e.data); }
+          catch (err) { setErrorBanner("Live data arrived unreadable (" + err.message + ") — Export diagnostics (Advanced) and share the file."); return; }
+          if (m.type === "snapshot") {
+          if (m.source_error !== undefined) setErrorBanner(s(m.source_error));
           // Delta guard: identical seq = no state churn / re-render.
           setLiveSnap(prev => (prev && prev.seq === m.seq && !m.past) ? prev : m);
           if (O(m.detail).events) setDetailSnap({ session: "live", snap: m });
@@ -839,7 +851,12 @@ function App() {
           setStatus("● Connected · Synced live · " + (m.live_status || "") + " · " + (m.parse_health?.parsed || 0).toLocaleString() + " lines parsed" + (m.past_status ? " · " + m.past_status : ""));
         } };
         ws.onerror = () => { try { ws.close(); } catch {} };
-        ws.onclose = () => { if (!closed) { tries++; setStatus("○ Companion disconnected — retrying automatically… (is companion.exe running? Allow Local Network if asked)"); timer = setTimeout(connect, Math.min(5000, 500 * tries)); } };
+        ws.onclose = ev => { if (!closed) { tries++;
+          setErrorBanner("Live connection lost (code " + (ev && ev.code || "?") + ") — retrying automatically (" + tries + ")… " +
+            (isTauri ? "If this stays, End Task any old DPSPULSE and restart; then Export diagnostics (Advanced) and share the file."
+                     : "Is companion.exe running? Allow Local Network if asked."));
+          setStatus("○ Companion disconnected — retrying automatically…");
+          timer = setTimeout(connect, Math.min(5000, 500 * tries)); } };
       };
       connect();
       return () => { closed = true; clearTimeout(timer); if (ws) ws.close(); };
@@ -2928,6 +2945,21 @@ function App() {
       <main id="dps-main" style={{ flex: 1, minWidth: 0 }} aria-label="DPSPULSE dashboard">
       <div style={{ maxWidth: "1240px", margin: "0 auto", padding: "24px 32px" }}>
         <div role="status" aria-live="polite" style={{ fontSize: 13, color: muted, padding: "0 0 4px" }}>{status}</div>
+        {errorBanner && (
+          <div role="alert" style={{ border: "1px solid " + (dark ? "#f87171" : "#dc2626"),
+            borderRadius: 12, padding: "12px 16px", margin: "10px 0", background: dark ? "rgba(248,113,113,0.12)" : "#fef2f2",
+            color: dark ? "#fecaca" : "#991b1b", fontSize: 14, lineHeight: 1.55 }}>
+            <b>⚠ {errorBanner}</b>
+            <div style={{ display: "flex", gap: 8, marginTop: 10, flexWrap: "wrap" }}>
+              {isTauri && pill("📁 Choose log folder…", false, chooseLogFolder, { key: "err-folder" })}
+              {isTauri && pill("🕘 Open Past Log…", false, openPastLog, { key: "err-past" })}
+              {isTauri && pill("Export diagnostics (share)", false,
+                () => tauriInvoke("export_diagnostics").then(r => setStatus(s(r)))
+                  .catch(e => setStatus("Diagnostics export failed — " + s(e && e.message || e))),
+                { key: "err-diag", title: "Save a redacted diagnostics file to share" })}
+              {pill("Dismiss", false, () => setErrorBanner(""), { key: "err-x" })}
+            </div>
+          </div>)}
 
         {!snap && liveUrl && (
           <div role="status" style={{ border: "1px solid " + line, borderRadius: 16,

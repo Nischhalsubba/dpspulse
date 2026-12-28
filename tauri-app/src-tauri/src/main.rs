@@ -22,7 +22,7 @@
 
 use nw_companion::{
     gen_pairing_code, serve_ws, snapshot_detailed_live_json_past_opts, tail_file_mode,
-    tail_folder_mode, Shared, StartMode, WsConfig,
+    folder_has_logs, resolve_log_folder, tail_folder_mode, Shared, StartMode, WsConfig,
 };
 use serde::Serialize;
 use std::io::Write;
@@ -109,7 +109,7 @@ fn load_config() -> (Option<LogChoice>, StartMode) {
     match &c {
         LogChoice::Folder(p) if p.is_dir() => (Some(c), mode),
         LogChoice::File(p) if p.is_file() => (Some(c), mode),
-        _ => (None, mode),
+        _ => { write_log(&format!("Remembered source missing on disk: {} — asking user to choose again", c.label())); (None, mode) }
     }
 }
 fn save_config(c: &LogChoice, mode: StartMode) {
@@ -218,7 +218,7 @@ fn diagnostics_text(state: &AppState, app_version: &str) -> String {
         }
     }
     if crashes.is_empty() { crashes = "(none)".into(); }
-    format!("DPSPULSE diagnostics bundle\nShare this file for support. Paths, handles, emails and pairing codes are redacted; combat-log contents and player names are NOT included.\n\napp_version: {app_version}\nshell_version: {}\nos: {} {}\narch: {}\nunix_time: {}\nmode: {}\nsource_kind: {}\nsource_file: {}\nws_port: {}\nstatus: {}\nparse: active={} pct={:.1} lines={} bytes={}/{}\npast: watching={} paused={} updates={} file={}\nlive_lines_total: {}\nws_clients: {}\n{}\n{}\nperf: light_snapshot_bytes={} light_snapshot_gen_ms={:.1} bundle_gen_ms={:.1}\n\n--- app log (last 300 lines, redacted) ---\n{}\n\n--- crashes (latest 3, redacted) ---\n{}\n",
+    format!("DPSPULSE diagnostics bundle\nShare this file for support. Paths, handles, emails and pairing codes are redacted; combat-log contents and player names are NOT included.\n\napp_version: {app_version}\nshell_version: {}\nos: {} {}\narch: {}\nunix_time: {}\nmode: {}\nsource_kind: {}\nsource_file: {}\nws_port: {}\nstatus: {}\nparse: active={} pct={:.1} lines={} bytes={}/{}\npast: watching={} paused={} updates={} file={}\nlive_lines_total: {}\nws_clients: {}\n{}\n{}\nperf: light_snapshot_bytes={} light_snapshot_gen_ms={:.1} bundle_gen_ms={:.1}\nsource_error: {}\n\n--- source/parse/ws events ---\n{}\n\n--- app log (last 300 lines, redacted) ---\n{}\n\n--- crashes (latest 3, redacted) ---\n{}\n",
         env!("CARGO_PKG_VERSION"), std::env::consts::OS, std::env::consts::FAMILY, std::env::consts::ARCH,
         std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|x| x.as_secs()).unwrap_or(0),
         state.mode.lock().unwrap().as_str(),
@@ -238,6 +238,8 @@ fn diagnostics_text(state: &AppState, app_version: &str) -> String {
         agg_health("live_health", &state.shared.agg.lock().unwrap()),
         agg_health("past_health", &state.shared.history.lock().unwrap()),
         light, light_ms, started.elapsed().as_secs_f64() * 1000.0,
+        redact(&state.shared.error()),
+        state.shared.events().iter().map(|e| redact(e)).collect::<Vec<_>>().join("\n"),
         tail_redacted(&d.join("dpspulse.log"), 300), crashes)
 }
 /// One-click: save a shareable diagnostics .txt wherever the user picks.
@@ -307,6 +309,7 @@ struct Bootstrap {
     parse_active: bool,
     parse_pct: f64,
     parse_file: String,
+    error: String,
 }
 
 fn bootstrap_of(state: &AppState) -> Bootstrap {
@@ -334,6 +337,7 @@ fn bootstrap_of(state: &AppState) -> Bootstrap {
         parse_active: state.shared.parse_active.load(Ordering::Relaxed),
         parse_pct: state.shared.parse_pct(),
         parse_file: state.shared.parse_file.lock().unwrap().clone(),
+        error: state.shared.error(),
     }
 }
 
@@ -378,6 +382,18 @@ fn restart_tailer(state: &AppState) {
 }
 
 fn remember_and_restart(state: &AppState, choice: LogChoice, mode: StartMode) -> Bootstrap {
+    // Synchronous, user-visible validation: never silent nothing.
+    match &choice {
+        LogChoice::File(p) if !p.is_file() => state.shared.set_error(format!(
+            "Combat log file not found: {} — choose it again.", p.display())),
+        LogChoice::Folder(p) if !p.is_dir() => state.shared.set_error(format!(
+            "Log folder not found: {} — choose Neverwinter\\Live\\logs\\GameClient.", p.display())),
+        LogChoice::Folder(p) if !folder_has_logs(p) => state.shared.set_error(format!(
+            "No combatlog_*.log in {} (or its GameClient subfolder) — choose Neverwinter\\Live\\logs\\GameClient, or type /combatlog 1 in game; DPSPULSE keeps watching this folder.", p.display())),
+        LogChoice::Folder(p) => { state.shared.clear_error();
+            state.shared.log_event(format!("Folder resolved to {}", resolve_log_folder(p).display())); }
+        LogChoice::File(_) => state.shared.clear_error(),
+    }
     save_config(&choice, mode);
     *state.choice.lock().unwrap() = Some(choice);
     *state.mode.lock().unwrap() = mode;
@@ -650,7 +666,9 @@ fn main() {
                 pairing_code: state.code.clone(),
                 allowed_origins: vec![
                     "https://dpspulse.vercel.app".into(),
+                    "https://tauri.localhost".into(),
                     "http://tauri.localhost".into(),
+                    "https://asset.localhost".into(),
                     "tauri://localhost".into(),
                 ],
             };
@@ -667,10 +685,10 @@ fn main() {
                         state.code
                     ));
                 }
-                Err(e) => write_log(&format!(
-                    "Recording live (web sync unavailable: ports {PORT}–{} busy, {e}). Dashboard in this window still works via bootstrap port 0.",
-                    PORT + 20
-                )),
+                Err(e) => { let m = format!(
+                    "Live connection failed: ports {PORT}–{} busy ({e}). End Task any old DPSPULSE, then restart. Recording cannot reach this window until then.",
+                    PORT + 20);
+                    state.shared.set_error(m.clone()); write_log(&m); }
             }
             // Companion /dpspulse-focus probe (old GUI single-instance
             // check) asks this window to focus; poll the flag, log only.

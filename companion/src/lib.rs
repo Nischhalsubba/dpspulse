@@ -88,6 +88,16 @@ pub struct Shared {
     pub parse_total_bytes: AtomicU64,
     pub parse_lines: AtomicU64,
     pub parse_file: Mutex<String>,
+    /// Last user-visible source error ("" = none). NEVER silent-fail:
+    /// every choose/parse/live problem lands here + status + events,
+    /// rides every snapshot, and renders as a UI error banner.
+    pub error: Mutex<String>,
+    /// Ring of diagnostic events (source/parse/ws/tail), exported in
+    /// the shareable diagnostics bundle. No log contents/names.
+    pub events: Mutex<Vec<String>>,
+    /// Bumped on every Past Log parse start so WS re-sends Past even
+    /// when the same file is re-chosen (history_lines unchanged).
+    pub past_generation: AtomicU64,
 }
 impl Shared {
     pub fn new() -> Arc<Self> {
@@ -102,7 +112,9 @@ impl Shared {
             past_partial: Mutex::new(String::new()),
             parse_active: AtomicBool::new(false), parse_cancel: AtomicBool::new(false),
             parse_done_bytes: AtomicU64::new(0), parse_total_bytes: AtomicU64::new(0),
-            parse_lines: AtomicU64::new(0), parse_file: Mutex::new(String::new()) })
+            parse_lines: AtomicU64::new(0), parse_file: Mutex::new(String::new()),
+            error: Mutex::new(String::new()), events: Mutex::new(Vec::new()),
+            past_generation: AtomicU64::new(0) })
     }
     pub fn feed(&self, line: &str) { self.feed_batch(std::slice::from_ref(&line.to_string())); }
     /// Batched live feed: ONE aggregator lock + ONE lines/sec entry per
@@ -193,6 +205,13 @@ impl Shared {
         // when history_lines is unchanged since the last mid-parse send.
         if self.past_watching.load(Ordering::Relaxed) { h ^= 0x7761746368; }
         if self.past_paused.load(Ordering::Relaxed) { h ^= 0x7061757365; }
+        h ^= self.past_generation.load(Ordering::Relaxed).wrapping_mul(0x2545f4914f6cdd1d);
+        // Status/error/source changes must reach UI immediately, not on
+        // the 5s heartbeat (silent-fail bug: choosing a log changed
+        // only status, fingerprint stayed put).
+        for text in [self.status(), self.error(), self.log_file.lock().unwrap().clone()] {
+            for b in text.bytes() { h = (h ^ b as u64).wrapping_mul(0x100000001b3); }
+        }
         h
     }
     pub fn cancel_parse(&self) { self.parse_cancel.store(true, Ordering::SeqCst); }
@@ -211,6 +230,22 @@ impl Shared {
     }
     pub fn set_status(&self, msg: impl Into<String>) { *self.status.lock().unwrap() = msg.into(); }
     pub fn status(&self) -> String { self.status.lock().unwrap().clone() }
+    pub fn log_event(&self, msg: impl Into<String>) {
+        let ts = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs()).unwrap_or(0);
+        let mut v = self.events.lock().unwrap();
+        v.push(format!("[{ts}] {}", msg.into()));
+        let excess = v.len().saturating_sub(200); if excess > 0 { v.drain(..excess); }
+    }
+    pub fn events(&self) -> Vec<String> { self.events.lock().unwrap().clone() }
+    pub fn set_error(&self, msg: impl Into<String>) {
+        let m = msg.into();
+        self.log_event(format!("ERROR: {m}"));
+        self.set_status(m.clone());
+        *self.error.lock().unwrap() = m;
+    }
+    pub fn clear_error(&self) { self.error.lock().unwrap().clear(); }
+    pub fn error(&self) -> String { self.error.lock().unwrap().clone() }
     /// Reset encounter/session aggregates. Tailer offset stays at EOF, so only
     /// lines appended after the reset are counted — a fresh recording.
     pub fn reset_session(&self) {
@@ -249,7 +284,8 @@ pub fn snapshot_detailed_live_json_past_opts(sh: &Shared, include_past: bool, li
          \"past_watching\":{},\"past_paused\":{},\"past_updates\":{},\
          \"past_file\":\"{}\",\"past_status\":\"{}\",\"history_label\":\"{}\",\
          \"parse_active\":{},\"parse_pct\":{:.1},\"parse_lines\":{},\
-         \"parse_done_bytes\":{},\"parse_total_bytes\":{},\"parse_file\":\"{}\"",
+         \"parse_done_bytes\":{},\"parse_total_bytes\":{},\"parse_file\":\"{}\",\
+         \"source_error\":\"{}\",\"past_generation\":{},\"history_lines\":{},\"live_lines_total\":{}",
         esc(&sh.log_file.lock().unwrap()), esc(&sh.status()),
         sh.last_line_unix.load(Ordering::SeqCst),
         sh.past_watching.load(Ordering::Relaxed),
@@ -261,7 +297,10 @@ pub fn snapshot_detailed_live_json_past_opts(sh: &Shared, include_past: bool, li
         sh.parse_lines.load(Ordering::Relaxed),
         sh.parse_done_bytes.load(Ordering::Relaxed),
         sh.parse_total_bytes.load(Ordering::Relaxed),
-        esc(&sh.parse_file.lock().unwrap())));
+        esc(&sh.parse_file.lock().unwrap()),
+        esc(&sh.error()), sh.past_generation.load(Ordering::Relaxed),
+        sh.history_lines.load(Ordering::Relaxed),
+        sh.lines_total.load(Ordering::Relaxed)));
     if include_past && (sh.past_watching.load(Ordering::Relaxed) || sh.history_lines.load(Ordering::Relaxed) > 0) {
         let hist = sh.history.lock().unwrap();
         let past = nw_core::snapshot_detailed_json_opts(&hist, seq, 0.0, past_events);
@@ -304,19 +343,34 @@ pub fn snapshot_json(sh: &Shared) -> String {
 }
 
 // ---------- tailer ----------
-pub fn newest_log(folder: &Path) -> Option<PathBuf> {
-    let mut best: Option<(std::time::SystemTime, PathBuf)> = None;
-    for e in std::fs::read_dir(folder).ok()?.flatten() {
-        let p = e.path();
-        let name = p.file_name()?.to_str()?.to_string();
-        if name.starts_with("combatlog_") && name.ends_with(".log") {
-            if let Ok(m) = e.metadata().and_then(|md| md.modified()) {
-                if best.as_ref().map(|(t, _)| m > *t).unwrap_or(true) { best = Some((m, p)); }
-            }
-        }
-    }
-    best.map(|(_, p)| p)
+pub fn is_combat_log_name(name: &str) -> bool {
+    let n = name.to_ascii_lowercase();
+    n.starts_with("combatlog") && n.ends_with(".log")
 }
+pub fn newest_log(folder: &Path) -> Option<PathBuf> {
+    log_files(folder).into_iter().max_by_key(|p| {
+        std::fs::metadata(p).and_then(|m| m.modified())
+            .unwrap_or(std::time::SystemTime::UNIX_EPOCH)
+    })
+}
+fn child_dir_ci(parent: &Path, want: &str) -> Option<PathBuf> {
+    std::fs::read_dir(parent).ok()?.flatten().map(|e| e.path())
+        .find(|p| p.is_dir() && file_name(p).eq_ignore_ascii_case(want))
+}
+/// Users pick Neverwinter/, Live/, or logs/ instead of GameClient and
+/// got silent nothing. Resolve down to the folder actually holding
+/// combatlog_*.log (case-insensitive), else return the chosen folder.
+pub fn resolve_log_folder(folder: &Path) -> PathBuf {
+    if !log_files(folder).is_empty() { return folder.to_path_buf(); }
+    for rel in [&["GameClient"][..], &["logs", "GameClient"][..],
+                &["Live", "logs", "GameClient"][..], &["logs"][..], &["Live", "logs"][..]] {
+        let mut cur = folder.to_path_buf(); let mut ok = true;
+        for part in rel { match child_dir_ci(&cur, part) { Some(d) => cur = d, None => { ok = false; break; } } }
+        if ok && !log_files(&cur).is_empty() { return cur; }
+    }
+    folder.to_path_buf()
+}
+pub fn folder_has_logs(folder: &Path) -> bool { !log_files(&resolve_log_folder(folder)).is_empty() }
 
 fn file_name(p: &Path) -> String {
     p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| p.display().to_string())
@@ -327,7 +381,7 @@ fn log_files(folder: &Path) -> Vec<PathBuf> {
         for e in rd.flatten() {
             let p = e.path();
             let name = file_name(&p);
-            if name.starts_with("combatlog_") && name.ends_with(".log") { v.push(p); }
+            if is_combat_log_name(&name) { v.push(p); }
         }
     }
     v
@@ -387,6 +441,10 @@ fn read_appended(path: &Path, offset: &mut u64, partial: &mut String,
 fn drain(path: &Path, offset: &mut u64, partial: &mut String, sh: &Shared) {
     let lines = read_appended(path, offset, partial, sh, true);
     if lines.is_empty() { return; }
+    if sh.lines_total.load(Ordering::Relaxed) == 0 {
+        sh.log_event(format!("First live lines received from {}", file_name(path)));
+        sh.clear_error();
+    }
     sh.feed_batch(&lines);
     // Keep Past Log offset/partial in sync even while paused? No: paused
     // must NOT advance past_offset, so Resume catch-up re-reads exactly
@@ -419,6 +477,14 @@ pub fn parse_existing_into_history(path: &Path, sh: &Shared, mode: StartMode) ->
 pub fn parse_existing_into_history_stoppable(path: &Path, sh: &Shared, mode: StartMode,
                                              stop: Option<&AtomicBool>) -> u64 {
     if mode == StartMode::LiveFromNow { return 0; }
+    sh.past_generation.fetch_add(1, Ordering::SeqCst);
+    sh.log_event(format!("Past Log parse start: {} mode={}", file_name(path), mode.as_str()));
+    if let Err(e) = File::open(path) {
+        sh.parse_active.store(false, Ordering::SeqCst);
+        sh.past_watching.store(false, Ordering::Relaxed);
+        sh.set_error(format!("Could not open combat log {} ({e}). Choose the file again or check it still exists.", file_name(path)));
+        return 0;
+    }
     let cancelled = |sh: &Shared| sh.parse_cancel.load(Ordering::SeqCst)
         || stop.map(|f| f.load(Ordering::SeqCst)).unwrap_or(false);
     *sh.history.lock().unwrap() = Aggregator::new();
@@ -478,7 +544,10 @@ pub fn parse_existing_into_history_stoppable(path: &Path, sh: &Shared, mode: Sta
     }
     sh.set_status(format!("Parsing {} into Past Log in the background…", name));
     // Pass 2 (or only pass): feed history in chunks.
-    let Ok(f) = File::open(path) else { return 0 };
+    let f = match File::open(path) { Ok(f) => f, Err(e) => {
+        sh.parse_active.store(false, Ordering::SeqCst);
+        sh.set_error(format!("Could not open combat log {} ({e}).", file_name(path)));
+        return 0; } };
     let mut chunk: Vec<String> = Vec::with_capacity(4096);
     for line in BufReader::with_capacity(256 * 1024, f.take(limit)).lines() {
         let Ok(line) = line else { break };
@@ -513,8 +582,17 @@ pub fn parse_existing_into_history_stoppable(path: &Path, sh: &Shared, mode: Sta
     sh.past_updates.store(0, Ordering::Relaxed);
     sh.past_paused.store(false, Ordering::Relaxed);
     sh.past_watching.store(true, Ordering::Relaxed);
-    sh.set_status(format!(
-        "Past Log ready: {} lines parsed · watching this file for updates · recording live", n));
+    let parsed = sh.history.lock().unwrap().parsed;
+    sh.log_event(format!("Past Log parse done: {name} lines={n} parsed={parsed}"));
+    if n == 0 {
+        sh.set_error(format!("{name} is empty — nothing to parse yet. In game type /combatlog 1, fight, and Past Log will update live from this file."));
+    } else if parsed == 0 {
+        sh.set_error(format!("{name}: {n} lines but 0 combat lines recognized — is this really a Neverwinter combatlog_*.log file?"));
+    } else {
+        sh.clear_error();
+        sh.set_status(format!(
+            "Past Log ready: {} lines parsed · watching this file for updates · recording live", n));
+    }
     n
 }
 
@@ -536,6 +614,10 @@ fn eof_partial_at(path: &Path, len: u64) -> String {
 /// EOF (starts at 0); existing content goes to History per mode, never
 /// into Live totals. Truncation resets the Live session only.
 pub fn tail_file_mode(path: PathBuf, sh: Arc<Shared>, stop: Arc<AtomicBool>, mode: StartMode) {
+    sh.log_event(format!("Source file chosen: {} mode={}", file_name(&path), mode.as_str()));
+    if !path.is_file() {
+        sh.set_error(format!("Combat log file not found: {} — choose it again (was it moved/deleted?).", path.display()));
+    }
     *sh.log_file.lock().unwrap() = path.display().to_string();
     *sh.start_mode.lock().unwrap() = mode;
     if mode != StartMode::LiveFromNow {
@@ -569,6 +651,11 @@ pub fn tail_file(path: PathBuf, sh: Arc<Shared>, stop: Arc<AtomicBool>, include_
 ///   encounters (5s gap) with bounded per-encounter aggregates.
 pub fn tail_folder_mode(folder: PathBuf, sh: Arc<Shared>, stop: Arc<AtomicBool>, mode: StartMode) {
     use std::collections::HashSet;
+    let folder = resolve_log_folder(&folder);
+    sh.log_event(format!("Source folder: {} mode={}", folder.display(), mode.as_str()));
+    if !folder.is_dir() {
+        sh.set_error(format!("Log folder not found: {} — choose Neverwinter\\Live\\logs\\GameClient again.", folder.display()));
+    }
     *sh.start_mode.lock().unwrap() = mode;
     let mut known: HashSet<PathBuf> = log_files(&folder).into_iter().collect();
     let mut current: Option<PathBuf> = newest_log(&folder);
@@ -586,7 +673,7 @@ pub fn tail_folder_mode(folder: PathBuf, sh: Arc<Shared>, stop: Arc<AtomicBool>,
             sh.set_status(format!("Recording live: {} · {} · {} · Watching folder for new /combatlog 1 file",
                 file_name(p), mode.label(), sh.past_status()));
         }
-        None => sh.set_status("Waiting for new log — type /combatlog 1 in game"),
+        None => sh.set_error(format!("No combatlog_*.log found in {} — choose the GameClient folder (Neverwinter\\Live\\logs\\GameClient), or type /combatlog 1 in game and DPSPULSE will pick the new file up automatically.", folder.display())),
     }
     while !stop.load(Ordering::Relaxed) {
         let files = log_files(&folder);
@@ -613,6 +700,7 @@ pub fn tail_folder_mode(folder: PathBuf, sh: Arc<Shared>, stop: Arc<AtomicBool>,
         } else if let Some(p) = newest_log(&folder) {
             offset = 0; partial.clear();
             *sh.log_file.lock().unwrap() = p.display().to_string();
+            sh.clear_error();
             drain(&p, &mut offset, &mut partial, &sh);
             sh.set_status(format!("Recording live: {}", file_name(&p)));
             current = Some(p);
@@ -714,8 +802,13 @@ impl WsConfig {
     fn origin_ok(&self, origin: Option<&str>) -> bool {
         match origin {
             None => true, // non-browser client; pairing code still required
+            // Tauri webview origins: Windows https://tauri.localhost
+            // (v2 default; http in older), macOS/Linux tauri://localhost.
+            // Missing the https variant = WS 403 = Live AND Past dead.
             Some(o) => self.allowed_origins.iter().any(|a| a == o)
-                || o.starts_with("http://127.0.0.1") || o.starts_with("http://localhost"),
+                || o.starts_with("http://127.0.0.1") || o.starts_with("http://localhost")
+                || matches!(o, "https://tauri.localhost" | "http://tauri.localhost"
+                    | "tauri://localhost" | "https://asset.localhost" | "http://asset.localhost"),
         }
     }
 }
@@ -852,15 +945,19 @@ fn handle_client(mut s: TcpStream, cfg: &WsConfig, sh: &Shared, stop: &AtomicBoo
     }
     let code_ok = path.split("code=").nth(1).map(|c| c.split('&').next().unwrap_or("") == cfg.pairing_code).unwrap_or(false);
     if !code_ok || !cfg.origin_ok(headers.get("origin").map(|x| x.as_str())) {
+        sh.log_event(format!("WS REJECTED code_ok={code_ok} origin={:?} path={path}",
+            headers.get("origin")));
         s.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n")?;
         return Ok(());
     }
     let key = headers.get("sec-websocket-key").cloned().unwrap_or_default();
     s.write_all(format!("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {}\r\n\r\n", ws_accept(&key)).as_bytes())?;
     sh.clients.fetch_add(1, Ordering::SeqCst);
+    sh.log_event(format!("WS client connected origin={:?}", headers.get("origin")));
     let _r = (|| -> std::io::Result<()> { send_text(&mut s, "{\"v\":1,\"type\":\"hello\",\"parser\":\"nw-core 0.1.0\",\"paired\":true}")?;
     s.set_read_timeout(Some(Duration::from_millis(10)))?;
     let mut last_hist_sent = u64::MAX; // send Past Log snapshot on change
+    let mut last_past_gen_sent = u64::MAX;
     // Perf: light snapshot (no per-event arrays, ~30x smaller) at 1Hz.
     // Full detail only for the session the client subscribed to
     // ("detail:live"|"detail:past"), immediately then every 5s.
@@ -906,12 +1003,13 @@ fn handle_client(mut s: TcpStream, cfg: &WsConfig, sh: &Shared, stop: &AtomicBoo
             // Light first: while parsing, Past snapshot at most every 5s
             // and never full per-event detail; progress fields ride the
             // 1Hz light Live snapshot so UI updates without freezing.
-            let past_changed = hist_lines != last_hist_sent
+            let past_gen = sh.past_generation.load(Ordering::Relaxed);
+            let past_changed = (hist_lines != last_hist_sent || past_gen != last_past_gen_sent)
                 && (!parsing || last_past_send.elapsed() >= Duration::from_secs(5));
             let include_past = past_changed
                 || (!parsing && detail_due && detail_sub == Some("past"));
             let past_embedded = include_past && (sh.past_watching.load(Ordering::Relaxed) || hist_lines > 0);
-            if past_embedded { last_hist_sent = hist_lines; last_past_send = Instant::now(); }
+            if past_embedded { last_hist_sent = hist_lines; last_past_gen_sent = past_gen; last_past_send = Instant::now(); }
             let msg = snapshot_detailed_live_json_past_opts(
                 sh, include_past,
                 detail_due && detail_sub == Some("live"),
