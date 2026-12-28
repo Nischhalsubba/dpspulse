@@ -4,12 +4,53 @@
 use nw_core::Aggregator;
 use std::collections::HashMap;
 use std::fs::File;
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+
+/// How existing log content is handled at Start. Live recording always
+/// continues from EOF afterwards; old content NEVER pollutes Live totals.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum StartMode {
+    /// Ignore existing content; Live starts at 0 (dummy-safe default).
+    #[default]
+    LiveFromNow,
+    /// Parse the whole existing log into the History session, then
+    /// record live into the Live session. Both available at once.
+    ParseExistingThenLive,
+    /// Parse only the last fight (final encounter segment) of the
+    /// existing log into History, then record live.
+    LastFightOnly,
+}
+impl StartMode {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::LiveFromNow => "Live from now",
+            Self::ParseExistingThenLive => "Parse existing + continue live",
+            Self::LastFightOnly => "Last fight only + live",
+        }
+    }
+    pub fn desc(self) -> &'static str {
+        match self {
+            Self::LiveFromNow => "Starts at 0, only new combat counts",
+            Self::ParseExistingThenLive => "Old log in History tab, new combat in Live tab",
+            Self::LastFightOnly => "Final fight of old log in History, then live",
+        }
+    }
+    pub fn as_str(self) -> &'static str {
+        match self { Self::LiveFromNow => "live", Self::ParseExistingThenLive => "existing",
+            Self::LastFightOnly => "last-fight" }
+    }
+    pub fn from_str(s: &str) -> Self {
+        match s.trim() { "existing" => Self::ParseExistingThenLive,
+            "last-fight" => Self::LastFightOnly, _ => Self::LiveFromNow }
+    }
+    pub const ALL: [StartMode; 3] = [Self::LiveFromNow,
+        Self::ParseExistingThenLive, Self::LastFightOnly];
+}
 
 // ---------- shared state ----------
 pub struct Shared {
@@ -22,22 +63,45 @@ pub struct Shared {
     pub status: Mutex<String>,
     pub last_line_unix: AtomicU64,
     pub focus_requested: AtomicBool, // second launch asks exe window to focus (never opens browser)
+    /// History session: parsed existing/old log (separate from Live agg).
+    pub history: Mutex<Aggregator>,
+    pub history_label: Mutex<String>,
+    pub history_lines: AtomicU64,
+    pub start_mode: Mutex<StartMode>,
 }
 impl Shared {
     pub fn new() -> Arc<Self> {
         Arc::new(Self { agg: Mutex::new(Aggregator::new()), seq: AtomicU64::new(0),
             lines_recent: Mutex::new(Vec::new()), log_file: Mutex::new(String::new()), clients: AtomicU64::new(0), lines_total: AtomicU64::new(0),
-            status: Mutex::new("Waiting for new log — type /combatlog 1 in game".into()), last_line_unix: AtomicU64::new(0), focus_requested: AtomicBool::new(false) })
+            status: Mutex::new("Waiting for new log — type /combatlog 1 in game".into()), last_line_unix: AtomicU64::new(0), focus_requested: AtomicBool::new(false),
+            history: Mutex::new(Aggregator::new()), history_label: Mutex::new(String::new()),
+            history_lines: AtomicU64::new(0), start_mode: Mutex::new(StartMode::LiveFromNow) })
     }
-    pub fn feed(&self, line: &str) {
-        self.lines_total.fetch_add(1, Ordering::SeqCst);
-        self.last_line_unix.store(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0), Ordering::SeqCst);
-        self.agg.lock().unwrap().feed_line(line);
+    pub fn feed(&self, line: &str) { self.feed_batch(std::slice::from_ref(&line.to_string())); }
+    /// Batched live feed: ONE aggregator lock + ONE lines/sec entry per
+    /// drain chunk (was a lock + Vec push + retain per line — the hot
+    /// path during parse catch-up / busy fights).
+    pub fn feed_batch(&self, lines: &[String]) {
+        if lines.is_empty() { return; }
+        self.lines_total.fetch_add(lines.len() as u64, Ordering::Relaxed);
+        self.last_line_unix.store(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0), Ordering::Relaxed);
+        {
+            let mut agg = self.agg.lock().unwrap();
+            for line in lines { agg.feed_line(line); }
+        }
         let now = Instant::now();
         let mut v = self.lines_recent.lock().unwrap();
-        v.push((now, 1));
+        v.push((now, lines.len() as u64));
         v.retain(|(t, _)| now.duration_since(*t) < Duration::from_secs(5));
     }
+    pub fn feed_history_batch(&self, lines: &[String]) {
+        if lines.is_empty() { return; }
+        self.history_lines.fetch_add(lines.len() as u64, Ordering::Relaxed);
+        let mut agg = self.history.lock().unwrap();
+        for line in lines { agg.feed_line(line); }
+    }
+    pub fn set_history_label(&self, label: String) { *self.history_label.lock().unwrap() = label; }
+    pub fn history_label(&self) -> String { self.history_label.lock().unwrap().clone() }
     pub fn lines_per_sec(&self) -> f64 {
         let now = Instant::now();
         let v = self.lines_recent.lock().unwrap();
@@ -153,13 +217,80 @@ fn drain(path: &Path, offset: &mut u64, partial: &mut String, sh: &Shared) {
                         None => { partial.clear(); partial.push_str(SKIP_PARTIAL); return; }
                     }
                 }
-                while let Some(i) = partial.find('\n') {
-                    let line: String = partial.drain(..=i).collect();
-                    sh.feed(line.trim_end_matches(['\r', '\n']));
+                // Collect complete lines, feed as ONE batch (one lock).
+                let mut lines: Vec<String> = Vec::new();
+                let mut start = 0usize;
+                for (i, b) in partial.bytes().enumerate() {
+                    if b == b'\n' {
+                        lines.push(partial[start..i].trim_end_matches('\r').to_string());
+                        start = i + 1;
+                    }
                 }
+                if start > 0 { partial.drain(..start); }
+                sh.feed_batch(&lines);
             }
         }
     }
+}
+
+/// Stream-parse existing log content into the History session.
+/// ParseExistingThenLive: whole file. LastFightOnly: two streaming
+/// passes — pass 1 finds the final encounter segment start, pass 2
+/// feeds only lines from that fight. Never loads the file into RAM;
+/// 4096-line chunks, one lock per chunk. Returns history lines fed.
+pub fn parse_existing_into_history(path: &Path, sh: &Shared, mode: StartMode) -> u64 {
+    if mode == StartMode::LiveFromNow { return 0; }
+    *sh.history.lock().unwrap() = Aggregator::new();
+    sh.history_lines.store(0, Ordering::Relaxed);
+    let name = file_name(path);
+    let mut from_t: Option<f64> = None;
+    if mode == StartMode::LastFightOnly {
+        // Pass 1: encounter segmentation only.
+        let mut probe = Aggregator::new();
+        if let Ok(f) = File::open(path) {
+            let mut chunk: Vec<String> = Vec::with_capacity(4096);
+            for line in BufReader::with_capacity(256 * 1024, f).lines() {
+                let Ok(line) = line else { break };
+                chunk.push(line);
+                if chunk.len() >= 4096 {
+                    for l in &chunk { probe.feed_line(l); }
+                    chunk.clear();
+                }
+            }
+            for l in &chunk { probe.feed_line(l); }
+        }
+        match probe.encounters().last() {
+            Some(e) => {
+                from_t = Some(e.start);
+                sh.set_history_label(format!(
+                    "Last fight: {} +{} · {} · {} (History — old log, not live)",
+                    e.top_target, e.extra, e.class_label(), name));
+            }
+            None => sh.set_history_label(format!(
+                "Last fight: no encounter found in {name} (History)")),
+        }
+    } else {
+        sh.set_history_label(format!("History: {name} (parsed existing log)"));
+    }
+    sh.set_status(format!("Parsing {} into History…", name));
+    // Pass 2 (or only pass): feed history in chunks.
+    let Ok(f) = File::open(path) else { return 0 };
+    let mut chunk: Vec<String> = Vec::with_capacity(4096);
+    for line in BufReader::with_capacity(256 * 1024, f).lines() {
+        let Ok(line) = line else { break };
+        if let Some(t0) = from_t {
+            match nw_core::parse_line(&line) {
+                Some(e) if e.t >= t0 => {}
+                _ => continue,
+            }
+        }
+        chunk.push(line);
+        if chunk.len() >= 4096 { sh.feed_history_batch(&chunk); chunk.clear(); }
+    }
+    sh.feed_history_batch(&chunk);
+    let n = sh.history_lines.load(Ordering::Relaxed);
+    sh.set_status(format!("History ready: {} lines parsed · recording live", n));
+    n
 }
 
 fn eof_offset(path: &Path) -> u64 { std::fs::metadata(path).map(|m| m.len()).unwrap_or(0) }
@@ -176,59 +307,61 @@ fn eof_partial(path: &Path) -> String {
     SKIP_PARTIAL.to_string()
 }
 
-/// Tail a specific chosen log file. Default LIVE FROM NOW
-/// (`include_existing=false`): seek EOF, only lines appended after Start
-/// count (fixes dummy showing old-log damage). `include_existing=true`
-/// parses existing content first (Catching up). Truncation resets session.
-pub fn tail_file(path: PathBuf, sh: Arc<Shared>, stop: Arc<AtomicBool>, include_existing: bool) {
+/// Tail a specific chosen log file in `mode`. Live always records from
+/// EOF (starts at 0); existing content goes to History per mode, never
+/// into Live totals. Truncation resets the Live session only.
+pub fn tail_file_mode(path: PathBuf, sh: Arc<Shared>, stop: Arc<AtomicBool>, mode: StartMode) {
     *sh.log_file.lock().unwrap() = path.display().to_string();
-    let (mut offset, mut partial) = if include_existing {
-        sh.set_status(format!("Catching up: {}", file_name(&path)));
-        (0u64, String::new())
-    } else {
-        sh.set_status(format!("Live from now: {} — only new combat counts", file_name(&path)));
-        (eof_offset(&path), eof_partial(&path))
-    };
-    if include_existing { drain(&path, &mut offset, &mut partial, &sh); }
-    sh.set_status(format!("Recording live: {}", file_name(&path)));
-    while !stop.load(Ordering::SeqCst) {
+    *sh.start_mode.lock().unwrap() = mode;
+    if mode != StartMode::LiveFromNow {
+        parse_existing_into_history(&path, &sh, mode);
+    }
+    let (mut offset, mut partial) = (eof_offset(&path), eof_partial(&path));
+    sh.set_status(format!("Recording live: {} · {}", file_name(&path), mode.label()));
+    while !stop.load(Ordering::Relaxed) {
         drain(&path, &mut offset, &mut partial, &sh);
         std::thread::sleep(Duration::from_millis(100));
     }
 }
+/// Legacy bool wrapper: true = parse existing + live, false = live only.
+pub fn tail_file(path: PathBuf, sh: Arc<Shared>, stop: Arc<AtomicBool>, include_existing: bool) {
+    tail_file_mode(path, sh, stop, if include_existing {
+        StartMode::ParseExistingThenLive } else { StartMode::LiveFromNow })
+}
 
 /// Watch folder for live recording (100ms poll = auto-switch within 1s):
-/// - Default LIVE FROM NOW: existing latest log seeked to EOF, zero damage
-///   until new lines arrive. `include_existing=true` catches up old content.
-/// - NEW combatlog_*.log created by /combatlog 1: reset session, byte 0.
-/// - 24h /combatlog 1: same file keeps appending; core segments encounters
-///   (5s gap) with bounded per-encounter aggregates.
-pub fn tail_folder(folder: PathBuf, sh: Arc<Shared>, stop: Arc<AtomicBool>, include_existing: bool) {
+/// - Existing latest log: History per `mode`; Live seeks EOF (0 damage
+///   until new lines arrive) in every mode.
+/// - NEW combatlog_*.log created by /combatlog 1: reset Live session,
+///   byte 0; History is preserved.
+/// - 24h /combatlog 1: same file keeps appending; core segments
+///   encounters (5s gap) with bounded per-encounter aggregates.
+pub fn tail_folder_mode(folder: PathBuf, sh: Arc<Shared>, stop: Arc<AtomicBool>, mode: StartMode) {
     use std::collections::HashSet;
+    *sh.start_mode.lock().unwrap() = mode;
     let mut known: HashSet<PathBuf> = log_files(&folder).into_iter().collect();
     let mut current: Option<PathBuf> = newest_log(&folder);
     let (mut offset, mut partial) = (0u64, String::new());
     match &current {
         Some(p) => {
             *sh.log_file.lock().unwrap() = p.display().to_string();
-            if include_existing {
-                sh.set_status(format!("Catching up: {}", file_name(p)));
-                drain(p, &mut offset, &mut partial, &sh);
-            } else {
-                offset = eof_offset(p); partial = eof_partial(p);
+            if mode != StartMode::LiveFromNow {
+                parse_existing_into_history(p, &sh, mode);
             }
-            sh.set_status(format!("Recording live: {} · Live from now — only new combat counts · Watching for new /combatlog 1 file", file_name(p)));
+            offset = eof_offset(p); partial = eof_partial(p);
+            sh.set_status(format!("Recording live: {} · {} · Watching for new /combatlog 1 file",
+                file_name(p), mode.label()));
         }
         None => sh.set_status("Waiting for new log — type /combatlog 1 in game"),
     }
-    while !stop.load(Ordering::SeqCst) {
+    while !stop.load(Ordering::Relaxed) {
         let files = log_files(&folder);
         let fresh: Vec<&PathBuf> = files.iter().filter(|p| !known.contains(*p)).collect();
         if let Some(newest_fresh) = fresh.iter().max_by_key(|p| {
             std::fs::metadata(p).and_then(|m| m.modified()).unwrap_or(std::time::SystemTime::UNIX_EPOCH)
         }) {
             let p = (*newest_fresh).clone();
-            sh.reset_session();
+            sh.reset_session(); // Live only; History preserved
             offset = 0; partial.clear();
             *sh.log_file.lock().unwrap() = p.display().to_string();
             drain(&p, &mut offset, &mut partial, &sh);
@@ -248,15 +381,23 @@ pub fn tail_folder(folder: PathBuf, sh: Arc<Shared>, stop: Arc<AtomicBool>, incl
         std::thread::sleep(Duration::from_millis(100));
     }
 }
+/// Legacy bool wrapper: true = parse existing + live, false = live only.
+pub fn tail_folder(folder: PathBuf, sh: Arc<Shared>, stop: Arc<AtomicBool>, include_existing: bool) {
+    tail_folder_mode(folder, sh, stop, if include_existing {
+        StartMode::ParseExistingThenLive } else { StartMode::LiveFromNow })
+}
 
 /// Replay recorded log simulating live appends. speed: 1,10,100 (any f64;
 /// very large = near-instant for tests). Paces by log timestamps.
 pub fn replay(path: &Path, speed: f64, sh: &Shared) -> std::io::Result<u64> {
-    let text = std::fs::read_to_string(path)?;
+    // Streaming: never holds the whole log in RAM.
+    let file = File::open(path)?;
     *sh.log_file.lock().unwrap() = path.display().to_string();
     let mut prev_t: Option<f64> = None;
     let mut n = 0u64;
-    for line in text.lines() {
+    for line in BufReader::with_capacity(256 * 1024, file).lines() {
+        let line = line?;
+        let line = &line;
         if let Some(e) = nw_core::parse_line(line) {
             if let Some(pt) = prev_t {
                 let dt = (e.t - pt).max(0.0) / speed;

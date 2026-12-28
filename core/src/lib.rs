@@ -402,6 +402,35 @@ impl EncounterOutcome {
     }
 }
 
+/// One mob/enemy type inside an encounter: damage taken by that type.
+/// `internal` is the log's internal creature name (C[<id> Internal_Name]),
+/// `name` the display name; boss = internal id contains "Boss".
+#[derive(Debug, Clone, Default)]
+pub struct EncounterTarget {
+    pub name: String,
+    pub internal: String,
+    pub damage: f64,
+    pub hits: u64,
+    pub boss: bool,
+}
+impl EncounterTarget {
+    /// Mob-type label: display name, with internal type when it differs.
+    pub fn type_label(&self) -> String {
+        if self.internal.is_empty() || self.internal == self.name { self.name.clone() }
+        else { format!("{} ({})", self.name, self.internal) }
+    }
+}
+/// Internal creature type from a target id `C[<id> Internal_Name]`.
+pub fn internal_type(target_id: &str) -> String {
+    let t = target_id.trim();
+    if let Some(rest) = t.strip_prefix("C[") {
+        let rest = rest.strip_suffix(']').unwrap_or(rest);
+        // "<numeric id> <Internal_Name>" (name may itself contain spaces)
+        if let Some((_, name)) = rest.split_once(' ') { return name.trim().to_string(); }
+    }
+    String::new()
+}
+
 #[derive(Debug, Clone)]
 pub struct Encounter {
     pub start: f64,
@@ -417,6 +446,26 @@ pub struct Encounter {
     pub player_deaths: u64,
     /// A Boss-ID target was killed in `[start, end + 5]`.
     pub boss_killed: bool,
+    /// Mob/enemy-type breakdown, damage desc (boss types first on ties).
+    pub targets: Vec<EncounterTarget>,
+}
+impl Encounter {
+    pub fn class_label(&self) -> &'static str {
+        match self.class { EncounterClass::Boss => "Boss",
+            EncounterClass::Medium => "Medium", EncounterClass::Trash => "Trash" }
+    }
+    /// Boss mob types in this encounter (empty for trash/medium).
+    pub fn boss_targets(&self) -> Vec<&EncounterTarget> {
+        self.targets.iter().filter(|t| t.boss).collect()
+    }
+    /// True when any mob type matches `q` (case-insensitive substring
+    /// over display + internal type names).
+    pub fn matches_mob(&self, q: &str) -> bool {
+        let q = q.trim().to_lowercase();
+        q.is_empty() || self.top_target.to_lowercase().contains(&q)
+            || self.targets.iter().any(|t| t.name.to_lowercase().contains(&q)
+                || t.internal.to_lowercase().contains(&q))
+    }
 }
 
 /// Split-pet row aggregate, keyed (owner, pet name) in the aggregator.
@@ -818,7 +867,7 @@ impl Aggregator {
     }
     fn current_encounters(&self) -> Vec<Encounter> {
         // (start, end, damage, target damage, has boss, dummy-only, enemy types)
-        let mut segs: Vec<(f64, f64, f64, HashMap<String, f64>, bool, bool, HashSet<String>)> =
+        let mut segs: Vec<(f64, f64, f64, HashMap<String, f64>, bool, bool, HashSet<String>, HashMap<(String, String), EncounterTarget>)> =
             Vec::new();
         for ev in &self.damage_events {
             let need_new = match segs.last() {
@@ -826,7 +875,7 @@ impl Aggregator {
                 Some(s) => ev.t - s.1 > self.encounter_gap_s,
             };
             if need_new {
-                segs.push((ev.t, ev.t, 0.0, HashMap::new(), false, true, HashSet::new()));
+                segs.push((ev.t, ev.t, 0.0, HashMap::new(), false, true, HashSet::new(), HashMap::new()));
             }
             let s = segs.last_mut().unwrap();
             s.1 = ev.t;
@@ -836,6 +885,12 @@ impl Aggregator {
                 // Enemy type: creature target that is not a companion.
                 if ev.target_id.starts_with("C[") && !ev.target_id.contains(" Pet_") {
                     s.6.insert(ev.target.clone());
+                    let internal = internal_type(&ev.target_id);
+                    let boss = ev.target_id.contains("Boss");
+                    let t = s.7.entry((ev.target.clone(), internal.clone()))
+                        .or_insert_with(|| EncounterTarget {
+                            name: ev.target.clone(), internal, boss, ..Default::default() });
+                    t.damage += ev.applied; t.hits += 1; t.boss |= boss;
                 }
             }
             if ev.target_id.contains("Boss") {
@@ -868,9 +923,12 @@ impl Aggregator {
                 };
                 let (outcome, player_deaths, boss_killed) =
                     self.outcome_for(s.0, s.1, &class);
+                let mut targets: Vec<EncounterTarget> = s.7.into_values().collect();
+                targets.sort_by(|a, b| b.boss.cmp(&a.boss)
+                    .then(b.damage.partial_cmp(&a.damage).unwrap_or(std::cmp::Ordering::Equal)));
                 Encounter {
                     start: s.0, end: s.1, damage: s.2, top_target: top, extra, class,
-                    outcome, player_deaths, boss_killed,
+                    outcome, player_deaths, boss_killed, targets,
                 }
             })
             .collect()
@@ -1121,6 +1179,30 @@ mod unit {
         assert!(a.encounters().is_empty());
         let v1 = snapshot_json(&a, 1, 0.0);
         assert!(v1.contains("\"combat_dps\":20"), "{v1}");
+    }
+
+    #[test]
+    fn encounter_mob_breakdown_boss_and_trash() {
+        let mut a = Aggregator::new();
+        a.feed(&hit(100.0, "Herleifr", "C[1 Boss_Herleifr]"));
+        a.feed(&hit(101.0, "Herleifr", "C[1 Boss_Herleifr]"));
+        a.feed(&hit(102.0, "Frost Giant", "C[2 Giant_Frost]"));
+        a.feed(&hit(200.0, "Wolf", "C[3 Wolf]"));
+        let encs = a.encounters();
+        assert_eq!(encs.len(), 2);
+        assert_eq!(encs[0].class, EncounterClass::Boss);
+        assert_eq!(encs[0].targets.len(), 2);
+        assert!(encs[0].targets[0].boss, "boss type first");
+        assert_eq!(encs[0].targets[0].internal, "Boss_Herleifr");
+        assert_eq!(encs[0].boss_targets().len(), 1);
+        assert!(encs[0].matches_mob("frost"));
+        assert!(encs[0].matches_mob("Giant_Frost"));
+        assert!(!encs[0].matches_mob("wolf"));
+        assert_eq!(encs[1].class_label(), "Trash");
+        assert_eq!(internal_type("C[42 Boss_X Y]"), "Boss_X Y");
+        assert_eq!(internal_type("P[1 A@b]"), "");
+        let j = snapshot_detailed_json(&a, 1, 0.0);
+        assert!(j.contains("\"targets\":[{\"name\":\"Herleifr\""), "{j}");
     }
 
     #[test]
@@ -1548,8 +1630,11 @@ pub fn snapshot_detailed_json(agg: &Aggregator, seq: u64, lines_per_sec: f64) ->
                 )
             })
             .collect();
+        let targets_json: Vec<String> = e.targets.iter().map(|t| format!(
+            "{{\"name\":\"{}\",\"internal\":\"{}\",\"damage\":{:.0},\"hits\":{},\"boss\":{}}}",
+            json_esc(&t.name), json_esc(&t.internal), t.damage, t.hits, t.boss)).collect();
         detail_encs.push_str(&format!(
-            "{{\"id\":{},\"name\":\"{}\",\"extra\":{},\"class\":\"{}\",\"outcome\":\"{}\",\"player_deaths\":{},\"boss_killed\":{},\"start_rel\":{:.1},\"duration_s\":{:.1},\"damage\":{:.0},\"dps\":{:.0},\"players\":[{}]}}",
+            "{{\"id\":{},\"name\":\"{}\",\"extra\":{},\"class\":\"{}\",\"outcome\":\"{}\",\"player_deaths\":{},\"boss_killed\":{},\"start_rel\":{:.1},\"duration_s\":{:.1},\"damage\":{:.0},\"dps\":{:.0},\"targets\":[{}],\"players\":[{}]}}",
             i + 1,
             json_esc(&e.top_target),
             e.extra,
@@ -1561,6 +1646,7 @@ pub fn snapshot_detailed_json(agg: &Aggregator, seq: u64, lines_per_sec: f64) ->
             e.duration(),
             e.damage,
             e.damage / e.duration().max(1.0),
+            targets_json.join(","),
             rows_json.join(",")
         ));
     }

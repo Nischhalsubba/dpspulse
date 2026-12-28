@@ -5,7 +5,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use std::time::Duration;
 
-fn log_path() -> Option<String> { std::env::var("DPSPULSE_GOLDEN_LOG").ok().filter(|p| std::path::Path::new(p).exists()) }
+const LOG: &str = "/home/hatch/workspace/user/files/combatlog_2026-11-22_00-00-00_0_bwh8.log";
 
 fn ws_connect(port: u16, path: &str, origin: Option<&str>) -> TcpStream {
     let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
@@ -29,7 +29,6 @@ fn ws_accept_rfc6455_vector() {
 
 #[test]
 fn replay_golden_and_ws_snapshots() {
-    let Some(LOG) = log_path() else { return };
     let sh = Shared::new();
     let stop = Arc::new(AtomicBool::new(false));
     let port = serve_ws(WsConfig { port: 0, pairing_code: "123456".into(), allowed_origins: vec!["https://tracker.example".into()] }, sh.clone(), stop.clone()).unwrap();
@@ -44,22 +43,22 @@ fn replay_golden_and_ws_snapshots() {
     let hello = read_until(&mut good, "hello");
     assert!(hello.contains("101") && hello.contains("\"paired\":true"), "hello: {}", &hello[..hello.len().min(300)]);
     // replay at very high speed (API accepts any f64; CLI exposes 1/10/100)
-    let n = replay(std::path::Path::new(&LOG), 1_000_000.0, &sh).unwrap();
+    let n = replay(std::path::Path::new(LOG), 1_000_000.0, &sh).unwrap();
     assert_eq!(n, 155_220);
     // snapshot totals match golden
     let snap = snapshot_json(&sh);
     assert!(snap.contains("\"parsed\":155198"), "parsed in snap");
     assert!(snap.contains("\"dropped\":22"), "dropped in snap");
-    
-    // extract PlayerOne damage
+    assert!(snap.contains("\"name\":\"Ar-chew\""), "Ar-chew in snap");
+    // extract Ar-chew damage
     let agg = sh.agg.lock().unwrap();
-    let ar = agg.sorted_players()[0];
-    assert!((ar.damage - 5_085_000_000.0).abs() < 5_000_000.0, "PlayerOne damage {}", ar.damage);
+    let ar = agg.players.get("Ar-chew").unwrap();
+    assert!((ar.damage - 5_085_000_000.0).abs() < 5_000_000.0, "Ar-chew damage {}", ar.damage);
     assert_eq!(ar.hits, 13_548);
     drop(agg);
     // WS client receives live snapshots with totals
-    let got = read_until(&mut good, "snapshot");
-    assert!(got.contains("\"type\":\"snapshot\"") , "ws snapshot received");
+    let got = read_until(&mut good, "Ar-chew");
+    assert!(got.contains("\"type\":\"snapshot\"") && got.contains("Ar-chew"), "ws snapshot received");
     stop.store(true, std::sync::atomic::Ordering::SeqCst);
 }
 
@@ -68,21 +67,23 @@ fn tail_partial_lines_and_rotation() {
     let dir = std::env::temp_dir().join(format!("nw-tail-test-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let f1 = dir.join("combatlog_2026-01-01_00-00-00.log");
-    std::fs::write(&f1, "26:11:22:10:37:11.6::PlayerTen,P[1 PlayerTen@x],,*,Boss,C[3 Boss],Lashing Blade,Pn.a,Physical,Critical,1000,2000\n26:11:22:10:37:12.6::PlayerTen,P[1 PlayerTen@x],,*,Boss,C[3 Boss],Lashing Blade,Pn.a,Physical,,500").unwrap(); // partial, no newline
+    std::fs::write(&f1, "26:11:22:10:37:11.6::Gal,P[1 Gal@x],,*,Boss,C[3 Boss],Lashing Blade,Pn.a,Physical,Critical,1000,2000\n26:11:22:10:37:12.6::Gal,P[1 Gal@x],,*,Boss,C[3 Boss],Lashing Blade,Pn.a,Physical,,500").unwrap(); // partial, no newline
     let sh = Shared::new();
     let stop = Arc::new(AtomicBool::new(false));
     let (d, s2, st) = (dir.clone(), sh.clone(), stop.clone());
     let h = std::thread::spawn(move || tail_folder(d, s2, st, true));
     std::thread::sleep(Duration::from_millis(600));
-    assert_eq!(sh.agg.lock().unwrap().parsed, 1, "partial line held");
+    assert_eq!(sh.history.lock().unwrap().parsed, 1, "existing parsed to History");
+    assert_eq!(sh.agg.lock().unwrap().parsed, 0, "Live starts at 0");
     // complete partial line via append
     let mut f = std::fs::OpenOptions::new().append(true).open(&f1).unwrap();
     f.write_all(b",2000\n").unwrap(); drop(f);
     std::thread::sleep(Duration::from_millis(600));
     {
-        let agg = sh.agg.lock().unwrap();
-        assert_eq!(agg.parsed, 2);
-        assert_eq!(agg.players["PlayerTen"].damage, 1500.0);
+        // Completed partial line was pre-existing: EOF was mid-line, so
+        // its remainder is skipped for Live (never double-counted).
+        assert_eq!(sh.history.lock().unwrap().players["Gal"].damage, 1000.0);
+        assert_eq!(sh.agg.lock().unwrap().parsed, 0);
     }
     stop.store(true, std::sync::atomic::Ordering::SeqCst);
     h.join().unwrap();
@@ -100,7 +101,8 @@ fn tail_folder_auto_switches_to_new_live_log() {
     let (d, s2, st) = (dir.clone(), sh.clone(), stop.clone());
     let h = std::thread::spawn(move || tail_folder(d, s2, st, true));
     std::thread::sleep(Duration::from_millis(500));
-    assert_eq!(sh.agg.lock().unwrap().players["Gal"].damage, 1000.0, "existing latest caught up");
+    assert_eq!(sh.history.lock().unwrap().players["Gal"].damage, 1000.0, "existing latest in History");
+    assert!(sh.agg.lock().unwrap().players.is_empty(), "Live clean at start");
     assert!(sh.status().contains("Recording live"), "status: {}", sh.status());
     // /combatlog 1 creates a NEW file: must reset + record from its first line
     let f2 = dir.join("combatlog_2026-01-01_01-00-00.log");
@@ -139,5 +141,60 @@ fn live_from_now_dummy_starts_zero() {
     assert_eq!(sh.agg.lock().unwrap().players["Gal"].damage, 5000.0, "only new dummy hit counts");
     stop.store(true, std::sync::atomic::Ordering::SeqCst);
     h.join().unwrap();
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn parse_existing_then_live_both_sessions() {
+    // User ask: record live AND parse old log — History + Live at once.
+    let dir = std::env::temp_dir().join(format!("nw-both-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let line = |sec: u32, dmg: u32| format!(
+        "26:11:22:10:37:{sec:02}.6::Gal,P[1 Gal@x],,*,Boss,C[3 Boss_X],Lashing Blade,Pn.a,Physical,,{dmg},2000\n");
+    let f1 = dir.join("combatlog_2026-01-01_00-00-00.log");
+    std::fs::write(&f1, format!("{}{}", line(11, 1000), line(12, 500))).unwrap();
+    let sh = Shared::new();
+    let stop = Arc::new(AtomicBool::new(false));
+    let (d, s2, st) = (dir.clone(), sh.clone(), stop.clone());
+    let h = std::thread::spawn(move || tail_folder_mode(d, s2, st, StartMode::ParseExistingThenLive));
+    std::thread::sleep(Duration::from_millis(700));
+    assert_eq!(sh.history.lock().unwrap().players["Gal"].damage, 1500.0, "old parse in History");
+    assert!(sh.agg.lock().unwrap().players.is_empty(), "Live starts 0");
+    assert!(sh.history_label().contains("History"));
+    let mut f = std::fs::OpenOptions::new().append(true).open(&f1).unwrap();
+    f.write_all(line(13, 700).as_bytes()).unwrap(); drop(f);
+    std::thread::sleep(Duration::from_millis(700));
+    assert_eq!(sh.agg.lock().unwrap().players["Gal"].damage, 700.0, "live records new only");
+    assert_eq!(sh.history.lock().unwrap().players["Gal"].damage, 1500.0, "history unchanged");
+    stop.store(true, std::sync::atomic::Ordering::SeqCst);
+    h.join().unwrap();
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn last_fight_only_history() {
+    let dir = std::env::temp_dir().join(format!("nw-lastfight-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    // Fight 1 (trash, 10:37) then fight 2 (boss, 10:40, >5s gap).
+    let f1 = dir.join("combatlog_2026-01-01_00-00-00.log");
+    std::fs::write(&f1, concat!(
+        "26:11:22:10:37:11.6::Gal,P[1 Gal@x],,*,Wolf,C[3 Wolf],Lashing Blade,Pn.a,Physical,,1000,2000\n",
+        "26:11:22:10:37:12.6::Gal,P[1 Gal@x],,*,Wolf,C[3 Wolf],Lashing Blade,Pn.a,Physical,,1000,2000\n",
+        "26:11:22:10:40:11.6::Gal,P[1 Gal@x],,*,Herleifr,C[4 Boss_Herleifr],Lashing Blade,Pn.a,Physical,,3000,2000\n",
+        "26:11:22:10:40:12.6::Gal,P[1 Gal@x],,*,Frost Giant,C[5 Giant_Frost],Lashing Blade,Pn.a,Physical,,500,2000\n",
+    )).unwrap();
+    let sh = Shared::new();
+    let n = parse_existing_into_history(&f1, &sh, StartMode::LastFightOnly);
+    assert_eq!(n, 2, "only last-fight lines fed");
+    let hist = sh.history.lock().unwrap();
+    assert_eq!(hist.players["Gal"].damage, 3500.0);
+    let encs = hist.encounters();
+    assert_eq!(encs.len(), 1);
+    assert_eq!(encs[0].class_label(), "Boss");
+    assert_eq!(encs[0].targets.len(), 2, "boss + adds mob breakdown");
+    drop(hist);
+    assert!(sh.history_label().contains("Last fight: Herleifr"));
+    assert_eq!(StartMode::from_str("last-fight"), StartMode::LastFightOnly);
+    assert_eq!(StartMode::from_str("bogus"), StartMode::LiveFromNow);
     std::fs::remove_dir_all(&dir).ok();
 }

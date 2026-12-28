@@ -9,5 +9,7 @@ nw-core = { path = "../core" }
 
 [profile.release]
 opt-level = 3
-lto = true
-strip = true
+lto = "fat"
+codegen-units = 1
+strip = "symbols"
+debug = false
