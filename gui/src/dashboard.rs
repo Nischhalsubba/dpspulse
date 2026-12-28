@@ -1437,7 +1437,12 @@ pub fn tab_bar(ui: &mut egui::Ui, st: &mut DashState, snap: Option<&Snap>) {
         if st.fewer_tabs && st.show_more_tabs && chip(ui, "Show fewer", false) {
             st.show_more_tabs = false;
         }
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+    });
+    // Actions on their OWN wrapped row: right_to_left inside
+    // horizontal_wrapped overlapped tabs at 1100px (user screenshot).
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 10.0;
+        {
             if chip(ui, if st.dark { "\u{2600} Light" } else { "\u{1f319} Dark" }, st.dark) {
                 st.dark = !st.dark; set_dark(st.dark);
             }
@@ -1465,7 +1470,7 @@ pub fn tab_bar(ui: &mut egui::Ui, st: &mut DashState, snap: Option<&Snap>) {
                     st.export_msg = Some("Players CSV copied to clipboard".into());
                 }
             }
-        });
+        }
     });
 }
 
@@ -1744,7 +1749,7 @@ fn dashboard(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap, live_status: &s
     if snap.players.is_empty() {
         card_frame(ui, st.card_progress(), |ui| {
             heading(ui, "Waiting for combat");
-            muted(ui, "Choose Log Folder, type /combatlog 1 in game, then fight — data appears here live, inside the app. No browser needed.".into());
+            muted(ui, "Live: type /combatlog 1 in game, then fight. Past log: Open Past Log at the top, then History tab. Everything stays inside the app — no browser needed.".into());
         });
         return;
     }
@@ -1909,7 +1914,7 @@ fn players(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap) {
         });
         ui.add_space(10.0);
         if scoped.is_empty() {
-            muted(ui, "Waiting for combat \u{2014} /combatlog 1 in game, then fight.".into());
+            muted(ui, "No fights here yet. Live tab: in game type /combatlog 1, then fight — players appear automatically. Past fight: click Open Past Log at the top (or drag & drop a .log) and check the History tab.".into());
         }
         let mut clicked: Option<String> = None;
         let mut clicked_pet: Option<(String, String)> = None;

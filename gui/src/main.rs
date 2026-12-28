@@ -49,16 +49,21 @@ pub fn parse_config(s: &str) -> Option<LogChoice> {
     let p = PathBuf::from(t);
     if p.is_dir() { Some(LogChoice::Folder(p)) } else { Some(LogChoice::File(p)) }
 }
-/// Startup mode from config line 2 (`mode\t<live|existing|last-fight>`).
+/// Startup mode. Default (and one-time migration for old configs without
+/// `config-v2`): Parse existing + continue live, so History is never a
+/// confusing empty 0 on first open. Explicit choice after v2 is respected.
 pub fn parse_config_mode(s: &str) -> StartMode {
+    if !s.lines().any(|l| l.trim() == "config-v2") {
+        return StartMode::ParseExistingThenLive;
+    }
     for line in s.lines() {
         if let Some(m) = line.strip_prefix("mode\t") { return StartMode::from_str(m); }
     }
-    StartMode::LiveFromNow
+    StartMode::ParseExistingThenLive
 }
 fn load_config() -> (Option<LogChoice>, StartMode) {
     let Ok(text) = std::fs::read_to_string(config_dir().join("config.txt")) else {
-        return (None, StartMode::LiveFromNow);
+        return (None, StartMode::ParseExistingThenLive);
     };
     let mode = parse_config_mode(&text);
     let Some(c) = parse_config(&text) else { return (None, mode) };
@@ -75,7 +80,7 @@ fn save_config(c: &LogChoice, mode: StartMode) {
         LogChoice::Folder(p) => format!("folder\t{}", p.display()),
         LogChoice::File(p) => format!("file\t{}", p.display()),
     };
-    let _ = std::fs::write(d.join("config.txt"), format!("{v}\nmode\t{}", mode.as_str()));
+    let _ = std::fs::write(d.join("config.txt"), format!("{v}\nmode\t{}\nconfig-v2", mode.as_str()));
 }
 fn log_file_paths() -> Vec<PathBuf> {
     let mut v = Vec::new();
@@ -303,7 +308,7 @@ impl App {
         Self {
             choice: None, code: gen_pairing_code(), running: false, shared: None, stop: None,
             error: None, status_log: Vec::new(), show_overlay: false,
-            start_mode: StartMode::LiveFromNow, session_history: false,
+            start_mode: StartMode::ParseExistingThenLive, session_history: true,
             snap_history: Some(dashboard::Snap::empty()), history_label: String::new(),
             self_name: String::new(), auto_started: false, port: PORT, dash: Default::default(),
             snap: Some(dashboard::Snap::empty()),
@@ -455,6 +460,14 @@ impl App {
             None => self.log("File picker cancelled"),
         }
     }
+    fn open_past_log(&mut self) {
+        // Explicit past-log action: parse immediately into History, keep
+        // recording new lines live. Never a silent no-op.
+        self.start_mode = StartMode::ParseExistingThenLive;
+        self.session_history = true;
+        self.log("Opening past log — it will parse into History now, and new combat keeps recording in Live.");
+        self.pick_file();
+    }
     fn pick_folder(&mut self) {
         self.log("Opening folder picker…");
         match rfd::FileDialog::new()
@@ -481,6 +494,12 @@ impl eframe::App for App {
             ctx.set_zoom_factor(self.dash.ui_scale);
         }
         self.frames += 1;
+        let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().filter_map(|f| f.path.clone()).collect());
+        if let Some(path) = dropped.into_iter().next() {
+            self.start_mode = StartMode::ParseExistingThenLive;
+            self.session_history = true;
+            self.set_choice(LogChoice::File(path));
+        }
         self.frame_seen.store(true, Ordering::SeqCst);
         // Poll background workers (non-blocking try_recv only).
         if let Some(rx) = &self.config_rx {
@@ -489,8 +508,13 @@ impl eframe::App for App {
                 self.config_rx = None;
                 self.start_mode = mode;
                 match choice {
-                    Some(c) => { self.log(&format!("Remembered {}", c.label())); self.choice = Some(c); self.show_setup = false; }
-                    None => self.log("Nothing chosen yet — Choose Log Folder (recommended for live) or Choose Log File"),
+                    Some(c) => {
+                        self.log(&format!("Auto-started from your remembered choice: {}. No need to click Start. History = old log parsed now; Live = new combat from now.", c.label()));
+                        self.session_history = mode != StartMode::LiveFromNow;
+                        { let c2=c.clone(); std::thread::spawn(move || save_config(&c2, mode)); }
+                        self.choice = Some(c); self.show_setup = false;
+                    }
+                    None => { self.show_setup = true; self.log("First run: choose your GameClient folder once. DPSPULSE then parses the old log into History and records new combat live automatically."); }
                 }
             }
         }
@@ -633,7 +657,7 @@ impl eframe::App for App {
                 // Slim top bar: setup is one-time, collapses after live start.
                 egui::Frame::new().fill(dashboard::th_surface()).corner_radius(16).stroke(egui::Stroke::new(1.0_f32, dashboard::th_border())).shadow(egui::Shadow { offset: [0, 2], blur: 12, spread: 0, color: dashboard::th_shadow() })
                     .inner_margin(egui::Margin::symmetric(16, 10)).show(ui, |ui| {
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         ui.label(egui::RichText::new("DPSPULSE").size(18.0).strong().color(dashboard::th_ink()));
                         if self.running { pill(ui, "● LIVE", GOOD); } else { pill(ui, "STOPPED", dashboard::th_muted()); }
                         if let Some(c) = &self.choice {
@@ -654,9 +678,25 @@ impl eframe::App for App {
                         });
                     });
                 });
-                ui.add_space(14.0);
+                ui.add_space(10.0);
+                // Plain-language status: why it is already running.
+                egui::Frame::new().fill(dashboard::th_chart_bg()).corner_radius(12)
+                    .inner_margin(egui::Margin::symmetric(14, 8)).show(ui, |ui| {
+                    let lines = self.shared.as_ref().map(|sh| sh.lines_total.load(Ordering::SeqCst)).unwrap_or(0);
+                    let msg = if self.choice.is_none() {
+                        "First run: choose the GameClient folder below once. After that DPSPULSE starts by itself — old fights in History, new combat in Live.".to_string()
+                    } else if self.running && lines == 0 {
+                        "Already running automatically from your remembered folder — nothing to click. Waiting for new combat: in game type /combatlog 1, then fight. Old fights are in History; use Open Past Log for any older file.".to_string()
+                    } else if self.running {
+                        "Running automatically. History = past log already parsed. Live = new combat recorded from when DPSPULSE opened. Switch tabs any time; both keep working.".to_string()
+                    } else {
+                        "Stopped. Press Start Live, or Open Past Log to parse an old fight immediately.".to_string()
+                    };
+                    wrap_label(ui, egui::RichText::new(msg).size(13.0).color(dashboard::th_ink()));
+                });
+                ui.add_space(10.0);
                 // Session tabs: Live recording vs History (old parse).
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     let live_n = self.snap.as_ref().map(|s| s.encounters.len()).unwrap_or(0);
                     let hist_n = self.snap_history.as_ref().map(|s| s.encounters.len()).unwrap_or(0);
                     if ui.add(egui::Button::new(egui::RichText::new(
@@ -669,6 +709,9 @@ impl eframe::App for App {
                             .color(if self.session_history { dashboard::th_on_ink() } else { dashboard::th_ink() }))
                             .fill(if self.session_history { dashboard::th_ink() } else { dashboard::th_surface() })
                             .corner_radius(255)).clicked() { self.session_history = true; }
+                    if ui.add(egui::Button::new(egui::RichText::new("📂 Open Past Log…").strong().color(dashboard::th_on_ink())).fill(ACCENT).corner_radius(255))
+                        .on_hover_text("Pick any old combatlog_*.log. It parses immediately into History; live recording continues. You can also drag & drop a .log onto this window.")
+                        .clicked() { self.open_past_log(); }
                     ui.label(egui::RichText::new(format!("Mode: {}", self.start_mode.label()))
                         .size(12.0).color(dashboard::th_muted()));
                     if self.session_history && !self.history_label.is_empty() {
@@ -693,9 +736,9 @@ impl eframe::App for App {
                         None => { ui.label(egui::RichText::new("Not chosen yet").size(12.0).color(EMBER)); }
                     }
                     ui.add_space(6.0);
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         if ui.add(egui::Button::new(egui::RichText::new("Choose Log Folder… (live)").strong().color(dashboard::th_on_ink())).fill(dashboard::th_ink()).corner_radius(255)).clicked() { self.pick_folder(); }
-                        if ui.button("📄  Choose Log File…").clicked() { self.pick_file(); }
+                        if ui.button("📂 Open Past Log…").clicked() { self.open_past_log(); }
                     });
                     ui.add_space(10.0);
                     ui.label(egui::RichText::new("Startup mode — old log + live").size(12.0).strong());
@@ -808,7 +851,7 @@ impl eframe::App for App {
                 if let Some(snap) = shown {
                     let status = if self.session_history {
                         if self.history_label.is_empty() {
-                            "History empty — pick Parse existing / Last fight in Settings".to_string()
+                            "History empty — click Open Past Log above and pick an old combatlog_*.log; it parses immediately.".to_string()
                         } else { self.history_label.clone() }
                     } else {
                         self.shared.as_ref().map(|sh| sh.status())
@@ -1044,8 +1087,9 @@ mod tests {
         assert_eq!(parse_config("folder\tC:\\Games\\GameClient"), Some(LogChoice::Folder(PathBuf::from("C:\\Games\\GameClient"))));
         assert_eq!(parse_config("file\tC:\\Games\\combatlog_1.log"), Some(LogChoice::File(PathBuf::from("C:\\Games\\combatlog_1.log"))));
         assert_eq!(parse_config("   "), None);
-        assert_eq!(parse_config_mode("folder\tC:\\Games\nmode\tlast-fight"), StartMode::LastFightOnly);
-        assert_eq!(parse_config_mode("folder\tC:\\Games"), StartMode::LiveFromNow);
+        assert_eq!(parse_config_mode("folder\tC:\\Games\nmode\tlast-fight\nconfig-v2"), StartMode::LastFightOnly);
+        assert_eq!(parse_config_mode("folder\tC:\\Games\nmode\tlive"), StartMode::ParseExistingThenLive);
+        assert_eq!(parse_config_mode("folder\tC:\\Games"), StartMode::ParseExistingThenLive);
         assert_eq!(parse_config("folder\tC:\\Games\nmode\texisting"),
             Some(LogChoice::Folder(PathBuf::from("C:\\Games"))));
     }

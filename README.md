@@ -15,3 +15,7 @@ Neverwinter live combat tracker: Rust parser core (native + WASM), localhost com
 Golden tests skip unless `DPSPULSE_GOLDEN_LOG=/path/to/combatlog.log` is set (logs are never committed).
 
 Unofficial fan project, not affiliated with Cryptic Studios / Arc Games.
+
+## First open
+DPSPULSE starts by itself from your remembered GameClient folder: past fights parse into **History**, new combat records in **Live**. Use **Open Past Log…** (or drag & drop a `.log`) for any older file.
+Windows SmartScreen may show “More info → Run anyway” for a new unsigned build — that popup is from Windows, not DPSPULSE; only code-signing removes it fully.
