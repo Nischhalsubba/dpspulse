@@ -458,7 +458,8 @@ const catTotals = powers => {
 function download(name, text, type) {
   const a = document.createElement("a");
   a.href = URL.createObjectURL(new Blob([text], { type: type || "text/plain" }));
-  a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  a.download = name; document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
 }
 const csvCell = v => '"' + s(v).replace(/"/g, '""') + '"';
 const toCsv = rows => rows.map(r => r.map(csvCell).join(",")).join("\n");
@@ -586,7 +587,7 @@ function App() {
       () => setTab("encounters"),
       () => { setTab("players"); setView("compare"); },
       () => { setTab("players"); setView("rotation"); },
-      () => setTab("diagnostics")];
+      () => { setMoreTabs(true); setTab("diagnostics"); }];
     const onKey = e => {
       if (e.key === "Escape") { setSettingsOpen(false); setHelpId(null); setTourStep(null); lsSet("tourSeen", true); return; }
       if ((e.ctrlKey || e.altKey) && !e.metaKey && /^[1-6]$/.test(e.key)) {
@@ -690,6 +691,7 @@ function App() {
     <button key={(opts && opts.key) || label} className="dps-pill" onClick={onClick} disabled={opts && opts.disabled}
       title={(opts && opts.title) || label} aria-label={(opts && opts.title) || label}
       aria-pressed={opts && opts.pressed !== undefined ? opts.pressed : undefined}
+      aria-expanded={opts && opts.expanded !== undefined ? opts.expanded : undefined}
       style={{ background: active ? accent : surface,
         color: active ? accentInk : ink,
         border: "1px solid " + (active ? accent : line), borderRadius: 8,
@@ -785,22 +787,50 @@ function App() {
   };
   const toggleIn = (list, setList, v) => setList(list.includes(v) ? list.filter(x => x !== v) : [...list, v]);
   const copy = (text, what) => {
-    if (navigator.clipboard) navigator.clipboard.writeText(text).then(() => setCopied(what));
-    else setCopied("");
+    const done = () => setCopied(what);
+    const fallback = () => { // clipboard API blocked (permissions/insecure ctx)
+      const ta = document.createElement("textarea");
+      ta.value = text; ta.style.position = "fixed"; ta.style.opacity = "0";
+      document.body.appendChild(ta); ta.select();
+      try { document.execCommand("copy"); done(); } catch { setCopied(""); }
+      ta.remove();
+    };
+    if (navigator.clipboard && navigator.clipboard.writeText)
+      navigator.clipboard.writeText(text).then(done).catch(fallback);
+    else fallback();
   };
 
-  const openPlayer = key => { setDetailKey(key); setView("player"); setTab("players"); setPlayerTab("Overview"); setPlayerFocus(null); setDmgCat("All"); setDrillPower(null); };
+  // NW Hub encounter scope: one selection drives party filter + player and
+  // compare focus together, so drilling in never silently rescopes to whole log.
+  const openEncounter = id => { setEncFilter([id]); setPlayerFocus(id); setCompareFocus(id);
+    setCombinedLabel(""); setTab("players"); setView("party"); };
+  const applyEncFilter = ids => { setEncFilter(ids);
+    const f = ids.length === 1 ? ids[0] : null; setPlayerFocus(f); setCompareFocus(f);
+    setTab("players"); setView("party"); };
+  const clearEncFilter = () => { setEncFilter([]); setCombinedLabel("");
+    setPlayerFocus(null); setCompareFocus(null); };
+  const openPlayer = key => { setDetailKey(key); setView("player"); setTab("players"); setPlayerTab("Overview");
+    if (encFilter.length === 1) { setPlayerFocus(encFilter[0]); setCompareFocus(encFilter[0]); }
+    else if (encFilter.length > 1) { setPlayerFocus(null); setCompareFocus(null); }
+    setDmgCat("All"); setDrillPower(null); };
   const openPet = pt => { setPetKey(pt.owner + "|" + pt.name); setView("pet"); setTab("players"); };
-  const focusChips = (focus, setFocus) => bar([
-    label13("Focus"),
-    pill("All", focus == null, () => setFocus(null), { key: "all" }),
-    ...encounters.filter(isBoss).map(e =>
-      pill("🔥 " + encLabel(e).replace(" 🔥", ""), focus === e.id, () => setFocus(focus === e.id ? null : e.id), { key: "b" + e.id })),
-    pill(showNonBoss ? "Hide non-boss" : "Show " + encounters.filter(e => !isBoss(e)).length + " non-boss",
-      showNonBoss, () => setShowNonBoss(!showNonBoss), { key: "nb" }),
-    ...(showNonBoss ? encounters.filter(e => !isBoss(e)).map(e =>
-      pill(encLabel(e), focus === e.id, () => setFocus(focus === e.id ? null : e.id), { key: "e" + e.id })) : []),
-  ]);
+  // Focus chips set player+compare focus AND the party encounter filter
+  // together (same scope openEncounter sets); "All" clears all three.
+  const focusChips = focus => {
+    const pick = id => { const v = focus === id ? null : id;
+      setPlayerFocus(v); setCompareFocus(v); setEncFilter(v == null ? [] : [v]);
+      if (v != null) setCombinedLabel(""); };
+    return bar([
+      label13("Focus"),
+      pill("All", focus == null, () => clearEncFilter(), { key: "all" }),
+      ...encounters.filter(isBoss).map(e =>
+        pill("🔥 " + encLabel(e).replace(" 🔥", ""), focus === e.id, () => pick(e.id), { key: "b" + e.id })),
+      pill(showNonBoss ? "Hide non-boss" : "Show " + encounters.filter(e => !isBoss(e)).length + " non-boss",
+        showNonBoss, () => setShowNonBoss(!showNonBoss), { key: "nb" }),
+      ...(showNonBoss ? encounters.filter(e => !isBoss(e)).map(e =>
+        pill(encLabel(e), focus === e.id, () => pick(e.id), { key: "e" + e.id })) : []),
+    ]);
+  };
 
   // ---------- party rows (encounter-filtered / split pets / sorted) ----------
   function partyRows() {
@@ -996,13 +1026,15 @@ function App() {
         "full")])]));
     } else if (compareSub === "Activations") {
       const acts = sel.flatMap(p => p.activations.map(a => ({ ...a, player: p.name })))
-        .filter(a => compareActCat === "All" || catKey(a.category) === compareActCat)
+        .filter(a => compareActCat === "All" || catKey(a.category) === compareActCat ||
+          (compareActCat === "DoT" && a.dot))
         .filter(a => compareActPower === "All" || a.power === compareActPower)
         .sort((a, b) => a.t_rel - b.t_rel);
       const shown = acts.slice(0, 200);
       sections.push(section("Activations", [
         kpis(sel.map(p => kpi(p.name + " casts",
-          p.activations.filter(a => compareActCat === "All" || catKey(a.category) === compareActCat).length, FN))),
+          p.activations.filter(a => compareActCat === "All" || catKey(a.category) === compareActCat ||
+            (compareActCat === "DoT" && a.dot)).length, FN))),
         row([card("Casts" + (acts.length > shown.length ? " (first " + shown.length + " of " + fmtN(acts.length) + ")" : ""),
           [tbl([
             { label: "Time", values: shown.map(a => fmtClock(a.t_rel)) },
@@ -1549,11 +1581,13 @@ function App() {
     ];
     return accordionLang(items);
   }
-  const exportJson = () => download("dpspulse-diagnostics.json",
+  const exportJson = () => { if (!data) { setStatus("Nothing to export yet — open a Past Log or connect Live first."); return; }
+    download("dpspulse-diagnostics.json",
     JSON.stringify({ file: shownName, parse_health: data.parse_health, detail: snap.detail || null,
       players: players.map(p => ({ name: p.name, handle: p.handle, class: p.class, damage: p.damage,
-        dps: p.dps, combat_dps: p.combat_dps, hits: p.hits, deaths: p.deaths })) }, null, 2), "application/json");
-  const exportBundle = () => download("dpspulse-improvement-bundle.json",
+        dps: p.dps, combat_dps: p.combat_dps, hits: p.hits, deaths: p.deaths })) }, null, 2), "application/json"); };
+  const exportBundle = () => { if (!data) { setStatus("Nothing to export yet — open a Past Log or connect Live first."); return; }
+    download("dpspulse-improvement-bundle.json",
     JSON.stringify({ bundle: "dpspulse-improvement", file: shownName, parse_health: data.parse_health,
       span_s: span, combat_time_s: data.combat_time_s, idle_s: data.idle_s,
       dropped_samples: data.dropped_samples, unknown_powers: data.unknown_powers,
@@ -1566,7 +1600,7 @@ function App() {
       registry_note: "Debuff windows/glow are a multiplier approximation (debuffs not in log); " +
         "Kill/Wipe detected inference; combat_dps = damage / player in-combat encounter time. " +
         "Contains player names/handles from the log — check before sharing.",
-      note: "Single-JSON improvement bundle (no zip dependency)." }, null, 2), "application/json");
+      note: "Single-JSON improvement bundle (no zip dependency)." }, null, 2), "application/json"); };
 
   // ---------- render ----------
   // Streaming build-in: each view remounts (key) and sections fade-up staggered
@@ -1587,13 +1621,14 @@ function App() {
 
   const partyControls = () => {
     const rows = partyRows();
+    const validCompare = compareSel.filter(k => players.some(pl => pkey(pl) === k));
     return (
       <div>
         {encFilter.length > 0 && bar([
           <span key="b" style={{ fontSize: 13, fontWeight: 600, color: dark ? "#fdba74" : "#c2410c" }}>
             🔶 {combinedLabel || ("Filtered to " + encFilter.map(id => { const e = encounters.find(x => x.id === id); return e ? encLabel(e) : "#" + id; }).join(", "))}
           </span>,
-          pill("Clear filter", false, () => { setEncFilter([]); setCombinedLabel(""); }, { key: "clearf" }),
+          pill("Clear filter", false, clearEncFilter, { key: "clearf" }),
         ])}
         {bar([
           pill("Split Pets" + (splitPets ? " ✓" : ""), splitPets, () => setSplitPets(!splitPets),
@@ -1602,9 +1637,9 @@ function App() {
           sortPill("# / Damage", "damage"), sortPill("Player", "name"), sortPill("Class", "class"),
           sortPill("DPS", "dps"), sortPill("Combat DPS", "combat_dps"), sortPill("Hits", "hits"),
           sortPill("Duration", "duration_s"),
-          blackBtn("Compare (" + compareSel.length + ")", () => setView("compare"),
-            { key: "cmp", disabled: compareSel.length < 2 }),
-          compareSel.length < 2 && <span key="hint" style={{ fontSize: 12, color: muted }}>tick 2+ players to compare</span>,
+          blackBtn("Compare (" + validCompare.length + ")", () => setView("compare"),
+            { key: "cmp", disabled: validCompare.length < 2 }),
+          validCompare.length < 2 && <span key="hint" style={{ fontSize: 12, color: muted }}>tick 2+ players to compare</span>,
         ])}
         {bar([label13("Open player / tick to compare"),
           helpBtn("players", "Players — drill in",
@@ -1615,8 +1650,11 @@ function App() {
                 onChange={() => toggleIn(compareSel, setCompareSel, r.key)}
                 aria-label={"Select " + r.name + " to compare"}
                 title={"Select " + r.name + " to compare"} style={{ accentColor: accent, width: 18, height: 18 }} />}
-              {pill(r.name, false, () => { const k = r.pet ? r.ownerKey : r.key; if (k) openPlayer(k); },
-                { key: "open-" + r.key, title: r.pet ? "Pet of " + r.handle + " — opens owner" : "Open " + r.name })}
+              {pill(r.name, false, () => {
+                  if (r.pet) { const pt = data.pets.find(x => x.owner === r.handle && "🐾 " + x.name === r.name);
+                    if (pt) { openPet(pt); return; } if (r.ownerKey) openPlayer(r.ownerKey); }
+                  else openPlayer(r.key); },
+                { key: "open-" + r.key, title: r.pet ? "Pet of " + r.handle + " — open pet detail" : "Open " + r.name })}
             </span>
           )),
         ])}
@@ -1696,8 +1734,11 @@ function App() {
                 <div style={{ width: 150, flex: "0 0 150px", display: "flex", gap: 8, alignItems: "center",
                   overflow: "hidden", paddingRight: 8 }}>
                   <ClassIcon cls={l.pl.class} size={22} />
-                  <span style={{ fontSize: 12, fontWeight: 600, whiteSpace: "nowrap", overflow: "hidden",
-                    textOverflow: "ellipsis" }}>{l.pl.name}</span>
+                  <button className="dps-pill" title={"Open " + l.pl.name} aria-label={"Open " + l.pl.name}
+                    onPointerDown={e => e.stopPropagation()} onClick={() => openPlayer(pkey(l.pl))}
+                    style={{ fontSize: 12, fontWeight: 600, whiteSpace: "nowrap", overflow: "hidden",
+                      textOverflow: "ellipsis", background: "none", border: "none", cursor: "pointer",
+                      color: ink, fontFamily: "Inter, sans-serif", padding: 0, textAlign: "left" }}>{l.pl.name}</button>
                   <span style={{ fontSize: 11, color: muted }}>{fmtN(l.acts.length)}{l.capped ? "+" : ""}</span>
                 </div>
                 <div style={{ position: "relative", flex: 1, height: "100%" }}>
@@ -1819,17 +1860,18 @@ function App() {
       <div>
         {bar([pill("← Players", false, () => setView("party"), { key: "back" }),
           pill("Pets Included" + (comparePets ? " ✓" : ""), comparePets, () => setComparePets(!comparePets), { key: "pets", pressed: comparePets, title: "Fold pet damage into owners" }),
-          blackBtn("Export CSV", () => download("dpspulse-compare.csv", compareCsv(), "text/csv"), { key: "csv" }),
+          blackBtn("Export CSV", () => download("dpspulse-compare.csv", compareCsv(), "text/csv"),
+            { key: "csv", disabled: sel.length < 2, title: sel.length < 2 ? "Tick 2+ players first" : "Export compare CSV" }),
           label13(sel.map(p => p.name).join(" vs ")),
           helpBtn("compare", "Compare players",
             "Same fight, side by side: DPS timeline, category totals, every activation, top powers, per-encounter splits. Focus chips rescope everyone to one boss pull; Pets Included folds companions into owners.")])}
-        {focusChips(compareFocus, setCompareFocus)}
+        {focusChips(compareFocus)}
         {bar([label13("Compare"),
           ...["DPS Timeline", "Category Totals", "Activations", "Powers", "Per-Encounter"].map(t =>
             pill(t, compareSub === t, () => setCompareSub(t), { key: "sub-" + t }))])}
         {compareSub === "Activations" && bar([
           label13("Category"),
-          ...["All", ...ROT_CATS, "Pet", "Proc"].map(c =>
+          ...["All", ...ROT_CATS].map(c =>
             pill(c, compareActCat === c, () => setCompareActCat(c), { key: "ac-" + c })),
           <select key="pow" aria-label="Filter activations by power" title="Filter activations by power" value={compareActPower} onChange={e => setCompareActPower(e.target.value)}
             style={{ fontFamily: "Inter, sans-serif", fontSize: 13, borderRadius: 8, padding: "6px 12px",
@@ -1865,7 +1907,7 @@ function App() {
           copied && <span key="simok" style={{ fontSize: 12, color: muted }}>
             Copied {copied} ✓ — Simulator handoff: open Simulator → Power Matching → Import → paste → match powers → run</span>,
           fewer && pill("+6 more", false, () => setFewer(false), { key: "more", title: "Healing, Damage Taken, Shielding, Timing, Positioning, Other" })])}
-        {focusChips(playerFocus, setPlayerFocus)}
+        {focusChips(playerFocus)}
         {bar(tabs.map(t => pill(t === "Deaths" ? "🔴 Deaths (" + p.deaths + ")" : t,
           playerTab === t, () => setPlayerTab(t), { key: "pt-" + t })))}
         {playerTab === "Damage Out" && bar([
@@ -1928,31 +1970,32 @@ function App() {
         ...[["id", "#"], ["damage", "Damage"], ["duration", "Duration"], ["dps", "DPS"]].map(([k, l]) =>
           pill(l, encSort === k, () => setEncSort(k), { key: "es-" + k })),
         blackBtn("Filter party to checked (" + encChecked.length + ")",
-          () => { setEncFilter(encChecked); setCombinedLabel(""); setTab("players"); setView("party"); },
+          () => { applyEncFilter(encChecked); setCombinedLabel(""); },
           { key: "apply", disabled: !encChecked.length }),
         pill("Combine checked", false, () => {
-            setEncFilter(encChecked);
+            applyEncFilter(encChecked);
             setCombinedLabel("Combined segment: " + encChecked.length + " fights (" +
               fmtDur(sum(encounters.filter(e => encChecked.includes(e.id)), e => e.duration_s)) + " combat, " +
               fmtC(sum(encounters.filter(e => encChecked.includes(e.id)), e => e.damage)) + ")");
-            setTab("players"); setView("party");
           }, { key: "combine", disabled: encChecked.length < 2, title: "Treat checked fights as one combined segment filter" }),
-        pill("Split / clear selection", false, () => { setEncChecked([]); setCombinedLabel(""); setEncFilter([]); },
+        pill("Split / clear selection", false, () => { setEncChecked([]); clearEncFilter(); },
           { key: "split", title: "Split combined segment back to individual fights" }),
-        encFilter.length > 0 && pill("Clear filter", false, () => setEncFilter([]), { key: "cf" }),
+        encFilter.length > 0 && pill("Clear filter", false, clearEncFilter, { key: "cf" }),
       ])}
       {bar([label13("Segment by"),
         helpBtn("encounters", "Encounters & segments",
           "A segment is a slice of the log: each encounter, boss pulls only, fixed 1m/5m/15m windows, or the whole session — handy for 24h logs. Check fights and Filter/Combine to rescope the whole parser to just those pulls."),
         ...[["encounter", "Encounter (5s gap)"], ["boss", "Boss pull"], ["1m", "Time 1m"], ["5m", "Time 5m"], ["15m", "Time 15m"], ["session", "Session"]]
-          .map(([k, l]) => pill(l, segMode === k, () => setSegMode(k), { key: "seg-" + k })),
+          .map(([k, l]) => pill(l, segMode === k,
+            () => { setSegMode(k); setEncClass(k === "boss" ? "Boss" : "All"); }, { key: "seg-" + k })),
         <span key="segn" style={{ fontSize: 12, color: muted }}>24h /combatlog 1: every fight segmented, idle gaps shown, click segment to filter</span>,
       ])}
       {segMode !== "encounter" && segMode !== "boss" && bar(segments().map((g, i) => pill(
         (g.boss ? "🔥 " : "") + g.label + " · " + fmtDur(g.duration_s) + " combat · " + fmtC(g.damage) +
           (g.idle_before_s > 5 ? " · idle " + fmtDur(g.idle_before_s) + " before" : ""),
         encFilter.length === g.ids.length && g.ids.every(id => encFilter.includes(id)),
-        () => { setEncFilter(g.ids); setTab("dashboard"); setView("party"); },
+        () => { applyEncFilter(g.ids);
+          setCombinedLabel(g.ids.length > 1 ? "Segment: " + g.label : ""); },
         { key: "segm-" + i, title: "Filter party to this segment" })))}
       {bar([label13("Mob type"),
         <input key="mobq" type="search" aria-label="Search boss or mob" title="Search boss or mob"
@@ -1965,7 +2008,7 @@ function App() {
         pill("Fight type", encGroup === "class", () => setEncGroup("class"), { key: "g-class" }),
         pill("Mob / boss name", encGroup === "mob", () => setEncGroup("mob"), { key: "g-mob" }),
       ])}
-      {note("Click a fight to expand its mob breakdown · Ctrl/Cmd-click toggles multi-select · Shift-click range-selects · Combine checked = one segment filter, Split clears it · 🔥 = boss · Kill/Wipe detected inference.")}
+      {note("Click a fight to open Players filtered to it (player/compare focus synced) · Mobs expands its mob breakdown · checkbox or Ctrl/Cmd-click toggles multi-select · Shift-click range-selects · Combine checked = one segment filter, Split clears it · 🔥 = boss · Kill/Wipe detected inference.")}
     </div>
   );
 
@@ -2057,8 +2100,9 @@ function App() {
     return iconTable("Players — click a row for full attack breakdown · click a header to sort",
       [{label:"#",sort:"damage"},{label:"Player",sort:"name"},{label:"Class",sort:"class"},
        {label:"Damage",sort:"damage"},{label:"DPS",sort:"dps"},{label:"Combat DPS",sort:"combat_dps"},
-       {label:"Hits",sort:"hits"},"Crit","CA",{label:"Duration",sort:"duration_s"},"›"],
-      rows.map((r,i)=>{const open=()=>{ if(r.pet){ const pt=data.pets.find(x=>x.owner===r.handle&&"🐾 "+x.name===r.name); if(pt)openPet(pt); } else openPlayer(r.key); };
+       {label:"Hits",sort:"hits"},{label:"Crit",sort:"crit_rate"},{label:"CA",sort:"ca_rate"},{label:"Duration",sort:"duration_s"},"›"],
+      rows.map((r,i)=>{const open=()=>{ if(r.pet){ const pt=data.pets.find(x=>x.owner===r.handle&&"🐾 "+x.name===r.name);
+          if(pt)openPet(pt); else if(r.ownerKey)openPlayer(r.ownerKey); } else openPlayer(r.key); };
         return (<tr key={r.key} className="dps-row" onClick={open} tabIndex={0} role="button"
         aria-label={"Open "+r.name+" detail"} onKeyDown={e=>{if(e.key==="Enter"||e.key===" "){e.preventDefault();open();}}}
         style={{cursor:"pointer",background:i%2?(dark?"rgba(129,140,248,0.06)":"rgba(79,70,229,0.03)"):"transparent"}} title={"Open "+r.name+" — full attack breakdown"}>
@@ -2205,6 +2249,18 @@ function App() {
         isBoss(e) ? "🔥 Boss fights" : s(e.class).toLowerCase() === "medium" ? "Medium fights" : "Trash / mob packs";
       groups.set(k, [...(groups.get(k) || []), e]);
     });
+    const encClick = (e, ev) => { // plain: open filtered Players; ctrl/shift: multi-select
+      if (ev.ctrlKey || ev.metaKey) { ev.preventDefault(); toggleIn(encChecked, setEncChecked, e.id); return; }
+      if (ev.shiftKey) {
+        ev.preventDefault();
+        if (!encChecked.length) { setEncChecked([e.id]); return; }
+        const ids = encounters.map(x => x.id).sort((a, b) => a - b);
+        const a = ids.indexOf(encChecked[encChecked.length - 1]), b = ids.indexOf(e.id);
+        const range = ids.slice(Math.min(a, b), Math.max(a, b) + 1);
+        setEncChecked([...new Set([...encChecked, ...range])]); return;
+      }
+      openEncounter(e.id);
+    };
     const ordered = [...groups.entries()].sort((a, b) =>
       encGroup === "mob" ? sum(b[1], e => e.damage) - sum(a[1], e => e.damage)
       : ["🔥 Boss fights", "Medium fights", "Trash / mob packs"].indexOf(a[0]) -
@@ -2215,7 +2271,7 @@ function App() {
           <span key="b" style={{ fontSize: 13, fontWeight: 600, color: dark ? "#fdba74" : "#c2410c" }}>
             🔶 Filtered to {encFilter.map(id => { const e = encounters.find(x => x.id === id); return e ? encLabel(e) : "#" + id; }).join(", ")}
           </span>,
-          pill("Clear filter", false, () => setEncFilter([]), { key: "enc-clearf" }),
+          pill("Clear filter", false, clearEncFilter, { key: "enc-clearf" }),
         ])}
         {!visible.length && emptyState("🔥", encounters.length ? "No fights match this filter" : "No encounters yet",
           encounters.length ? "Try Fight type = All, or clear the mob search." : "Fights appear here once combat starts (Live) or a log with combat is uploaded (Past Log).",
@@ -2228,9 +2284,15 @@ function App() {
               <span style={{ fontSize: 12, color: muted }}>{list.length} fight(s) · {fmtC(sum(list, e => e.damage))} damage</span>
             </div>
             <div style={{ marginTop: 10, display: "grid", gap: 6 }}>
-              {[...list].sort((a, b) => b.id - a.id).map(e => (
+              {[...list].sort((a, b) => encSort === "damage" ? b.damage - a.damage
+                  : encSort === "duration" ? b.duration_s - a.duration_s
+                  : encSort === "dps" ? (b.dps || div(b.damage, b.duration_s)) - (a.dps || div(a.damage, a.duration_s))
+                  : b.id - a.id).map(e => (
                 <div key={e.id}>
-                  <div className="dps-row" style={{ display: "flex", gap: 10, alignItems: "center",
+                  <div className="dps-row" onClick={ev => {
+                      if (ev.target.closest("button, input")) return; // checkbox/Mobs/Filter keep own action
+                      encClick(e, ev); }}
+                    style={{ display: "flex", gap: 10, alignItems: "center", cursor: "pointer",
                     padding: "8px 10px", borderRadius: 10, border: "1px solid " + line,
                     background: encFilter.includes(e.id) ? "rgba(232,89,12,.08)" : "transparent" }}>
                     <input type="checkbox" checked={encChecked.includes(e.id)}
@@ -2238,18 +2300,10 @@ function App() {
                       aria-label={"Select " + encLabel(e) + " for multi-filter"}
                       title={"Select " + encLabel(e) + " for multi-filter"}
                       style={{ accentColor: accent, width: 18, height: 18 }} />
-                    <button className="dps-pill" aria-expanded={expandedEnc === e.id}
-                      aria-label={encLabel(e) + " — expand mob breakdown"} onClick={ev => {
-                        if (ev.ctrlKey || ev.metaKey) { toggleIn(encChecked, setEncChecked, e.id); return; }
-                        if (ev.shiftKey && encChecked.length) {
-                          const ids = encounters.map(x => x.id).sort((a, b) => a - b);
-                          const a = ids.indexOf(encChecked[encChecked.length - 1]), b = ids.indexOf(e.id);
-                          const range = ids.slice(Math.min(a, b), Math.max(a, b) + 1);
-                          setEncChecked([...new Set([...encChecked, ...range])]); return;
-                        }
-                        setExpandedEnc(expandedEnc === e.id ? null : e.id);
-                      }}
-                      title="Click: expand mob breakdown · Ctrl/Cmd-click: toggle multi-select · Shift-click: range select"
+                    <button className="dps-pill"
+                      aria-label={encLabel(e) + " — open Players filtered to this encounter"}
+                      onClick={ev => encClick(e, ev)}
+                      title="Click: open Players filtered to this encounter · Ctrl/Cmd-click: toggle multi-select · Shift-click: range select · Mobs: expand breakdown"
                       style={{ flex: 1, textAlign: "left", background: "none", border: "none", cursor: "pointer",
                         color: ink, fontFamily: "Inter, sans-serif", fontSize: 14 }}>
                       <b>{encLabel(e)}</b>
@@ -2257,10 +2311,14 @@ function App() {
                       {outcomeLabel(e) ? <span> · {outcomeLabel(e)}</span> : null}
                       <span style={{ color: muted }}> · {fmtDur(e.duration_s)} · {fmtC(e.damage)} · {fmtC(e.dps || div(e.damage, e.duration_s))} DPS · {sum(e.players, x => x.deaths)} deaths</span>
                     </button>
+                    {pill(expandedEnc === e.id ? "Mobs ▾" : "Mobs ▸", expandedEnc === e.id,
+                      () => setExpandedEnc(expandedEnc === e.id ? null : e.id),
+                      { key: "encmobs-" + e.id, expanded: expandedEnc === e.id,
+                        title: "Expand mob breakdown for " + encLabel(e) })}
                     {pill(encFilter.length === 1 && encFilter[0] === e.id ? "Filtering ✓" : "Filter parser",
                       encFilter.length === 1 && encFilter[0] === e.id,
-                      () => { setEncFilter([e.id]); setTab("players"); setView("party"); },
-                      { key: "encf-" + e.id, title: "Filter whole parser to this encounter" })}
+                      () => openEncounter(e.id),
+                      { key: "encf-" + e.id, title: "Filter whole parser to this encounter and open Players" })}
                   </div>
                   {expandedEnc === e.id && (
                     <div style={{ padding: "10px 14px 4px 44px", fontSize: 13 }}>
@@ -2295,7 +2353,10 @@ function App() {
       return <div key={pkey(p)}>
         <div style={{maxWidth:"1240px",margin:"20px auto 0",padding:"0 32px",display:"flex",gap:12,alignItems:"center"}}>
           <ClassIcon cls={p.class} size={36}/>
-          <div><div style={{fontSize:18,fontWeight:700}}>{p.name}{p.handle?" @"+p.handle:""}</div>
+          <div><button className="dps-pill" title={"Open " + p.name} aria-label={"Open " + p.name}
+            onClick={() => openPlayer(pkey(p))}
+            style={{fontSize:18,fontWeight:700,background:"none",border:"none",cursor:"pointer",color:ink,
+              fontFamily:"Inter, sans-serif",padding:0,textAlign:"left"}}>{p.name}{p.handle?" @"+p.handle:""}</button>
           <div style={{fontSize:13,color:muted}}>{p.class} · <AnimatedNumber value={p.damage} format={fmtC}/> damage · <AnimatedNumber value={p.combat_dps} format={fmtC}/> Combat DPS</div></div>
         </div>
         {iconTable(p.name+" — top 8 powers", ["Power","Category","Hits","Damage","%","Avg","Max","Crit","CA"],
@@ -2368,7 +2429,7 @@ function App() {
     ["👥 Players — click to drill in", "Every player ranked. Click a row for their full attack breakdown, timeline, healing, damage taken and deaths. Tick 2+ players to compare them.", () => { setTab("players"); setView("party"); }],
     ["🔥 Encounters", "Every fight segmented — boss pulls, 1m/5m/15m windows or the whole session. Check fights to filter the whole parser to just those pulls.", () => setTab("encounters")],
     ["⚖️ Compare & 🔁 Rotation", "Compare players side by side (timeline, categories, every cast). Rotation shows each player's casts as icon lanes — drag to pan, scroll to zoom, green bands are approx debuff windows.", () => { setTab("players"); setView("compare"); }],
-    ["🛠 Diagnostics · Advanced", "Parse health, dropped lines, unknown powers and exports (JSON / CSV / improvement bundle). You rarely need it — it is here when numbers look wrong.", () => setTab("diagnostics")],
+    ["🛠 Diagnostics · Advanced", "Parse health, dropped lines, unknown powers and exports (JSON / CSV / improvement bundle). You rarely need it — it is here when numbers look wrong.", () => { setMoreTabs(true); setTab("diagnostics"); }],
   ];
   const closeTour = () => { setTourStep(null); lsSet("tourSeen", true); };
   const tourOverlay = () => tourStep === null ? null : (
@@ -2421,11 +2482,11 @@ function App() {
         ...(activeTab === "encounters" ? [
           navItem("🔥 Boss fights (" + encounters.filter(isBoss).length + ")", encClass === "Boss",
             () => { setTab("encounters"); setEncClass("Boss"); setSegMode("boss"); }, "nav-boss", true),
-          navItem("Segments: Encounter", segMode === "encounter", () => { setTab("encounters"); setSegMode("encounter"); }, "nav-seg-enc", true),
-          navItem("Segments: 5m windows", segMode === "5m", () => { setTab("encounters"); setSegMode("5m"); }, "nav-seg-5m", true),
-          navItem("Segments: Session", segMode === "session", () => { setTab("encounters"); setSegMode("session"); }, "nav-seg-sess", true),
+          navItem("Segments: Encounter", segMode === "encounter", () => { setTab("encounters"); setSegMode("encounter"); setEncClass("All"); }, "nav-seg-enc", true),
+          navItem("Segments: 5m windows", segMode === "5m", () => { setTab("encounters"); setSegMode("5m"); setEncClass("All"); }, "nav-seg-5m", true),
+          navItem("Segments: Session", segMode === "session", () => { setTab("encounters"); setSegMode("session"); setEncClass("All"); }, "nav-seg-sess", true),
           ...(encFilter.length ? [navItem("Clear encounter filter (" + encFilter.length + ")", false,
-            () => setEncFilter([]), "nav-clearf", true)] : []),
+            clearEncFilter, "nav-clearf", true)] : []),
         ] : []),
         navItem("⇄  Compare", activeTab === "players" && view === "compare",
           () => { setTab("players"); setView("compare"); }, "nav-compare", false, 4),
@@ -2644,7 +2705,7 @@ function App() {
               pill("Party Rotation", activeTab === "players" && view === "rotation",
                 () => { setTab("players"); setView("rotation"); }, { key: "t-rot" }),
               pill("Diagnostics", activeTab === "diagnostics",
-                () => setTab("diagnostics"), { key: "t-diag" }),
+                () => { setMoreTabs(true); setTab("diagnostics"); }, { key: "t-diag" }),
             ])}
             {!data.hasDetail && emptyState("⏳", "Waiting for combat data…",
               "Connected, but no fight lines yet. In game type /combatlog 1 and start fighting — Players, Encounters, Compare and Rotation fill in as lines arrive.")}

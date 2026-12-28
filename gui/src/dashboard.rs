@@ -1462,6 +1462,196 @@ pub fn debuff_settings_ui(ui: &mut egui::Ui, st: &mut DashState) {
     });
     st.debuff = st.debuff.clamped();
 }
+// ---------- click state transitions (pure + regression-tested) ----------
+// Every clickable row/chip/nav item funnels through one of these, so a
+// click can never be silently shadowed by a stale filter/window/focus
+// (focus_windows_custom precedence: window > multi-filter > focus).
+// Rows are real egui buttons/checkboxes side by side — never a painter
+// row with child widgets overlaid on it (children steal the row click
+// and a discarded local checkbox copy makes the checkbox itself dead).
+
+/// Any encounter scoping active (multi-filter, window, or focus)?
+pub fn enc_scope_active(st: &DashState) -> bool {
+    !st.enc_filter.is_empty() || st.enc_window_filter.is_some()
+        || st.focus_enc.is_some() || st.compare_focus_enc.is_some()
+}
+/// Clear ALL encounter scoping: multi-filter, split/segment window and
+/// both focuses. (Clearing only enc_filter left focus/window rescoping
+/// detail/Compare invisibly — the banner said cleared, numbers didn't.)
+pub fn clear_enc_filter(st: &mut DashState) {
+    st.enc_filter.clear();
+    st.enc_window_filter = None;
+    st.focus_enc = None;
+    st.compare_focus_enc = None;
+}
+/// Keep both focuses in sync with the multi-filter: sole fight = that
+/// focus everywhere; none/multi = no single focus (filter speaks).
+fn sync_focus_to_filter(st: &mut DashState) {
+    let sole = if st.enc_filter.len() == 1 {
+        st.enc_filter.iter().next().cloned()
+    } else { None };
+    st.focus_enc = sole;
+    st.compare_focus_enc = sole;
+}
+/// NW Hub plain encounter/boss click: filter everything to this one
+/// fight and land on the Players list (banner names the fight).
+pub fn apply_encounter_click(st: &mut DashState, i: usize) {
+    st.enc_filter = [i].into_iter().collect();
+    st.enc_window_filter = None;
+    st.focus_enc = Some(i);
+    st.compare_focus_enc = Some(i);
+    st.tab = Tab::Players;
+    st.selected_player = None;
+    st.selected_pet = None;
+    st.detail_section = None;
+}
+/// Checkbox: multi-filter toggle, stays on Encounters.
+pub fn apply_encounter_checkbox(st: &mut DashState, i: usize) {
+    if !st.enc_filter.remove(&i) { st.enc_filter.insert(i); }
+    st.enc_window_filter = None;
+    sync_focus_to_filter(st);
+}
+/// Separate Mobs button: expand/collapse the mob breakdown only.
+pub fn apply_encounter_mobs(st: &mut DashState, i: usize) {
+    st.expanded_enc = if st.expanded_enc == Some(i) { None } else { Some(i) };
+}
+/// Ctrl+click: toggle into/out of the combined-fights group.
+pub fn apply_encounter_ctrl(st: &mut DashState, i: usize) {
+    if !st.enc_combined.remove(&i) { st.enc_combined.insert(i); }
+    st.expanded_enc = Some(i);
+}
+/// Shift+click: un-combine a combined fight, un-split a split fight,
+/// else record the caller-computed split point (t, damage before).
+pub fn apply_encounter_shift(st: &mut DashState, i: usize,
+                             split: Option<(f64, f64)>) {
+    if st.enc_combined.contains(&i) {
+        st.enc_combined.clear();
+    } else if st.enc_split.contains_key(&i) {
+        st.enc_split.remove(&i);
+    } else if let Some(s) = split {
+        st.enc_split.insert(i, s);
+    }
+    st.expanded_enc = Some(i);
+}
+/// "Filter to combined": multi-filter = the combined group.
+pub fn apply_combined_filter(st: &mut DashState) {
+    st.enc_filter = st.enc_combined.clone();
+    st.enc_window_filter = None;
+    sync_focus_to_filter(st);
+}
+/// Split-half / time-segment window filter. `navigate` = land on
+/// Players (segment click); split A/B stay on Encounters.
+pub fn apply_window_filter(st: &mut DashState,
+                           window: (f64, f64, String), navigate: bool) {
+    st.enc_window_filter = Some(window);
+    st.enc_filter.clear();
+    st.focus_enc = None;
+    st.compare_focus_enc = None;
+    if navigate {
+        st.tab = Tab::Players;
+        st.selected_player = None;
+        st.selected_pet = None;
+        st.detail_section = None;
+    }
+}
+/// Focus chip click (player detail or Compare — one shared focus, so
+/// neither page can keep a stale hidden focus). None = All. Clicking
+/// the active fight again toggles scoping off. Always clears the
+/// multi-filter/window that would otherwise shadow the chip.
+pub fn apply_focus_chip(st: &mut DashState, target: Option<usize>) {
+    match target {
+        None => clear_enc_filter(st),
+        Some(i) => {
+            let sole_filter = st.enc_filter.len() == 1
+                && st.enc_filter.contains(&i);
+            let active = st.enc_window_filter.is_none()
+                && (st.enc_filter.is_empty() || sole_filter)
+                && (sole_filter
+                    || (st.focus_enc == Some(i)
+                        && st.compare_focus_enc == Some(i)));
+            if active {
+                clear_enc_filter(st);
+            } else {
+                st.enc_filter.clear();
+                st.enc_window_filter = None;
+                st.focus_enc = Some(i);
+                st.compare_focus_enc = Some(i);
+            }
+        }
+    }
+}
+/// Banner label naming the filtered fight(s), e.g. "#3 Boss Name".
+pub fn enc_filter_banner_label(snap: &Snap, filter: &HashSet<usize>) -> String {
+    let mut idx: Vec<usize> = filter.iter().cloned().collect();
+    idx.sort();
+    let names: Vec<String> = idx.iter().take(3).map(|i| {
+        match snap.encounters.get(*i) {
+            Some(e) => format!("#{} {}", i + 1, e.top_target),
+            None => format!("#{}", i + 1),
+        }
+    }).collect();
+    if idx.len() > 3 {
+        format!("{} +{} more", names.join(", "), idx.len() - 3)
+    } else { names.join(", ") }
+}
+/// Top-level section click (tree, tab bar, Ctrl+1..7). Always lands on
+/// the section list — clicking Players from a player detail must not
+/// look dead by staying in the detail.
+pub fn apply_tab_click(st: &mut DashState, tab: Tab) {
+    st.tab = tab;
+    st.selected_player = None;
+    st.selected_pet = None;
+    st.detail_section = None;
+}
+pub fn apply_player_click(st: &mut DashState, key: String) {
+    st.tab = Tab::Players;
+    st.selected_pet = None;
+    st.selected_player = Some(key);
+    st.nav_open.insert("Combat");
+}
+pub fn apply_pet_click(st: &mut DashState, owner: String, pet: String) {
+    st.tab = Tab::Players;
+    st.selected_player = None;
+    st.selected_pet = Some((owner, pet));
+}
+pub fn apply_detail_section(st: &mut DashState, sec: Option<&'static str>) {
+    st.detail_section = sec;
+    if sec.is_some() { st.detail_more = true; }
+}
+/// Power click = raw-hits drilldown, which lives in Timeline & Powers:
+/// navigate there or the click looks dead from Damage Out.
+pub fn apply_drill_click(st: &mut DashState, power: String) {
+    st.drill_power = Some(power);
+    st.detail_section = Some("Timeline & Powers");
+    st.detail_more = true;
+}
+pub fn apply_compare_toggle(st: &mut DashState, key: String) {
+    if !st.compare.remove(&key) { st.compare.insert(key); }
+}
+pub fn apply_compare_act_cat(st: &mut DashState, cat: &'static str) {
+    st.compare_act_cat =
+        if st.compare_act_cat == Some(cat) { None } else { Some(cat) };
+}
+pub fn apply_sort_click(st: &mut DashState, key: &'static str) {
+    if st.sort_key == key { st.sort_asc = !st.sort_asc; }
+    else { st.sort_key = key; st.sort_asc = false; }
+}
+pub fn apply_enc_class_filter(st: &mut DashState, label: &'static str) {
+    st.enc_class_filter =
+        if st.enc_class_filter == Some(label) { None } else { Some(label) };
+}
+pub fn apply_show_cat_toggle(st: &mut DashState, cat: &'static str) {
+    if !st.show_cats.remove(cat) { st.show_cats.insert(cat); }
+}
+/// Rotation zoom buttons: factor >1 zooms in, <1 out, clamped.
+pub fn apply_rot_zoom(st: &mut DashState, factor: f32) {
+    st.rot_zoom = (st.rot_zoom * factor).clamp(0.5, 24.0);
+}
+pub fn apply_rot_fit(st: &mut DashState) {
+    st.rot_zoom = 1.0;
+    st.rot_pan = 0.0;
+}
+
 /// Fallback section nav when Left navigation is off in Settings:
 /// one joined rectangular segmented row. Theme/fewer/left-nav/text-size/
 /// overlay/exports deliberately do NOT live here — single Settings menu
@@ -1483,8 +1673,7 @@ pub fn tab_bar(ui: &mut egui::Ui, st: &mut DashState, snap: Option<&Snap>) {
     let sel = tabs.iter().position(|t| *t == st.tab).unwrap_or(0);
     ui.horizontal_wrapped(|ui| {
         if let Some(i) = segmented(ui, &refs, sel) {
-            st.tab = tabs[i];
-            if st.tab != Tab::Players { st.selected_player = None; st.selected_pet = None; }
+            apply_tab_click(st, tabs[i]);
         }
         let hidden = hidden_tab_count(st.fewer_tabs, st.show_more_tabs);
         if hidden > 0 && chip(ui, &format!("+{hidden} more sections"), false) {
@@ -1497,34 +1686,49 @@ pub fn tab_bar(ui: &mut egui::Ui, st: &mut DashState, snap: Option<&Snap>) {
 }
 
 /// NW Hub focus chips: All + boss encounters (+ non-boss behind a toggle).
-/// Returns nothing; mutates the focus selection. Orange = focus/boss.
-fn focus_chips(ui: &mut egui::Ui, snap: &Snap, focus: &mut Option<usize>,
-               show_non_boss: &mut bool) {
+/// Orange = focus/boss. `compare` picks which page's non-boss toggle to
+/// show; the focus itself is shared (apply_focus_chip), and All/chip
+/// selected state accounts for an active multi-filter/window so a chip
+/// never looks selected while something else is scoping the page.
+fn focus_chips(ui: &mut egui::Ui, snap: &Snap, st: &mut DashState,
+               compare: bool) {
+    let focus = if compare { st.compare_focus_enc } else { st.focus_enc };
+    let mut show_non_boss =
+        if compare { st.compare_show_non_boss } else { st.show_non_boss };
+    let sole_filter = if st.enc_filter.len() == 1 {
+        st.enc_filter.iter().next().cloned()
+    } else { None };
+    let mut clicked: Option<Option<usize>> = None;
     ui.horizontal_wrapped(|ui| {
         caption(ui, "Focus");
-        if chip(ui, "All", focus.is_none()) { *focus = None; }
+        let all_sel = focus.is_none() && st.enc_filter.is_empty()
+            && st.enc_window_filter.is_none();
+        if chip(ui, "All", all_sel) { clicked = Some(None); }
         for (i, e) in snap.encounters.iter().enumerate() {
             let boss = e.class == EncounterClass::Boss;
-            if !boss && !*show_non_boss { continue; }
+            if !boss && !show_non_boss { continue; }
             let name = if e.extra > 0 { format!("#{} {} +{}", i + 1, e.top_target, e.extra) }
                        else { format!("#{} {}", i + 1, e.top_target) };
             let label = if boss { format!("\u{1f525} {name}") } else { name };
-            let sel = *focus == Some(i);
+            let sel = focus == Some(i) || sole_filter == Some(i);
             let btn = egui::Button::new(egui::RichText::new(label).size(12.0).strong()
                 .color(if sel { egui::Color32::from_rgb(15, 27, 45) } else { th_amber_text() }))
                 .fill(if sel { th_amber() } else { th_surface() }).corner_radius(8)
                 .stroke(egui::Stroke::new(1.0_f32, th_amber()))
                 .min_size(egui::vec2(0.0, 32.0));
-            if ui.add(btn).clicked() { *focus = if sel { None } else { Some(i) }; }
+            if ui.add(btn).clicked() { clicked = Some(Some(i)); }
         }
         let non_boss = snap.encounters.iter()
             .filter(|e| e.class != EncounterClass::Boss).count();
         if non_boss > 0 {
-            let label = if *show_non_boss { "Hide non-boss".to_string() }
+            let label = if show_non_boss { "Hide non-boss".to_string() }
                         else { format!("Show {non_boss} non-boss") };
-            if chip(ui, &label, *show_non_boss) { *show_non_boss = !*show_non_boss; }
+            if chip(ui, &label, show_non_boss) { show_non_boss = !show_non_boss; }
         }
     });
+    if compare { st.compare_show_non_boss = show_non_boss; }
+    else { st.show_non_boss = show_non_boss; }
+    if let Some(target) = clicked { apply_focus_chip(st, target); }
 }
 
 // ---------- left tree nav (approved OpenUI hierarchy) ----------
@@ -1646,24 +1850,19 @@ pub fn nav_toggle(open: &mut HashSet<&'static str>, title: &'static str) {
 }
 fn apply_nav(st: &mut DashState, action: NavAction) {
     match action {
-        NavAction::Tab(tab) => {
-            st.tab = tab;
-            if tab != Tab::Players { st.selected_player = None; st.selected_pet = None; }
+        NavAction::Tab(tab) => apply_tab_click(st, tab),
+        NavAction::Player(key) => apply_player_click(st, key),
+        NavAction::Section(sec) => apply_detail_section(st, sec),
+        // Tree boss child = checkbox multi-filter (syncs focus, clears
+        // any window that would shadow it); stays on the current page.
+        NavAction::EncounterFilter(i) => apply_encounter_checkbox(st, i),
+        NavAction::ToggleSplitPets => {
+            st.split_pets = !st.split_pets;
+            // Land on the Players list or the toggle looks dead from
+            // inside a player detail.
+            apply_tab_click(st, Tab::Players);
         }
-        NavAction::Player(key) => {
-            st.tab = Tab::Players; st.selected_pet = None;
-            st.selected_player = Some(key);
-            st.nav_open.insert("Combat");
-        }
-        NavAction::Section(sec) => {
-            st.detail_section = sec;
-            if sec.is_some() { st.detail_more = true; }
-        }
-        NavAction::EncounterFilter(i) => {
-            if !st.enc_filter.remove(&i) { st.enc_filter.insert(i); }
-        }
-        NavAction::ToggleSplitPets => { st.split_pets = !st.split_pets; st.tab = Tab::Players; }
-        NavAction::ClearEncFilter => st.enc_filter.clear(),
+        NavAction::ClearEncFilter => clear_enc_filter(st),
         NavAction::CompareSubtab(sub) => {
             st.tab = Tab::Compare; st.compare_subtab = sub;
         }
@@ -1789,10 +1988,9 @@ pub fn begin_frame(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap) {
             .iter().position(|k| i.key_pressed(*k))
     });
     if let Some(i) = tab_key {
-        st.tab = [Tab::Dashboard, Tab::Players, Tab::Encounters,
+        apply_tab_click(st, [Tab::Dashboard, Tab::Players, Tab::Encounters,
                   Tab::Compare, Tab::Rotation, Tab::Diagnostics,
-                  Tab::Exports][i];
-        if st.tab != Tab::Players { st.selected_player = None; st.selected_pet = None; }
+                  Tab::Exports][i]);
     }
     st.card_idx = 0;
     st.icon_decodes_this_frame = 0;
@@ -1834,7 +2032,7 @@ pub fn show_main(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap,
                 .unwrap_or_else(|| "Players".into()),
             "Everyone ranked. Click a player for powers, healing, shielding, deaths and timing — sections in the left subnav."),
         Tab::Encounters => ("Encounters".into(),
-            "Every fight (boss / medium / trash). Tick fights to filter Players & Compare. Kill / wipe is detected from the log, labelled as such."),
+            "Every fight (boss / medium / trash). Click a fight to filter Players to it; checkbox ticks several; Mobs shows its breakdown. Kill / wipe is detected from the log, labelled as such."),
         Tab::Compare => ("Compare".into(),
             "Tick 2+ players; subtabs (timeline / category / activations / powers / per-encounter) in the segmented control and left tree."),
         Tab::Rotation => ("Party Rotation".into(),
@@ -1878,7 +2076,7 @@ pub fn show_main(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap,
                     "Filtered to {label} \u{2014} Players/detail/Compare rescoped to that exact time window"))
                     .size(13.0).strong().color(th_ink()));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ghost_button(ui, "Clear filter") { st.enc_window_filter = None; }
+                    if ghost_button(ui, "Clear filter") { clear_enc_filter(st); }
                 });
             });
         });
@@ -1890,10 +2088,11 @@ pub fn show_main(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap,
             .inner_margin(egui::Margin::symmetric(16, 8)).show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label(egui::RichText::new(format!(
-                    "Filtered to {} encounter(s) \u{2014} Players/detail/Compare rescoped by encounter time windows (exact from timestamped events; approx only past per-player caps)",
+                    "Filtered to {} \u{2014} Players/detail/Compare rescoped to {} encounter(s) by time window (exact from timestamped events; approx only past per-player caps)",
+                    enc_filter_banner_label(snap, &st.enc_filter),
                     st.enc_filter.len())).size(12.0).strong().color(th_ink()));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ghost_button(ui, "Clear filter") { st.enc_filter.clear(); }
+                    if ghost_button(ui, "Clear filter") { clear_enc_filter(st); }
                 });
             });
         });
@@ -2016,7 +2215,7 @@ fn dashboard(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap, live_status: &s
                     if ui.add(egui::Button::new(egui::RichText::new(&p.name)
                         .size(14.0).strong().color(th_ink())).frame(false))
                         .on_hover_text(format!("Open {} detail", p.name)).clicked() {
-                        st.selected_player = Some(p.key()); st.tab = Tab::Players;
+                        apply_player_click(st, p.key());
                     }
                     if ui.available_width() > 180.0 { muted(ui, class.to_string()); }
                     ui.with_layout(egui::Layout::right_to_left(
@@ -2074,15 +2273,18 @@ fn dashboard(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap, live_status: &s
             heading(ui, "Recent segments");
             for (name, s0, e, d, boss, _gap) in
                 segments(snap, st.segment).iter().rev().take(6) {
-                ui.horizontal(|ui| {
-                    if *boss { ui.label(egui::RichText::new("Boss").size(12.0))
-                        .on_hover_text("Boss fight (detected)"); }
-                    ui.label(egui::RichText::new(name).size(12.0).color(th_ink()));
-                    ui.with_layout(egui::Layout::right_to_left(
-                        egui::Align::Center), |ui| {
-                        muted(ui, format!("{} · {}", fmt_dur(e - s0), fmt_short(*d)));
-                    });
-                });
+                // Real button: opens Encounters (was display-only text
+                // that looked clickable next to the ranking names).
+                let label = format!("{}{} \u{b7} {} \u{b7} {}",
+                    if *boss { "Boss \u{b7} " } else { "" }, name,
+                    fmt_dur(e - s0), fmt_short(*d));
+                let btn = egui::Button::new(egui::RichText::new(label)
+                        .size(12.0).color(th_ink())).frame(false).truncate();
+                if ui.add_sized([ui.available_width(), 24.0], btn)
+                    .on_hover_text("Open Encounters — click a fight there to filter Players to it")
+                    .clicked() {
+                    apply_tab_click(st, Tab::Encounters);
+                }
             }
         });
     });
@@ -2163,7 +2365,7 @@ fn players(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap) {
             heading(ui, &format!("Party Overview ({})", scoped.len()));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.checkbox(&mut st.split_pets, "Split Pets");
-                if ghost_button(ui, "Compare Players") { st.tab = Tab::Compare; }
+                if ghost_button(ui, "Compare Players") { apply_tab_click(st, Tab::Compare); }
             });
         });
         muted(ui, format!("{COMBAT_DPS_LABEL} (one denominator everywhere native). DPS = damage / wall-clock span incl. idle. Click a player for full attack breakdown.{}",
@@ -2175,7 +2377,7 @@ fn players(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap) {
                 let sel = st.sort_key == key;
                 let label = if sel { format!("{key} {}", if st.sort_asc { "\u{2191}" } else { "\u{2193}" }) } else { key.to_string() };
                 if chip(ui, &label, sel) {
-                    if sel { st.sort_asc = !st.sort_asc; } else { st.sort_key = key; st.sort_asc = false; }
+                    apply_sort_click(st, key);
                 }
             }
         });
@@ -2274,8 +2476,8 @@ fn players(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap) {
                 });
             });
         }
-        if let Some(name) = clicked { st.selected_player = Some(name); }
-        if let Some(pet) = clicked_pet { st.selected_pet = Some(pet); }
+        if let Some(name) = clicked { apply_player_click(st, name); }
+        if let Some((owner, pet)) = clicked_pet { apply_pet_click(st, owner, pet); }
     });
 }
 
@@ -2283,13 +2485,12 @@ fn players(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap) {
 fn pet_detail(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap,
               owner: &str, pet: &str) {
     ui.horizontal(|ui| {
-        if ghost_button(ui, "\u{2190} Players") { st.selected_pet = None; }
+        if ghost_button(ui, "\u{2190} Players") { apply_tab_click(st, Tab::Players); }
         ui.label(egui::RichText::new(format!("\u{1f43e} {pet}")).size(22.0).strong());
         muted(ui, format!("companion of {}", nw_core::split_player_key(&owner).0));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if ghost_button(ui, "Open owner") {
-                st.selected_pet = None;
-                st.selected_player = Some(owner.to_string());
+apply_player_click(st, owner.to_string());
             }
         });
     });
@@ -2382,7 +2583,7 @@ fn compare(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap) {
             });
         });
         ui.add_space(8.0);
-        focus_chips(ui, snap, &mut st.compare_focus_enc, &mut st.compare_show_non_boss);
+        focus_chips(ui, snap, st, true);
         if windows.is_some() {
             muted(ui, "Focus active: KPI / category / timeline / healing / taken / shielding rescoped by encounter time windows (exact from timestamped events; approx only past per-player caps).".into());
         }
@@ -2391,33 +2592,39 @@ fn compare(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap) {
         for (i, pl) in snap.players.iter().enumerate() {
             let p = scoped_of(pl);
             let selected = st.compare.contains(&pl.key());
-            let width = ui.available_width();
-            let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, 46.0), egui::Sense::click());
-            let bg = if selected { th_sel_bg() }
-                     else if resp.hovered() { th_hover() }
-                     else if i % 2 == 1 { th_zebra() } else { th_surface() };
-            ui.painter().rect_filled(rect, 8.0, bg);
-            if resp.hovered() { ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand); }
-            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(egui::vec2(12.0, 6.0))));
-            child.horizontal(|ui| {
+            // Real checkbox + real button side by side. (Was a painter
+            // row with a child checkbox/labels overlaid: the checkbox
+            // stole the row click and its local copy was discarded, so
+            // clicking the checkbox itself did nothing.)
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                 let mut checked = selected;
-                ui.checkbox(&mut checked, "");
+                if ui.checkbox(&mut checked, "")
+                    .on_hover_text(format!("{} {} for comparison",
+                        if selected { "Remove" } else { "Tick" }, pl.name))
+                    .changed() {
+                    apply_compare_toggle(st, pl.key());
+                }
                 st.class_icon(ui, class_of(&p));
-                trunc_label(ui, p.name.clone(), 14.0, th_ink(), true);
-                muted(ui, class_of(&p).to_string());
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    muted(ui, format!("Crit {:.1}% · CA {:.1}%", p.crit_rate() * 100.0, p.ca_rate() * 100.0));
-                    ui.label(egui::RichText::new(format!("{} Combat DPS",
-                        fmt_short(p.damage / scoped_combat_time(snap, &p, windows.as_deref()))))
-                        .size(13.0).strong().color(th_ink()));
-                    ui.label(egui::RichText::new(fmt_short(p.damage)).size(13.0).color(th_ink()));
-                });
+                let label = format!("{} \u{b7} {} \u{b7} {} \u{b7} {} Combat DPS \u{b7} Crit {:.1}% \u{b7} CA {:.1}%",
+                    p.name, class_of(&p), fmt_short(p.damage),
+                    fmt_short(p.damage / scoped_combat_time(snap, &p, windows.as_deref())),
+                    p.crit_rate() * 100.0, p.ca_rate() * 100.0);
+                let btn_w = ui.available_width().max(220.0);
+                let btn = egui::Button::new(egui::RichText::new(label)
+                        .size(13.5).strong().color(th_ink()))
+                    .fill(if selected { th_sel_bg() }
+                          else if i % 2 == 1 { th_zebra() } else { th_surface() })
+                    .corner_radius(8)
+                    .stroke(egui::Stroke::new(1.0_f32,
+                        if selected { th_accent() } else { th_border() }))
+                    .truncate();
+                if ui.add_sized([btn_w, 46.0], btn)
+                    .on_hover_text(format!("{} {} for comparison",
+                        if selected { "Remove" } else { "Tick" }, pl.name))
+                    .clicked() {
+                    apply_compare_toggle(st, pl.key());
+                }
             });
-            focus_ring(ui, rect, &resp);
-            if resp.on_hover_text(format!("{} {} for comparison",
-                if selected { "Remove" } else { "Tick" }, pl.name)).clicked() {
-                if selected { st.compare.remove(&pl.key()); } else { st.compare.insert(pl.key()); }
-            }
             ui.add_space(8.0);
         }
         if snap.players.is_empty() { empty_state(ui, "<>", "Waiting for combat", "Players appear here live once damage is recorded, or open a Past Log."); }
@@ -2438,7 +2645,8 @@ fn compare(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap) {
             for (i, p) in chosen.iter().enumerate() {
                 let span = (p.last_t - p.first_t).max(1.0);
                 let shown = st.tween(ui, &format!("cmp-{}", p.name), p.damage);
-                ui.allocate_ui(egui::vec2(250.0, 0.0), |ui| {
+                ui.allocate_ui_with_layout(egui::vec2(250.0, ui.available_height()),
+                    egui::Layout::top_down(egui::Align::Min), |ui| {
                     card_frame(ui, st.card_progress(), |ui| {
                         ui.horizontal(|ui| {
                             let (r, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
@@ -2545,7 +2753,7 @@ fn compare(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap) {
                     }
                     for (_, cat) in SHOW_CATS {
                         if chip(ui, cat, st.compare_act_cat == Some(cat)) {
-                            st.compare_act_cat = Some(cat);
+                            apply_compare_act_cat(st, cat);
                         }
                     }
                 });
@@ -2753,11 +2961,11 @@ fn rotation(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap) {
             heading(ui, "Party Rotation");
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if chip(ui, "Fit", (st.rot_zoom - 1.0).abs() < 0.01 && st.rot_pan == 0.0) {
-                    st.rot_zoom = 1.0; st.rot_pan = 0.0;
+                    apply_rot_fit(st);
                 }
-                if ghost_button(ui, "+") { st.rot_zoom = (st.rot_zoom * 1.5).min(24.0); }
+                if ghost_button(ui, "+") { apply_rot_zoom(st, 1.5); }
                 ui.label(egui::RichText::new(format!("{:.0}%", st.rot_zoom * 100.0)).size(12.0).strong().color(th_ink()));
-                if ghost_button(ui, "−") { st.rot_zoom = (st.rot_zoom / 1.5).max(0.5); }
+                if ghost_button(ui, "−") { apply_rot_zoom(st, 1.0 / 1.5); }
                 muted(ui, "Zoom".into());
             });
         });
@@ -2781,7 +2989,7 @@ fn rotation(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap) {
             for (label, cat) in SHOW_CATS {
                 let on = st.show_cats.contains(cat);
                 if chip(ui, label, on) {
-                    if on { st.show_cats.remove(cat); } else { st.show_cats.insert(cat); }
+                    apply_show_cat_toggle(st, cat);
                 }
             }
             if chip(ui, "DoT ticks", st.show_dot) { st.show_dot = !st.show_dot; }
@@ -2847,7 +3055,8 @@ fn rotation(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap) {
         for (pi, pl) in snap.players.iter().take(12).enumerate() {
             let visible = visible_activations(pl, &show_cats, show_dot);
             ui.horizontal(|ui| {
-                ui.allocate_ui(egui::vec2(160.0, 56.0), |ui| {
+                ui.allocate_ui_with_layout(egui::vec2(160.0, 56.0),
+                    egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     ui.horizontal(|ui| {
                         st.class_icon(ui, class_of(pl));
                         ui.vertical(|ui| {
@@ -3107,8 +3316,15 @@ fn amount_section(ui: &mut egui::Ui, st: &mut DashState, title: &str,
 /// Drill-down: vertical section subnav (left) + detail content (right).
 /// Same sections as the tree children under the selected player.
 fn player_detail(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap, orig: &PlayerStats) {
+    // Explicit layouts both sides: allocate_ui inherited horizontal_top's
+    // left-to-right layout, so the section subnav stacked sideways and
+    // its rows were squeezed/off-target (same bug class as left_nav).
+    let total = ui.available_width();
+    let side_w = 196.0f32.min(total * 0.35);
+    let main_w = (total - side_w - 8.0).max(320.0);
     ui.horizontal_top(|ui| {
-        ui.allocate_ui(egui::vec2(196.0, 0.0), |ui| {
+        ui.allocate_ui_with_layout(egui::vec2(side_w, ui.available_height()),
+            egui::Layout::top_down(egui::Align::Min), |ui| {
             egui::Frame::new().fill(th_surface()).corner_radius(12)
                 .stroke(egui::Stroke::new(1.0_f32, th_border()))
                 .inner_margin(egui::Margin::same(12)).show(ui, |ui| {
@@ -3142,15 +3358,16 @@ fn player_detail(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap, orig: &Play
                             if sel { th_ink() } else { th_muted() });
                     focus_ring(ui, rect, &resp);
                     if resp.on_hover_text(&label).clicked() {
-                        st.detail_section = sec;
-                        if sec.is_some() { st.detail_more = true; }
+                        apply_detail_section(st, sec);
                     }
                     ui.add_space(8.0);
                 }
             });
         });
         ui.add_space(8.0);
-        ui.vertical(|ui| player_detail_content(ui, st, snap, orig));
+        ui.allocate_ui_with_layout(egui::vec2(main_w, ui.available_height()),
+            egui::Layout::top_down(egui::Align::Min),
+            |ui| player_detail_content(ui, st, snap, orig));
     });
 }
 
@@ -3175,7 +3392,7 @@ fn player_detail_content(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap, ori
     let class = class_of(orig);
     let combat_t = scoped_combat_time(snap, orig, windows.as_deref());
     ui.horizontal(|ui| {
-        if ghost_button(ui, "← Players") { st.selected_player = None; }
+        if ghost_button(ui, "← Players") { apply_tab_click(st, Tab::Players); }
         st.class_icon(ui, class);
         ui.label(egui::RichText::new(&p.name).size(22.0).strong().color(th_ink()));
         ui.label(egui::RichText::new(class).size(12.0).color(th_accent()).strong());
@@ -3209,7 +3426,7 @@ fn player_detail_content(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap, ori
         });
     });
     ui.add_space(12.0);
-    focus_chips(ui, snap, &mut st.focus_enc, &mut st.show_non_boss);
+    focus_chips(ui, snap, st, false);
     if windows.is_some() {
         muted(ui, if enc.is_some() {
             "Focus active: exact per-encounter aggregates (archived encounter).".into()
@@ -3329,7 +3546,7 @@ fn player_detail_content(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap, ori
                         ui.label(if pet { "Pet/companion power Pet" } else { "Player power" });
                         ui.label("Click for raw hits");
                     });
-                    if resp.clicked() { st.drill_power = Some((*name).clone()); }
+                    if resp.clicked() { apply_drill_click(st, (*name).clone()); }
                 });
                 nowrap(ui, cat, 13.0, th_ink(), false);
                 nowrap(ui, fmt_full(s.hits as f64), 13.0, th_ink(), false);
@@ -3415,7 +3632,7 @@ fn player_detail_content(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap, ori
                     st.power_icon(ui, power);
                     if ui.add(egui::Button::new(egui::RichText::new(*power)
                         .size(12.0).color(th_ink())).frame(false)).clicked() {
-                        st.drill_power = Some(power.to_string());
+                        apply_drill_click(st, power.to_string());
                     }
                 });
                 nowrap(ui, format!("{casts}"), 13.0, th_ink(), false);
@@ -3459,7 +3676,7 @@ fn player_detail_content(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap, ori
                     st.power_icon(ui, &a.power);
                     if ui.add(egui::Button::new(egui::RichText::new(&a.power)
                         .size(12.0).color(th_ink())).frame(false)).clicked() {
-                        st.drill_power = Some(a.power.clone());
+                        apply_drill_click(st, a.power.clone());
                     }
                     muted(ui, a.category.to_string());
                     if a.dot { ui.label(egui::RichText::new("DoT").size(12.0).color(th_muted())); }
@@ -3822,8 +4039,8 @@ fn encounters(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap) {
                          SegmentMode::Min5, SegmentMode::Min15, SegmentMode::Session] {
                 if chip(ui, mode.label(), st.segment == mode) { st.segment = mode; }
             }
-            if !st.enc_filter.is_empty() && ghost_button(ui, "Clear filter") {
-                st.enc_filter.clear();
+            if enc_scope_active(st) && ghost_button(ui, "Clear filter") {
+                clear_enc_filter(st);
             }
             if ghost_button(ui, "Export Encounters CSV") {
                 let c = encounters_csv(snap);
@@ -3835,7 +4052,7 @@ fn encounters(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap) {
             }
         });
         let segs = segments(snap, st.segment);
-        muted(ui, format!("{} segments · combat {} · check encounters to filter Players/detail/Compare by their time windows (exact) · leave /combatlog 1 on all day, segments stay bounded in RAM",
+        muted(ui, format!("{} segments · combat {} · click a fight to filter Players/detail/Compare to it (exact time window) · leave /combatlog 1 on all day, segments stay bounded in RAM",
             segs.len(), fmt_dur(snap.combat_time())));
         ui.add_space(12.0);
         if !segs.is_empty() {
@@ -3857,7 +4074,7 @@ fn encounters(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap) {
                 for (label, n) in [("Boss", nb), ("Medium", nm), ("Trash", nt)] {
                     if chip(ui, &format!("{label} ({n})"),
                             st.enc_class_filter == Some(label)) {
-                        st.enc_class_filter = Some(label);
+                        apply_enc_class_filter(st, label);
                     }
                 }
                 ui.label(egui::RichText::new("Mob type").size(12.0).color(th_muted()));
@@ -3867,7 +4084,7 @@ fn encounters(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap) {
                     st.mob_query.clear();
                 }
             });
-            muted(ui, "Click a fight for its mob breakdown · checkbox filters everything · Ctrl+click combines fights into one · Shift+click splits a fight (or un-combines) · Boss · = boss fight".into());
+            muted(ui, "Click a fight to filter Players to it · Mobs button = mob breakdown · checkbox = multi-filter · Ctrl+click combines fights into one · Shift+click splits a fight (or un-combines) · Boss · = boss fight".into());
             ui.add_space(8.0);
             if st.enc_combined.len() >= 2 {
                 let parts: Vec<Encounter> = st.enc_combined.iter()
@@ -3884,8 +4101,7 @@ fn encounters(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap) {
                                 fmt_short(if m.duration() > 0.0 { m.damage / m.duration() } else { 0.0 })))
                                 .size(13.0).strong().color(th_ink()));
                             if ghost_button(ui, "Filter to combined") {
-                                st.enc_filter = st.enc_combined.clone();
-                                st.enc_window_filter = None;
+                                apply_combined_filter(st);
                             }
                             if ghost_button(ui, "Split combined (un-combine)") {
                                 st.enc_combined.clear();
@@ -3929,98 +4145,99 @@ fn encounters(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap) {
                     let boss = e.class == EncounterClass::Boss;
                     let selected = st.enc_filter.contains(&i);
                     let expanded = st.expanded_enc == Some(i);
-                    let width = ui.available_width();
-                    let (rect, resp) = ui.allocate_exact_size(
-                        egui::vec2(width, 48.0), egui::Sense::click());
-                    ui.painter().rect_filled(rect, 8.0,
-                        if selected { th_sel_bg() }
-                        else if resp.hovered() { th_hover() }
-                        else if row_i % 2 == 1 { th_zebra() } else { th_surface() });
-                    if resp.hovered() { ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand); }
-                    let mut child = ui.new_child(
-                        egui::UiBuilder::new().max_rect(rect.shrink2(egui::vec2(12.0, 6.0))));
-                    child.horizontal(|ui| {
+                    // Real checkbox + real buttons side by side — no
+                    // painter row with child widgets overlaid (children
+                    // steal the row click; the old checkbox mutated a
+                    // discarded local copy, so it was itself dead, and
+                    // plain click only expanded the mob breakdown).
+                    // Plain click = NW Hub: single-filter + focus and
+                    // land on Players. Mobs = breakdown only.
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                         let mut checked = selected;
-                        ui.checkbox(&mut checked, "");
-                        ui.label(if expanded { "▾" } else { "▸" });
-                        if boss { ui.label("Boss"); }
-                        trunc_label(ui, format!("#{} {}{}", i + 1, e.top_target,
-                            if e.extra > 0 { format!(" +{} mob types", e.extra) } else { String::new() }),
-                            13.0, th_ink(), true);
-                        ui.label(egui::RichText::new(e.class_label()).size(12.5).strong()
-                            .color(if boss { th_amber_text() } else { th_muted() }));
-                        let outcome_color = match e.outcome {
-                            EncounterOutcome::KillDetected =>
-                                egui::Color32::from_rgb(7, 148, 85),
-                            EncounterOutcome::WipeDetected =>
-                                egui::Color32::from_rgb(220, 38, 38),
-                            EncounterOutcome::Unknown => th_muted(),
-                        };
-                        ui.label(egui::RichText::new(outcome_label(e))
-                            .size(12.5).strong().color(outcome_color));
-                        if e.boss_killed {
-                            ui.label(egui::RichText::new("boss killed")
-                                .size(12.5).color(outcome_color));
+                        if ui.checkbox(&mut checked, "")
+                            .on_hover_text("Multi-filter: tick several fights")
+                            .changed() {
+                            apply_encounter_checkbox(st, i);
                         }
+                        let mut label = format!("{}#{} {}{} \u{b7} {} \u{b7} {}",
+                            if boss { "Boss \u{b7} " } else { "" },
+                            i + 1, e.top_target,
+                            if e.extra > 0 { format!(" +{} mob types", e.extra) }
+                            else { String::new() },
+                            e.class_label(), outcome_label(e));
+                        if e.boss_killed { label.push_str(" \u{b7} boss killed"); }
                         if e.player_deaths > 0 {
-                            ui.label(egui::RichText::new(format!("Deaths · {}", e.player_deaths))
-                                .size(12.5).strong()
-                                .color(egui::Color32::from_rgb(220, 38, 38)));
+                            label.push_str(&format!(" \u{b7} Deaths \u{b7} {}", e.player_deaths));
                         }
-                        if gap > 5.0 { muted(ui, format!("idle {} before", fmt_dur(gap))); }
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            muted(ui, format!("{} DPS", fmt_short(
-                                if e.duration() > 0.0 { e.damage / e.duration() } else { 0.0 })));
-                            ui.label(egui::RichText::new(fmt_short(e.damage)).strong().color(th_ink()));
-                            muted(ui, fmt_dur(e.duration()));
-                        });
-                    });
-                    focus_ring(ui, rect, &resp);
-                    if resp.clone().on_hover_text("Click: mob breakdown · checkbox: filter all pages · Ctrl+click: combine · Shift+click: split").clicked() {
-                        let (ctrl, shift) = ui.ctx().input(|inp|
-                            (inp.modifiers.ctrl || inp.modifiers.command,
-                             inp.modifiers.shift));
-                        if ctrl {
-                            // Combine: toggle into the combined set.
-                            if !st.enc_combined.remove(&i) { st.enc_combined.insert(i); }
-                            st.expanded_enc = Some(i);
-                        } else if shift {
-                            if st.enc_combined.contains(&i) {
-                                // Split the combined group back apart.
-                                st.enc_combined.clear();
-                            } else if st.enc_split.contains_key(&i) {
-                                st.enc_split.remove(&i);
-                            } else {
-                                // Split at the largest quiet gap inside
+                        if gap > 5.0 {
+                            label.push_str(&format!(" \u{b7} idle {} before", fmt_dur(gap)));
+                        }
+                        label.push_str(&format!(" \u{b7} {} \u{b7} {} \u{b7} {} DPS",
+                            fmt_dur(e.duration()), fmt_short(e.damage),
+                            fmt_short(if e.duration() > 0.0 {
+                                e.damage / e.duration() } else { 0.0 })));
+                        let main_w = (ui.available_width() - 96.0).max(220.0);
+                        let btn = egui::Button::new(egui::RichText::new(label)
+                                .size(13.0).strong()
+                                .color(if boss { th_amber_text() } else { th_ink() }))
+                            .fill(if selected { th_sel_bg() }
+                                  else if row_i % 2 == 1 { th_zebra() }
+                                  else { th_surface() })
+                            .corner_radius(8)
+                            .stroke(egui::Stroke::new(1.0_f32,
+                                if selected { th_amber() } else { th_border() }))
+                            .truncate();
+                        if ui.add_sized([main_w, 48.0], btn)
+                            .on_hover_text("Click: filter Players to this fight · checkbox: multi-filter · Mobs: breakdown · Ctrl+click: combine · Shift+click: split")
+                            .clicked() {
+                            let (ctrl, shift) = ui.ctx().input(|inp|
+                                (inp.modifiers.ctrl || inp.modifiers.command,
+                                 inp.modifiers.shift));
+                            if ctrl {
+                                apply_encounter_ctrl(st, i);
+                            } else if shift {
+                                // Split point: largest quiet gap inside
                                 // the fight (exact damage before from
-                                // timestamped raw hits).
-                                let mut times: Vec<f64> = snap.players.iter()
-                                    .flat_map(|pl| pl.raw_hits.iter()
-                                        .filter(|h| h.t >= e.start && h.t <= e.end)
-                                        .map(|h| h.t)).collect();
-                                times.sort_by(|a, b| a.partial_cmp(b).unwrap());
-                                let mut best = (e.start + e.duration() / 2.0, 0.0f64);
-                                for w in times.windows(2) {
-                                    if w[1] - w[0] > best.1 { best = ((w[0] + w[1]) / 2.0, w[1] - w[0]); }
-                                }
-                                let dmg_before: f64 = snap.players.iter()
-                                    .flat_map(|pl| pl.raw_hits.iter())
-                                    .filter(|h| h.t >= e.start && h.t < best.0)
-                                    .map(|h| h.applied).sum();
-                                st.enc_split.insert(i, (best.0, dmg_before));
-                            }
-                            st.expanded_enc = Some(i);
-                        } else {
-                            // Left checkbox zone = filter; rest = expand mobs.
-                            let x = resp.interact_pointer_pos().map(|p| p.x).unwrap_or(0.0);
-                            if x < rect.left() + 44.0 {
-                                if selected { st.enc_filter.remove(&i); }
-                                else { st.enc_filter.insert(i); }
+                                // timestamped raw hits). Un-combine /
+                                // un-split need no split point.
+                                let split = if st.enc_combined.contains(&i)
+                                    || st.enc_split.contains_key(&i) {
+                                    None
+                                } else {
+                                    let mut times: Vec<f64> = snap.players.iter()
+                                        .flat_map(|pl| pl.raw_hits.iter()
+                                            .filter(|h| h.t >= e.start && h.t <= e.end)
+                                            .map(|h| h.t)).collect();
+                                    times.sort_by(|a, b| a.partial_cmp(b).unwrap());
+                                    let mut best = (e.start + e.duration() / 2.0, 0.0f64);
+                                    for w in times.windows(2) {
+                                        if w[1] - w[0] > best.1 {
+                                            best = ((w[0] + w[1]) / 2.0, w[1] - w[0]);
+                                        }
+                                    }
+                                    let dmg_before: f64 = snap.players.iter()
+                                        .flat_map(|pl| pl.raw_hits.iter())
+                                        .filter(|h| h.t >= e.start && h.t < best.0)
+                                        .map(|h| h.applied).sum();
+                                    Some((best.0, dmg_before))
+                                };
+                                apply_encounter_shift(st, i, split);
                             } else {
-                                st.expanded_enc = if expanded { None } else { Some(i) };
+                                apply_encounter_click(st, i);
                             }
                         }
-                    }
+                        let mobs = egui::Button::new(egui::RichText::new(
+                                if expanded { "Mobs \u{25be}" } else { "Mobs \u{25b8}" })
+                                .size(12.5).strong().color(th_ink()))
+                            .fill(if expanded { th_sel_bg() } else { th_surface() })
+                            .corner_radius(8)
+                            .stroke(egui::Stroke::new(1.0_f32, th_border()));
+                        if ui.add_sized([88.0, 48.0], mobs)
+                            .on_hover_text("Mob breakdown for this fight")
+                            .clicked() {
+                            apply_encounter_mobs(st, i);
+                        }
+                    });
                     if st.enc_combined.contains(&i) {
                         muted(ui, "* in combined group (Shift+click to split the group)".into());
                     }
@@ -4034,14 +4251,12 @@ fn encounters(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap) {
                                     fmt_dur(b.duration())))
                                     .size(13.0).color(th_ink()));
                                 if ghost_button(ui, "Filter A") {
-                                    st.enc_window_filter = Some((a.start, a.end,
-                                        format!("#{} {} part A", i + 1, e.top_target)));
-                                    st.enc_filter.clear();
+                                    apply_window_filter(st, (a.start, a.end,
+                                        format!("#{} {} part A", i + 1, e.top_target)), false);
                                 }
                                 if ghost_button(ui, "Filter B") {
-                                    st.enc_window_filter = Some((b.start, b.end,
-                                        format!("#{} {} part B", i + 1, e.top_target)));
-                                    st.enc_filter.clear();
+                                    apply_window_filter(st, (b.start, b.end,
+                                        format!("#{} {} part B", i + 1, e.top_target)), false);
                                 }
                                 if ghost_button(ui, "Un-split") { st.enc_split.remove(&i); }
                             });
@@ -4088,25 +4303,29 @@ fn encounters(ui: &mut egui::Ui, st: &mut DashState, snap: &Snap) {
             }
         } else {
             for (i, (name, s0, e0, d, boss, gap)) in segs.iter().rev().enumerate() {
-                let width = ui.available_width();
-                let (rect, resp) = ui.allocate_exact_size(egui::vec2(width, 44.0), egui::Sense::hover());
-                ui.painter().rect_filled(rect, 8.0,
-                    if resp.hovered() { th_hover() } else if i % 2 == 1 { th_zebra() } else { th_surface() });
-                let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(egui::vec2(12.0, 6.0))));
-                child.horizontal(|ui| {
-                    if *boss { ui.label("Boss"); }
-                    trunc_label(ui, name.clone(), 13.0, th_ink(), true);
-                    if *gap > 5.0 { muted(ui, format!("idle {} before", fmt_dur(*gap))); }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        muted(ui, format!("{} DPS", fmt_short(if e0 > s0 { d / (e0 - s0) } else { 0.0 })));
-                        ui.label(egui::RichText::new(fmt_short(*d)).strong().color(th_ink()));
-                        muted(ui, fmt_dur(e0 - s0));
-                    });
-                });
+                // Real button (was a hover-only painter row): click
+                // filters Players/detail/Compare to this exact window.
+                let label = format!("{}{}{} \u{b7} {} \u{b7} {} \u{b7} {} DPS",
+                    if *boss { "Boss \u{b7} " } else { "" }, name,
+                    if *gap > 5.0 { format!(" \u{b7} idle {} before", fmt_dur(*gap)) }
+                    else { String::new() },
+                    fmt_dur(e0 - s0), fmt_short(*d),
+                    fmt_short(if e0 > s0 { d / (e0 - s0) } else { 0.0 }));
+                let btn = egui::Button::new(egui::RichText::new(label)
+                        .size(13.0).strong().color(th_ink()))
+                    .fill(if i % 2 == 1 { th_zebra() } else { th_surface() })
+                    .corner_radius(8)
+                    .stroke(egui::Stroke::new(1.0_f32, th_border()))
+                    .truncate();
+                if ui.add_sized([ui.available_width(), 44.0], btn)
+                    .on_hover_text("Click: filter Players to this segment window")
+                    .clicked() {
+                    apply_window_filter(st, (*s0, *e0, name.clone()), true);
+                }
                 ui.add_space(8.0);
             }
             if segs.is_empty() { muted(ui, "No encounters yet — fight something.".into()); }
-            muted(ui, "Click-filter checkboxes are on Encounter / Boss pull segment modes.".into());
+            muted(ui, "Click a segment to filter Players to its window. Encounter / Boss pull modes add checkbox multi-filter + Mobs breakdown.".into());
         }
     });
 }
@@ -4861,5 +5080,360 @@ mod tests {
             "nav must stay in left 240 panel, got max_x={nav_max_x}");
         assert!(main_min_x >= 240.0 && main_min_x < 400.0,
             "main must start right of nav and fill, got min_x={main_min_x}");
+    }
+
+    // ----- click state transitions (dead-click regressions) -----
+    #[test]
+    fn encounter_plain_click_filters_and_navigates_players() {
+        let mut st = DashState::default();
+        st.tab = Tab::Encounters;
+        st.enc_filter = [0, 2].into_iter().collect();
+        st.enc_window_filter = Some((0.0, 5.0, "old".into()));
+        st.focus_enc = Some(2);
+        st.selected_player = Some("Someone".into());
+        st.selected_pet = Some(("Someone".into(), "Pet".into()));
+        st.detail_section = Some("Timing");
+        st.expanded_enc = Some(1);
+        apply_encounter_click(&mut st, 3);
+        // single filter + both focuses, window gone, Players list
+        assert_eq!(st.enc_filter, [3].into_iter().collect::<HashSet<_>>());
+        assert_eq!(st.focus_enc, Some(3));
+        assert_eq!(st.compare_focus_enc, Some(3));
+        assert!(st.enc_window_filter.is_none());
+        assert_eq!(st.tab, Tab::Players);
+        assert!(st.selected_player.is_none() && st.selected_pet.is_none());
+        assert!(st.detail_section.is_none());
+        // plain click no longer toggles the mob breakdown
+        assert_eq!(st.expanded_enc, Some(1));
+        assert!(enc_scope_active(&st));
+    }
+    #[test]
+    fn encounter_checkbox_multi_and_mobs_expand_only() {
+        let mut st = DashState::default();
+        st.tab = Tab::Encounters;
+        st.enc_window_filter = Some((0.0, 5.0, "old".into()));
+        apply_encounter_checkbox(&mut st, 0);
+        assert_eq!(st.enc_filter, [0].into_iter().collect::<HashSet<_>>());
+        assert_eq!(st.focus_enc, Some(0));
+        assert_eq!(st.compare_focus_enc, Some(0));
+        assert!(st.enc_window_filter.is_none(), "window must not shadow checkbox");
+        apply_encounter_checkbox(&mut st, 2);
+        assert_eq!(st.enc_filter.len(), 2);
+        assert_eq!(st.focus_enc, None, "multi-filter speaks, no single focus");
+        assert_eq!(st.compare_focus_enc, None);
+        assert_eq!(st.tab, Tab::Encounters, "checkbox does not navigate");
+        apply_encounter_checkbox(&mut st, 0);
+        assert_eq!(st.enc_filter, [2].into_iter().collect::<HashSet<_>>());
+        assert_eq!(st.focus_enc, Some(2));
+        apply_encounter_checkbox(&mut st, 2);
+        assert!(st.enc_filter.is_empty() && !enc_scope_active(&st));
+        // Mobs button: breakdown only, filter/tab untouched
+        apply_encounter_checkbox(&mut st, 1);
+        apply_encounter_mobs(&mut st, 1);
+        assert_eq!(st.expanded_enc, Some(1));
+        assert_eq!(st.enc_filter, [1].into_iter().collect::<HashSet<_>>());
+        assert_eq!(st.tab, Tab::Encounters);
+        apply_encounter_mobs(&mut st, 1);
+        assert_eq!(st.expanded_enc, None);
+        apply_encounter_mobs(&mut st, 4);
+        assert_eq!(st.expanded_enc, Some(4));
+    }
+    #[test]
+    fn encounter_ctrl_combine_shift_split_preserved() {
+        let mut st = DashState::default();
+        st.tab = Tab::Encounters;
+        apply_encounter_ctrl(&mut st, 0);
+        apply_encounter_ctrl(&mut st, 1);
+        assert_eq!(st.enc_combined, [0, 1].into_iter().collect::<HashSet<_>>());
+        assert_eq!(st.expanded_enc, Some(1));
+        assert!(st.enc_filter.is_empty() && st.tab == Tab::Encounters);
+        apply_encounter_ctrl(&mut st, 0);
+        assert_eq!(st.enc_combined, [1].into_iter().collect::<HashSet<_>>());
+        // Shift on a combined fight un-combines the group
+        apply_encounter_ctrl(&mut st, 0);
+        apply_encounter_shift(&mut st, 1, Some((30.0, 500.0)));
+        assert!(st.enc_combined.is_empty());
+        assert!(st.enc_split.is_empty());
+        // Shift on a plain fight records the split; again un-splits
+        apply_encounter_shift(&mut st, 2, Some((130.0, 700.0)));
+        assert_eq!(st.enc_split.get(&2), Some(&(130.0, 700.0)));
+        assert_eq!(st.expanded_enc, Some(2));
+        apply_encounter_shift(&mut st, 2, None);
+        assert!(st.enc_split.is_empty());
+        // Filter-to-combined syncs filter/focus and clears window
+        st.enc_combined = [0, 1].into_iter().collect();
+        st.enc_window_filter = Some((0.0, 5.0, "old".into()));
+        st.focus_enc = Some(9);
+        apply_combined_filter(&mut st);
+        assert_eq!(st.enc_filter, [0, 1].into_iter().collect::<HashSet<_>>());
+        assert!(st.enc_window_filter.is_none());
+        assert_eq!(st.focus_enc, None);
+        assert_eq!(st.compare_focus_enc, None);
+    }
+    #[test]
+    fn focus_chip_unshadows_and_all_clears_everything() {
+        let mut st = DashState::default();
+        // multi-filter + window would shadow a plain focus set
+        st.enc_filter = [0, 1].into_iter().collect();
+        st.enc_window_filter = Some((0.0, 5.0, "old".into()));
+        apply_focus_chip(&mut st, Some(1));
+        assert_eq!(st.focus_enc, Some(1));
+        assert_eq!(st.compare_focus_enc, Some(1));
+        assert!(st.enc_filter.is_empty() && st.enc_window_filter.is_none());
+        // clicking the active chip toggles scoping off
+        apply_focus_chip(&mut st, Some(1));
+        assert!(!enc_scope_active(&st));
+        // sole-filter state (plain encounter click) also toggles off
+        apply_encounter_click(&mut st, 2);
+        apply_focus_chip(&mut st, Some(2));
+        assert!(!enc_scope_active(&st));
+        // All clears filter + window + both focuses
+        st.enc_filter = [0].into_iter().collect();
+        st.enc_window_filter = Some((0.0, 5.0, "old".into()));
+        st.focus_enc = Some(0);
+        st.compare_focus_enc = Some(0);
+        apply_focus_chip(&mut st, None);
+        assert!(!enc_scope_active(&st));
+        // clear_enc_filter (banner/nav/header) does the same
+        apply_encounter_click(&mut st, 0);
+        clear_enc_filter(&mut st);
+        assert!(!enc_scope_active(&st));
+    }
+    #[test]
+    fn window_filter_segment_navigates_split_stays() {
+        let mut st = DashState::default();
+        st.tab = Tab::Encounters;
+        st.enc_filter = [0].into_iter().collect();
+        st.focus_enc = Some(0);
+        apply_window_filter(&mut st, (10.0, 70.0, "#1 part A".into()), false);
+        assert_eq!(st.tab, Tab::Encounters);
+        assert!(st.enc_filter.is_empty() && st.focus_enc.is_none());
+        assert_eq!(st.enc_window_filter.as_ref().map(|w| w.2.as_str()),
+                   Some("#1 part A"));
+        st.selected_player = Some("Someone".into());
+        apply_window_filter(&mut st, (0.0, 300.0, "Time 5m window 1".into()), true);
+        assert_eq!(st.tab, Tab::Players);
+        assert!(st.selected_player.is_none());
+    }
+    #[test]
+    fn nav_and_tab_clicks_never_look_dead() {
+        let mut st = DashState::default();
+        // Players nav/tab from inside a detail lands on the list
+        apply_player_click(&mut st, "Hero|@one".into());
+        assert_eq!(st.tab, Tab::Players);
+        assert_eq!(st.selected_player.as_deref(), Some("Hero|@one"));
+        apply_nav(&mut st, NavAction::Tab(Tab::Players));
+        assert!(st.selected_player.is_none() && st.tab == Tab::Players);
+        // tree boss child = checkbox multi, window un-shadowed
+        st.enc_window_filter = Some((0.0, 5.0, "old".into()));
+        apply_nav(&mut st, NavAction::EncounterFilter(0));
+        assert_eq!(st.enc_filter, [0].into_iter().collect::<HashSet<_>>());
+        assert!(st.enc_window_filter.is_none());
+        assert_eq!(st.focus_enc, Some(0));
+        apply_nav(&mut st, NavAction::ClearEncFilter);
+        assert!(!enc_scope_active(&st));
+        // split-pets toggle from a detail lands on the list, toggled
+        apply_player_click(&mut st, "Hero|@one".into());
+        apply_nav(&mut st, NavAction::ToggleSplitPets);
+        assert!(st.split_pets && st.selected_player.is_none());
+        // section + compare subtab + pet clicks
+        apply_nav(&mut st, NavAction::Section(Some("Healing")));
+        assert_eq!(st.detail_section, Some("Healing"));
+        assert!(st.detail_more);
+        apply_nav(&mut st, NavAction::CompareSubtab(CompareSubtab::Powers));
+        assert_eq!(st.tab, Tab::Compare);
+        assert_eq!(st.compare_subtab, CompareSubtab::Powers);
+        apply_pet_click(&mut st, "Hero|@one".into(), "Companion".into());
+        assert_eq!(st.tab, Tab::Players);
+        assert!(st.selected_player.is_none());
+        assert_eq!(st.selected_pet.as_ref().map(|(_, p)| p.as_str()),
+                   Some("Companion"));
+    }
+    #[test]
+    fn player_compare_rotation_drill_click_transitions() {
+        let mut st = DashState::default();
+        // compare row toggle + category chip toggle
+        apply_compare_toggle(&mut st, "A".into());
+        apply_compare_toggle(&mut st, "B".into());
+        assert_eq!(st.compare.len(), 2);
+        apply_compare_toggle(&mut st, "A".into());
+        assert_eq!(st.compare, ["B".to_string()].into_iter().collect());
+        apply_compare_act_cat(&mut st, "Daily");
+        assert_eq!(st.compare_act_cat, Some("Daily"));
+        apply_compare_act_cat(&mut st, "Daily");
+        assert_eq!(st.compare_act_cat, None);
+        // sort chip: new key desc, same key flips
+        apply_sort_click(&mut st, "Hits");
+        assert_eq!((st.sort_key, st.sort_asc), ("Hits", false));
+        apply_sort_click(&mut st, "Hits");
+        assert!(st.sort_asc);
+        // fight-type chip toggles off
+        apply_enc_class_filter(&mut st, "Boss");
+        assert_eq!(st.enc_class_filter, Some("Boss"));
+        apply_enc_class_filter(&mut st, "Boss");
+        assert_eq!(st.enc_class_filter, None);
+        // rotation SHOW + zoom clamp + fit
+        assert!(!st.show_cats.contains("At-Will"));
+        apply_show_cat_toggle(&mut st, "At-Will");
+        assert!(st.show_cats.contains("At-Will"));
+        apply_show_cat_toggle(&mut st, "At-Will");
+        assert!(!st.show_cats.contains("At-Will"));
+        apply_rot_zoom(&mut st, 100.0);
+        assert_eq!(st.rot_zoom, 24.0);
+        apply_rot_zoom(&mut st, 0.001);
+        assert_eq!(st.rot_zoom, 0.5);
+        st.rot_pan = 120.0;
+        apply_rot_fit(&mut st);
+        assert_eq!((st.rot_zoom, st.rot_pan), (1.0, 0.0));
+        // power drill click navigates to where raw hits render
+        st.detail_section = Some("Damage Out");
+        apply_drill_click(&mut st, "Rapid Strike".into());
+        assert_eq!(st.drill_power.as_deref(), Some("Rapid Strike"));
+        assert_eq!(st.detail_section, Some("Timeline & Powers"));
+    }
+    #[test]
+    fn enc_filter_banner_names_fights() {
+        let mut snap = snap_with(vec![player("A", 1000.0)]);
+        let mut boss = enc(0.0, 60.0, true);
+        boss.top_target = "BossOne".into();
+        let mut trash = enc(100.0, 160.0, false);
+        trash.top_target = "TrashPack".into();
+        snap.encounters = vec![boss, trash];
+        assert_eq!(enc_filter_banner_label(&snap, &[0].into_iter().collect()),
+                   "#1 BossOne");
+        assert_eq!(enc_filter_banner_label(&snap, &[1, 0].into_iter().collect()),
+                   "#1 BossOne, #2 TrashPack");
+    }
+    #[test]
+    fn player_detail_subnav_stacks_vertically_left_of_content() {
+        // Regression: allocate_ui inherited horizontal_top's LTR layout,
+        // stacking the section subnav sideways. Headless frame, assert
+        // subnav labels share a left column with increasing y and the
+        // detail content starts to their right.
+        let snap = snap_with(vec![player("Hero", 1000.0)]);
+        let mut st = DashState::default();
+        st.selected_player = Some(snap.players[0].key());
+        let orig = snap.players[0].clone();
+        let ctx = egui::Context::default();
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO, egui::vec2(1600.0, 1000.0))),
+            ..Default::default() };
+        let out = ctx.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                player_detail(ui, &mut st, &snap, &orig);
+            });
+        });
+        let mut pos: HashMap<String, egui::Pos2> = HashMap::new();
+        for clipped in &out.shapes {
+            if let egui::Shape::Text(t) = &clipped.shape {
+                let txt = t.galley.text().trim().to_string();
+                // keep the leftmost occurrence (subnav beats content)
+                let e = pos.entry(txt).or_insert(t.pos);
+                if t.pos.x < e.x { *e = t.pos; }
+            }
+        }
+        let all = pos["All sections"];
+        let overview = pos["Overview"];
+        let timeline = pos["Timeline & Powers"];
+        let back = pos["\u{2190} Players"];
+        assert!(all.x < 240.0 && overview.x < 240.0 && timeline.x < 240.0,
+            "subnav must stay in the left column: {all:?} {overview:?} {timeline:?}");
+        assert!(all.y < overview.y && overview.y < timeline.y,
+            "subnav must stack vertically: {all:?} {overview:?} {timeline:?}");
+        assert!((all.x - overview.x).abs() < 4.0,
+            "subnav labels share one column x: {all:?} {overview:?}");
+        assert!(back.x > 210.0 && back.x > timeline.x + 100.0,
+            "detail content must start right of subnav, back at {back:?}");
+    }
+    #[test]
+    fn encounter_and_compare_rows_real_widget_clicks() {
+        // Headless egui click simulation: Mobs button, checkbox and main
+        // button are separate real widgets (no overlay stealing), and
+        // the compare row checkbox/button both toggle.
+        fn frame(ctx: &egui::Context, events: Vec<egui::Event>,
+                 mut draw: impl FnMut(&mut egui::Ui)) -> egui::FullOutput {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO, egui::vec2(1600.0, 1000.0))),
+                events, ..Default::default() };
+            ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| draw(ui));
+            })
+        }
+        fn text_center(out: &egui::FullOutput, needle: &str) -> egui::Pos2 {
+            for clipped in &out.shapes {
+                if let egui::Shape::Text(t) = &clipped.shape {
+                    if t.galley.text().contains(needle) {
+                        return t.pos + t.galley.size() / 2.0;
+                    }
+                }
+            }
+            panic!("text {needle:?} not rendered");
+        }
+        fn click(ctx: &egui::Context, pos: egui::Pos2,
+                 mut draw: impl FnMut(&mut egui::Ui)) {
+            let btn = |pressed: bool| egui::Event::PointerButton {
+                pos, button: egui::PointerButton::Primary, pressed,
+                modifiers: egui::Modifiers::default() };
+            frame(ctx, vec![egui::Event::PointerMoved(pos), btn(true)],
+                  &mut draw);
+            frame(ctx, vec![btn(false)], &mut draw);
+        }
+        let mut snap = snap_with(vec![player("Alpha", 1000.0),
+                                      player("Beta", 500.0)]);
+        let mut boss = enc(0.0, 60.0, true);
+        boss.top_target = "BossOne".into();
+        let mut trash = enc(100.0, 160.0, false);
+        trash.top_target = "TrashPack".into();
+        snap.encounters = vec![boss, trash];
+        let ctx = egui::Context::default();
+        let mut st = DashState::default();
+        st.tab = Tab::Encounters;
+        // settle build-in animation so row geometry is stable
+        st.anim_start = Instant::now() - std::time::Duration::from_secs(10);
+        for _ in 0..3 { frame(&ctx, vec![], |ui| encounters(ui, &mut st, &snap)); }
+        // Mobs button expands only
+        let out = frame(&ctx, vec![], |ui| encounters(ui, &mut st, &snap));
+        let mobs = text_center(&out, "Mobs \u{25b8}");
+        click(&ctx, mobs, |ui| encounters(ui, &mut st, &snap));
+        assert_eq!(st.expanded_enc, Some(0), "Mobs click expands boss row");
+        assert_eq!(st.tab, Tab::Encounters);
+        assert!(st.enc_filter.is_empty());
+        // Mobs again collapses
+        let out = frame(&ctx, vec![], |ui| encounters(ui, &mut st, &snap));
+        let mobs = text_center(&out, "Mobs \u{25be}");
+        click(&ctx, mobs, |ui| encounters(ui, &mut st, &snap));
+        assert_eq!(st.expanded_enc, None);
+        // Checkbox (left of the main button, same row y) multi-filters
+        let out = frame(&ctx, vec![], |ui| encounters(ui, &mut st, &snap));
+        let row_y = text_center(&out, "Mobs \u{25b8}").y;
+        click(&ctx, egui::pos2(42.0, row_y),
+              |ui| encounters(ui, &mut st, &snap));
+        assert_eq!(st.enc_filter, [0].into_iter().collect::<HashSet<_>>(),
+            "checkbox click must toggle the multi-filter");
+        assert_eq!(st.tab, Tab::Encounters, "checkbox does not navigate");
+        // Main button plain click: single filter + focus + Players
+        let out = frame(&ctx, vec![], |ui| encounters(ui, &mut st, &snap));
+        let main = text_center(&out, "Boss \u{b7} #1 BossOne");
+        click(&ctx, main, |ui| encounters(ui, &mut st, &snap));
+        assert_eq!(st.tab, Tab::Players);
+        assert_eq!(st.enc_filter, [0].into_iter().collect::<HashSet<_>>());
+        assert_eq!(st.focus_enc, Some(0));
+        assert_eq!(st.compare_focus_enc, Some(0));
+        // Compare row: button toggles on, checkbox toggles off
+        let mut st = DashState::default();
+        st.tab = Tab::Compare;
+        st.anim_start = Instant::now() - std::time::Duration::from_secs(10);
+        for _ in 0..3 { frame(&ctx, vec![], |ui| compare(ui, &mut st, &snap)); }
+        let out = frame(&ctx, vec![], |ui| compare(ui, &mut st, &snap));
+        let alpha = text_center(&out, "Alpha");
+        click(&ctx, alpha, |ui| compare(ui, &mut st, &snap));
+        assert_eq!(st.compare.len(), 1, "compare button click ticks player");
+        let out = frame(&ctx, vec![], |ui| compare(ui, &mut st, &snap));
+        let row_y = text_center(&out, "Alpha").y;
+        click(&ctx, egui::pos2(42.0, row_y),
+              |ui| compare(ui, &mut st, &snap));
+        assert!(st.compare.is_empty(), "compare checkbox click unticks player");
     }
 }
