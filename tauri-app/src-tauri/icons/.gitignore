@@ -1,0 +1,4 @@
+# Root .gitignore ignores *.png (screenshots); app icons must be committed.
+!*.png
+!*.ico
+!*.icns

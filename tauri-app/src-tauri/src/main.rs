@@ -1,0 +1,616 @@
+//! DPSPULSE Tauri v2 shell — single exe, Windows subsystem (NO console).
+//! Embedded companion in-process: nw-companion tailer (remembered source,
+//! auto-start) + localhost WebSocket snapshots on 127.0.0.1:17321 (pairing
+//! code, port falls back +20 if busy). Frontend in ../dist connects to
+//! `live_url` from the `bootstrap` command; browser opens ONLY on the
+//! explicit `open_web_sync` command. No popups anywhere: failures go to
+//! %APPDATA%/DPSPULSE/dpspulse.log (log only).
+//!
+//! Companion semantics relied on here (companion/src/lib.rs):
+//! - Live ALWAYS records from EOF (starts at 0, dummy-safe); existing log
+//!   content goes to the History/Past Log session per StartMode, never
+//!   into Live totals.
+//! - ParseExistingThenLive also watches that file: appended lines feed
+//!   History live (pause_past / resume catch-up) while Live counts new
+//!   lines only.
+//! - One Shared for the whole process lifetime: restarting the tailer
+//!   (choose_folder / open_past_log / set_mode) preserves Live totals —
+//!   the aggregator is never reset except by reset_live or a NEW
+//!   combatlog_*.log appearing in folder mode (companion behaviour).
+
+#![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
+
+use nw_companion::{
+    gen_pairing_code, serve_ws, tail_file_mode, tail_folder_mode, Shared, StartMode, WsConfig,
+};
+use serde::Serialize;
+use std::io::Write;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use tauri::{AppHandle, Manager, State, WebviewUrl, WebviewWindowBuilder};
+
+const PORT: u16 = 17321;
+const MAIN_TITLE: &str = "DPSPULSE \u{2014} Live combat, exact numbers";
+
+// ---------- config + logging (same format/helpers as gui/src/main.rs) ----------
+pub fn config_dir_from(appdata: Option<String>, temp: PathBuf) -> PathBuf {
+    appdata.map(PathBuf::from).unwrap_or(temp).join("DPSPULSE")
+}
+fn config_dir() -> PathBuf {
+    config_dir_from(std::env::var("APPDATA").ok(), std::env::temp_dir())
+}
+#[derive(Clone, PartialEq, Debug)]
+pub enum LogChoice {
+    Folder(PathBuf),
+    File(PathBuf),
+}
+impl LogChoice {
+    pub fn path(&self) -> &PathBuf {
+        match self {
+            Self::Folder(p) | Self::File(p) => p,
+        }
+    }
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::Folder(_) => "folder",
+            Self::File(_) => "file",
+        }
+    }
+    pub fn label(&self) -> String {
+        match self {
+            Self::Folder(p) => format!("Folder: {}", p.display()),
+            Self::File(p) => format!("File: {}", p.display()),
+        }
+    }
+}
+pub fn parse_config(s: &str) -> Option<LogChoice> {
+    let t = s.lines().next().unwrap_or("").trim();
+    if t.is_empty() {
+        return None;
+    }
+    if let Some(p) = t.strip_prefix("file\t") {
+        return Some(LogChoice::File(PathBuf::from(p.trim())));
+    }
+    if let Some(p) = t.strip_prefix("folder\t") {
+        return Some(LogChoice::Folder(PathBuf::from(p.trim())));
+    }
+    // Legacy plain path: folder if it is a directory, else a log file.
+    let p = PathBuf::from(t);
+    if p.is_dir() {
+        Some(LogChoice::Folder(p))
+    } else {
+        Some(LogChoice::File(p))
+    }
+}
+/// Startup mode. Default (and one-time migration for old configs without
+/// `config-v2`): Parse existing + continue live, so History is never a
+/// confusing empty 0 on first open. Explicit choice after v2 is respected.
+pub fn parse_config_mode(s: &str) -> StartMode {
+    if !s.lines().any(|l| l.trim() == "config-v2") {
+        return StartMode::ParseExistingThenLive;
+    }
+    for line in s.lines() {
+        if let Some(m) = line.strip_prefix("mode\t") {
+            return StartMode::from_str(m);
+        }
+    }
+    StartMode::ParseExistingThenLive
+}
+fn load_config() -> (Option<LogChoice>, StartMode) {
+    let Ok(text) = std::fs::read_to_string(config_dir().join("config.txt")) else {
+        return (None, StartMode::ParseExistingThenLive);
+    };
+    let mode = parse_config_mode(&text);
+    let Some(c) = parse_config(&text) else {
+        return (None, mode);
+    };
+    match &c {
+        LogChoice::Folder(p) if p.is_dir() => (Some(c), mode),
+        LogChoice::File(p) if p.is_file() => (Some(c), mode),
+        _ => (None, mode),
+    }
+}
+fn save_config(c: &LogChoice, mode: StartMode) {
+    let d = config_dir();
+    let _ = std::fs::create_dir_all(&d);
+    let v = match c {
+        LogChoice::Folder(p) => format!("folder\t{}", p.display()),
+        LogChoice::File(p) => format!("file\t{}", p.display()),
+    };
+    let _ = std::fs::write(
+        d.join("config.txt"),
+        format!("{v}\nmode\t{}\nconfig-v2", mode.as_str()),
+    );
+}
+fn write_log(msg: &str) {
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    eprintln!("[{ts}] {msg}");
+    let d = config_dir();
+    let _ = std::fs::create_dir_all(&d);
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(d.join("dpspulse.log"))
+    {
+        let _ = writeln!(f, "[{ts}] {msg}");
+    }
+}
+pub fn web_url(port: u16, code: &str) -> String {
+    format!("https://dpspulse.vercel.app/?live=ws://127.0.0.1:{port}/?code={code}")
+}
+fn open_browser(url: &str) -> Result<(), String> {
+    // rundll32 avoids cmd.exe splitting URL at '&'; no console window either way.
+    #[cfg(target_os = "windows")]
+    let r = std::process::Command::new("rundll32")
+        .args(["url.dll,FileProtocolHandler", url])
+        .spawn();
+    #[cfg(target_os = "macos")]
+    let r = std::process::Command::new("open").arg(url).spawn();
+    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+    let r = std::process::Command::new("xdg-open").arg(url).spawn();
+    r.map(|_| ())
+        .map_err(|e| format!("Could not open browser ({e}). Open manually: {url}"))
+}
+
+// ---------- app state ----------
+struct TailerHandle {
+    stop: Arc<AtomicBool>,
+    join: std::thread::JoinHandle<()>,
+}
+
+struct AppState {
+    shared: Arc<Shared>,
+    code: String,
+    /// Actual bound WS port (17321, or fallback up to +20); 0 = bind failed.
+    port: Mutex<u16>,
+    choice: Mutex<Option<LogChoice>>,
+    mode: Mutex<StartMode>,
+    tailer: Mutex<Option<TailerHandle>>,
+    /// Stops only the WS server / focus poller; tailer has its own flag so
+    /// restarting the source never drops connected dashboard clients.
+    ws_stop: Arc<AtomicBool>,
+    overlay_visible: AtomicBool,
+}
+
+#[derive(Serialize, Clone)]
+struct Bootstrap {
+    /// ws://127.0.0.1:{port}/?code={code}; empty when port == 0.
+    live_url: String,
+    port: u16,
+    code: String,
+    /// "Folder: C:\..." / "File: C:\..." label, null on first run.
+    source: Option<String>,
+    source_kind: Option<&'static str>, // "folder" | "file"
+    source_path: Option<String>,
+    /// StartMode::as_str(): "live" | "existing" | "last-fight".
+    mode: &'static str,
+    // Frontend contract aliases (openui/m4.jsx)
+    log_folder: Option<String>,
+    past_paused: bool,
+    past_file: String,
+    overlay: bool,
+    startup_mode: &'static str,
+    web_sync_url: String,
+    status: String,
+}
+
+fn bootstrap_of(state: &AppState) -> Bootstrap {
+    let port = *state.port.lock().unwrap();
+    let choice = state.choice.lock().unwrap().clone();
+    Bootstrap {
+        live_url: if port > 0 {
+            format!("ws://127.0.0.1:{port}/?code={}", state.code)
+        } else {
+            String::new()
+        },
+        port,
+        code: state.code.clone(),
+        source: choice.as_ref().map(|c| c.label()),
+        source_kind: choice.as_ref().map(|c| c.kind()),
+        source_path: choice.as_ref().map(|c| c.path().display().to_string()),
+        mode: state.mode.lock().unwrap().as_str(),
+        log_folder: choice.as_ref().map(|c| c.path().display().to_string()),
+        past_paused: state.shared.past_paused.load(Ordering::Relaxed),
+        past_file: state.shared.past_file_name(),
+        overlay: state.overlay_visible.load(Ordering::Relaxed),
+        startup_mode: state.mode.lock().unwrap().as_str(),
+        web_sync_url: if port > 0 { web_url(port, &state.code) } else { String::new() },
+        status: state.shared.status(),
+    }
+}
+
+/// Stop the current tailer (joining it, so two history parses can never
+/// interleave) and start a fresh one for the remembered choice + mode.
+/// Live totals in Shared are preserved; only the drain offset moves to
+/// the new source's EOF / parse limit. No choice = no tailer (first run,
+/// frontend prompts choose_folder).
+fn restart_tailer(state: &AppState) {
+    let mut slot = state.tailer.lock().unwrap();
+    if let Some(old) = slot.take() {
+        old.stop.store(true, Ordering::SeqCst);
+        // Tailer polls every 100ms; join only waits longer if a history
+        // parse is mid-flight, which must finish before the next parse
+        // resets History.
+        let _ = old.join.join();
+    }
+    let Some(choice) = state.choice.lock().unwrap().clone() else {
+        state
+            .shared
+            .set_status("Choose your GameClient folder to start recording");
+        return;
+    };
+    let mode = *state.mode.lock().unwrap();
+    let stop = Arc::new(AtomicBool::new(false));
+    let (sh, stop2) = (state.shared.clone(), stop.clone());
+    write_log(&format!(
+        "Tailer start: {} · mode {} ({})",
+        choice.label(),
+        mode.as_str(),
+        mode.label()
+    ));
+    let join = std::thread::spawn(move || match choice {
+        LogChoice::Folder(f) => tail_folder_mode(f, sh, stop2, mode),
+        LogChoice::File(f) => tail_file_mode(f, sh, stop2, mode),
+    });
+    *slot = Some(TailerHandle { stop, join });
+}
+
+fn remember_and_restart(state: &AppState, choice: LogChoice, mode: StartMode) -> Bootstrap {
+    save_config(&choice, mode);
+    *state.choice.lock().unwrap() = Some(choice);
+    *state.mode.lock().unwrap() = mode;
+    restart_tailer(state);
+    bootstrap_of(state)
+}
+
+fn focus_main(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.show();
+        let _ = w.unminimize();
+        let _ = w.set_focus();
+    }
+}
+
+// ---------- commands (frontend: window.__TAURI__.core.invoke) ----------
+#[tauri::command]
+fn bootstrap(state: State<'_, AppState>) -> Bootstrap {
+    bootstrap_of(&state)
+}
+
+/// Native folder picker (GameClient). Choosing = remembered + recording
+/// starts immediately. Cancelled picker returns the unchanged bootstrap.
+#[tauri::command]
+fn choose_folder(state: State<'_, AppState>) -> Bootstrap {
+    match rfd::FileDialog::new()
+        .set_title("Choose Neverwinter log folder: Neverwinter\\Live\\logs\\GameClient")
+        .pick_folder()
+    {
+        Some(p) => {
+            let mode = *state.mode.lock().unwrap();
+            write_log(&format!("Folder chosen: {}", p.display()));
+            remember_and_restart(&state, LogChoice::Folder(p), mode)
+        }
+        None => {
+            write_log("Folder picker cancelled");
+            bootstrap_of(&state)
+        }
+    }
+}
+
+/// Open Past Log: parse the chosen file into History/Past Log and watch
+/// it for appended lines, while Live keeps its totals and records new
+/// lines from EOF (tail_file_mode + ParseExistingThenLive). The file
+/// becomes the remembered source, same as the egui GUI.
+#[tauri::command]
+fn open_past_log(state: State<'_, AppState>) -> Bootstrap {
+    match rfd::FileDialog::new()
+        .set_title("Choose combat log file (combatlog_*.log)")
+        .add_filter("Combat log", &["log", "txt"])
+        .pick_file()
+    {
+        Some(p) => {
+            write_log(&format!("Past Log chosen: {}", p.display()));
+            remember_and_restart(
+                &state,
+                LogChoice::File(p),
+                StartMode::ParseExistingThenLive,
+            )
+        }
+        None => {
+            write_log("Past Log picker cancelled");
+            bootstrap_of(&state)
+        }
+    }
+}
+
+/// Set startup mode ("live" | "existing" | "last-fight"), remember it,
+/// and restart the tailer so History reflects it now. Live is preserved;
+/// switching to "live" leaves any already-parsed Past Log in place and
+/// still watching its file (companion behaviour).
+#[tauri::command]
+fn set_mode(state: State<'_, AppState>, mode: String) -> Result<Bootstrap, String> {
+    let mode = match mode.trim() {
+        "live" => StartMode::LiveFromNow,
+        "existing" => StartMode::ParseExistingThenLive,
+        "last-fight" => StartMode::LastFightOnly,
+        other => return Err(format!("Unknown mode: {other} (use live|existing|last-fight)")),
+    };
+    *state.mode.lock().unwrap() = mode;
+    if let Some(c) = state.choice.lock().unwrap().clone() {
+        save_config(&c, mode);
+        restart_tailer(&state);
+    }
+    write_log(&format!("Startup mode: {}", mode.as_str()));
+    Ok(bootstrap_of(&state))
+}
+
+/// Pause/resume Past Log live updates. Resume catches up every line
+/// appended while paused (companion reads from the saved byte offset).
+#[tauri::command]
+fn pause_past(state: State<'_, AppState>, paused: bool) -> Bootstrap {
+    state.shared.set_past_paused(paused);
+    write_log(&format!("Past Log updates {}", if paused { "paused" } else { "resumed" }));
+    bootstrap_of(&state)
+}
+
+/// Fresh Live recording from now (tailer offset stays at EOF).
+#[tauri::command]
+fn reset_live(state: State<'_, AppState>) -> Bootstrap {
+    state.shared.reset_session();
+    write_log("Live session reset");
+    bootstrap_of(&state)
+}
+
+/// Show/hide the always-on-top transparent overlay window (frontend
+/// overlay route: index.html#overlay). Returns new visibility.
+/// Async on purpose: creating a WebView2 window from a synchronous
+/// (main-thread) command can deadlock on Windows.
+#[tauri::command]
+async fn toggle_overlay(app: AppHandle) -> Result<bool, String> {
+    if let Some(w) = app.get_webview_window("overlay") {
+        let visible = w.is_visible().unwrap_or(false);
+        if visible {
+            w.hide().map_err(|e| e.to_string())?;
+            Ok(false)
+        } else {
+            w.show().map_err(|e| e.to_string())?;
+            let _ = w.set_focus();
+            Ok(true)
+        }
+    } else {
+        WebviewWindowBuilder::new(&app, "overlay", WebviewUrl::App("index.html#overlay".into()))
+            .title("DPSPULSE Overlay")
+            .inner_size(360.0, 480.0)
+            .min_inner_size(260.0, 200.0)
+            .always_on_top(true)
+            .transparent(true)
+            .decorations(false)
+            .shadow(false)
+            .skip_taskbar(true)
+            .resizable(true)
+            .build()
+            .map_err(|e| e.to_string())?;
+        write_log("Overlay window created");
+        Ok(true)
+    }
+}
+
+/// Open dpspulse.vercel.app pre-paired to this exe's live feed.
+/// ONLY ever called from this explicit frontend command.
+#[tauri::command]
+fn open_web_sync(state: State<'_, AppState>) -> Result<String, String> {
+    let port = *state.port.lock().unwrap();
+    if port == 0 {
+        return Err(format!(
+            "Web sync unavailable: ports {PORT}–{} busy. Recording still works in this window.",
+            PORT + 20
+        ));
+    }
+    let url = web_url(port, &state.code);
+    open_browser(&url)?;
+    write_log("Opened DPSPULSE Web sync in browser (explicit command)");
+    Ok(url)
+}
+
+#[tauri::command]
+fn quit(app: AppHandle, state: State<'_, AppState>) {
+    write_log("Quit requested");
+    state.ws_stop.store(true, Ordering::SeqCst);
+    if let Some(old) = state.tailer.lock().unwrap().take() {
+        old.stop.store(true, Ordering::SeqCst);
+    }
+    app.exit(0);
+}
+
+// Frontend contract names (openui/m4.jsx) -> same implementations.
+#[tauri::command]
+fn choose_log_folder(state: State<'_, AppState>) -> Bootstrap { choose_folder(state) }
+#[tauri::command]
+fn set_startup_mode(state: State<'_, AppState>, mode: String) -> Result<Bootstrap, String> { set_mode(state, mode) }
+#[tauri::command]
+fn set_past_paused(state: State<'_, AppState>, paused: bool) -> Bootstrap { pause_past(state, paused) }
+#[tauri::command]
+async fn set_overlay(app: AppHandle, state: State<'_, AppState>, enabled: bool) -> Result<Bootstrap, String> {
+    let visible = app.get_webview_window("overlay").and_then(|w| w.is_visible().ok()).unwrap_or(false);
+    if visible != enabled { toggle_overlay(app).await?; }
+    state.overlay_visible.store(enabled, Ordering::Relaxed);
+    Ok(bootstrap_of(&state))
+}
+
+fn main() {
+    // Log-only failures: no popup dialog, ever.
+    std::panic::set_hook(Box::new(|info| {
+        write_log(&format!("PANIC: {info}"));
+    }));
+    if std::env::args().any(|a| a == "--smoke") {
+        write_log("SMOKE ok (config dir + log writable, exiting before GUI)");
+        return;
+    }
+
+    let (choice, mode) = load_config();
+    write_log(&format!(
+        "DPSPULSE Tauri shell starting ({MAIN_TITLE}); remembered source: {}; mode: {}",
+        choice
+            .as_ref()
+            .map(|c| c.label())
+            .unwrap_or_else(|| "none (first run)".into()),
+        mode.as_str()
+    ));
+    let state = AppState {
+        shared: Shared::new(),
+        code: gen_pairing_code(),
+        port: Mutex::new(0),
+        choice: Mutex::new(choice),
+        mode: Mutex::new(mode),
+        tailer: Mutex::new(None),
+        ws_stop: Arc::new(AtomicBool::new(false)),
+        overlay_visible: AtomicBool::new(false),
+    };
+
+    let result = tauri::Builder::default()
+        // Single instance FIRST: a second launch focuses this window and
+        // exits before setup, so it never starts a second tailer/WS.
+        .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
+            write_log("Second launch: focusing existing window (no popup, no browser)");
+            focus_main(app);
+        }))
+        .manage(state)
+        .invoke_handler(tauri::generate_handler![
+            bootstrap,
+            choose_folder,
+            open_past_log,
+            set_mode,
+            pause_past,
+            reset_live,
+            toggle_overlay,
+            open_web_sync,
+            choose_log_folder,
+            set_startup_mode,
+            set_past_paused,
+            set_overlay,
+            quit
+        ])
+        .setup(|app| {
+            let state = app.state::<AppState>();
+            // Persist config-v2 migration for a remembered source (gui parity).
+            if let Some(c) = state.choice.lock().unwrap().clone() {
+                save_config(&c, *state.mode.lock().unwrap());
+            }
+            // Auto-start recording from the remembered source.
+            restart_tailer(&state);
+            // Live sync server. Served even before a source is chosen so
+            // the frontend connects once and just starts receiving data.
+            // Origin allowlist: companion auto-allows 127.0.0.1/localhost;
+            // the Tauri webview origin must be listed explicitly
+            // (Windows http://tauri.localhost, macOS/Linux tauri://localhost).
+            let cfg = WsConfig {
+                port: PORT,
+                pairing_code: state.code.clone(),
+                allowed_origins: vec![
+                    "https://dpspulse.vercel.app".into(),
+                    "http://tauri.localhost".into(),
+                    "tauri://localhost".into(),
+                ],
+            };
+            match serve_ws(cfg, state.shared.clone(), state.ws_stop.clone()) {
+                Ok(port) => {
+                    *state.port.lock().unwrap() = port;
+                    if port != PORT {
+                        write_log(&format!(
+                            "Port {PORT} was busy — sync server moved to {port} automatically"
+                        ));
+                    }
+                    write_log(&format!(
+                        "Live sync STARTED on 127.0.0.1:{port}, pairing code {}",
+                        state.code
+                    ));
+                }
+                Err(e) => write_log(&format!(
+                    "Recording live (web sync unavailable: ports {PORT}–{} busy, {e}). Dashboard in this window still works via bootstrap port 0.",
+                    PORT + 20
+                )),
+            }
+            // Companion /dpspulse-focus probe (old GUI single-instance
+            // check) asks this window to focus; poll the flag, log only.
+            {
+                let (shared, stop, handle) = (
+                    state.shared.clone(),
+                    state.ws_stop.clone(),
+                    app.handle().clone(),
+                );
+                std::thread::spawn(move || {
+                    while !stop.load(Ordering::SeqCst) {
+                        if shared.focus_requested.swap(false, Ordering::SeqCst) {
+                            write_log("Focus requested via /dpspulse-focus");
+                            focus_main(&handle);
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(250));
+                    }
+                });
+            }
+            Ok(())
+        })
+        .run(tauri::generate_context!());
+    if let Err(e) = result {
+        write_log(&format!("Tauri run failed: {e}"));
+        std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn config_parse_same_as_gui() {
+        assert_eq!(
+            parse_config("folder\tC:\\Games\\GameClient"),
+            Some(LogChoice::Folder(PathBuf::from("C:\\Games\\GameClient")))
+        );
+        assert_eq!(
+            parse_config("file\tC:\\Games\\combatlog_1.log"),
+            Some(LogChoice::File(PathBuf::from("C:\\Games\\combatlog_1.log")))
+        );
+        assert_eq!(parse_config("   "), None);
+        assert_eq!(
+            parse_config_mode("folder\tC:\\Games\nmode\tlast-fight\nconfig-v2"),
+            StartMode::LastFightOnly
+        );
+        // No config-v2 (or no mode line): default existing, never empty History.
+        assert_eq!(
+            parse_config_mode("folder\tC:\\Games\nmode\tlive"),
+            StartMode::ParseExistingThenLive
+        );
+        assert_eq!(
+            parse_config_mode("folder\tC:\\Games"),
+            StartMode::ParseExistingThenLive
+        );
+        assert_eq!(
+            parse_config("folder\tC:\\Games\nmode\texisting"),
+            Some(LogChoice::Folder(PathBuf::from("C:\\Games")))
+        );
+    }
+
+    #[test]
+    fn config_dir_uses_appdata() {
+        assert_eq!(
+            config_dir_from(
+                Some("C:\\Users\\x\\AppData\\Roaming".into()),
+                PathBuf::from("/tmp")
+            ),
+            PathBuf::from("C:\\Users\\x\\AppData\\Roaming").join("DPSPULSE")
+        );
+    }
+
+    #[test]
+    fn web_url_shape() {
+        assert_eq!(
+            web_url(17321, "123456"),
+            "https://dpspulse.vercel.app/?live=ws://127.0.0.1:17321/?code=123456"
+        );
+    }
+}

@@ -23,7 +23,65 @@ import ICONS from "./icons.js";
    per view from the detailed snapshot (CLONE-SCHEMA.md), defensively. */
 
 const params = new URLSearchParams(location.search);
-const liveUrl = params.get("live") || (typeof window !== "undefined" ? window.__DPSPULSE_LIVE__ : null);
+const initialLiveUrl = params.get("live") || (typeof window !== "undefined" ? window.__DPSPULSE_LIVE__ : null);
+
+// ---------- Tauri native bridge (absent on web: behavior identical) ----------
+// Native shell contract (snake_case commands, all return value optional —
+// a bootstrap-shaped object, a bare live-url/folder string, or null for
+// success-with-no-info; picker cancel = false or { cancelled: true }.
+// Every field below is read defensively under its common aliases):
+//   bootstrap()                    -> { live_url, log_folder, past_paused,
+//                                       overlay, startup_mode, web_sync_url,
+//                                       past_file, status, ... }
+//   open_past_log()                -> native picker; chosen file is WATCHED,
+//                                       fresh Past snapshots arrive over the
+//                                       live socket (m.past), like companion
+//   choose_log_folder()            -> native folder picker (watched folder)
+//   set_past_paused({ paused })    -> pause/resume Past Log live updates
+//   set_overlay({ enabled })       -> always-on-top overlay on/off
+//   open_web_sync()                -> open dpspulse.vercel.app/?live=… in browser
+//   set_startup_mode({ mode })     -> "live" | "existing" | "last-fight"
+//                                     (companion StartMode::as_str values)
+const isTauri = typeof window !== "undefined" &&
+  (!!window.__TAURI__ || !!window.__TAURI_INTERNALS__);
+const tauriInvoke = (cmd, args) => {
+  const t = typeof window !== "undefined" ? window.__TAURI__ : null;
+  const invoke = (t && t.core && t.core.invoke) || (t && t.invoke) ||
+    (typeof window !== "undefined" && window.__TAURI_INTERNALS__ &&
+      window.__TAURI_INTERNALS__.invoke) || null;
+  if (!invoke) return Promise.reject(new Error("Tauri bridge unavailable"));
+  return invoke(cmd, args || {});
+};
+// Normalize a native return (bootstrap / any command) into known fields.
+// Unknown/absent fields stay undefined so callers only apply what arrived.
+function tauriInfoOf(res) {
+  if (res == null || res === false) return { cancelled: res === false };
+  if (typeof res === "string")
+    return /^(wss?|https?):\/\//.test(res) ? { liveUrl: res } : { logFolder: res };
+  if (typeof res !== "object") return {};
+  const o = { ...res, ...(res.settings && typeof res.settings === "object" ? res.settings : {}),
+    ...(res.config && typeof res.config === "object" ? res.config : {}) };
+  const pick = (...keys) => { for (const k of keys) if (o[k] !== undefined && o[k] !== null) return o[k]; };
+  const bool = v => v === undefined ? undefined : !!v;
+  const live = pick("live_url", "liveUrl", "live", "ws_url", "wsUrl", "url");
+  const web = pick("web_sync_url", "webSyncUrl", "web_url", "webUrl");
+  return {
+    cancelled: bool(pick("cancelled", "canceled")),
+    liveUrl: live && /^wss?:\/\//.test(String(live)) ? live : undefined,
+    logFolder: pick("log_folder", "logFolder", "folder", "log_dir", "logDir"),
+    pastFile: pick("past_file", "pastFile", "file", "path"),
+    pastPaused: bool(pick("past_paused", "pastPaused", "paused")),
+    overlay: bool(pick("overlay", "overlay_enabled", "overlayEnabled", "show_overlay", "showOverlay")),
+    startupMode: pick("startup_mode", "startupMode", "start_mode", "startMode", "mode"),
+    webSyncUrl: web || (live && /^https?:\/\//.test(String(live)) ? live : undefined),
+    status: pick("status", "message"),
+  };
+}
+const STARTUP_MODES = [
+  ["live", "Live from now — starts at 0, only new combat counts"],
+  ["existing", "Parse existing + continue live — old log in Past, new in Live"],
+  ["last-fight", "Last fight only + live — final fight of old log in Past"],
+];
 // OpenUI dashboard-library tokens (installed defaultThemes, indigo-led):
 // series1 indigo drives area/bar/donut/segmented/leaderboard + hover tooltips.
 const themeBase = { radius: "16px", radiusMd: "12px", radiusSm: "8px",
@@ -506,10 +564,17 @@ function App() {
   // and uploaded-file parse are kept separately; switching loses neither.
   const [liveSnap, setLiveSnap] = React.useState(null);
   const [historySnap, setHistorySnap] = React.useState(null);
-  const [sessionMode, setSessionMode] = React.useState(liveUrl ? "live" : "history");
+  // liveUrl is state: web seeds it from ?live=/window.__DPSPULSE_LIVE__,
+  // the Tauri shell supplies it async via invoke("bootstrap").
+  const [liveUrl, setLiveUrl] = React.useState(initialLiveUrl);
+  const [sessionMode, setSessionMode] = React.useState(initialLiveUrl ? "live" : "history");
   const snap = sessionMode === "live" ? (liveSnap || historySnap) : (historySnap || liveSnap);
   const [fileName, setFileName] = React.useState("");
-  const [status, setStatus] = React.useState(liveUrl ? "Connecting live…" : "Drop a combat log to parse it locally.");
+  const [status, setStatus] = React.useState(initialLiveUrl ? "Connecting live…"
+    : isTauri ? "Starting DPSPULSE…" : "Drop a combat log to parse it locally.");
+  // Tauri-only native settings (never rendered / read on web).
+  const [tauriInfo, setTauriInfo] = React.useState(
+    { logFolder: "", pastPaused: false, overlay: false, startupMode: "existing", webSyncUrl: "" });
   const [pct, setPct] = React.useState(null);
   const [drag, setDrag] = React.useState(false);
   const [mode, setMode] = React.useState(() => lsGet("mode", "light")); // native default light; choice persists
@@ -631,13 +696,102 @@ function App() {
 
   const onFile = f => { if (f) f.arrayBuffer().then(buf => parseBuffer(buf, f.name)); };
 
+  // ---------- Tauri native bridge actions (web: never called) ----------
+  const applyTauriInfo = (info, opts) => {
+    if (!info || info.cancelled) return false;
+    const patch = {};
+    if (info.logFolder !== undefined) patch.logFolder = s(info.logFolder);
+    if (info.pastPaused !== undefined) patch.pastPaused = !!info.pastPaused;
+    if (info.overlay !== undefined) patch.overlay = !!info.overlay;
+    if (info.startupMode !== undefined &&
+        STARTUP_MODES.some(([v]) => v === s(info.startupMode)))
+      patch.startupMode = s(info.startupMode);
+    if (info.webSyncUrl && /^https?:\/\//.test(s(info.webSyncUrl)))
+      patch.webSyncUrl = s(info.webSyncUrl);
+    if (Object.keys(patch).length) setTauriInfo(prev => ({ ...prev, ...patch }));
+    if (info.liveUrl && /^(wss?):\/\//.test(s(info.liveUrl))) {
+      setLiveUrl(s(info.liveUrl));
+      if (!opts || opts.toLive !== false) setSessionMode("live");
+    }
+    if (info.pastFile) setFileName(s(info.pastFile).split(/[\\/]/).pop());
+    if (info.status) setStatus(s(info.status));
+    return true;
+  };
+  // Run one native command: optimistic local patch, apply whatever the
+  // shell returns, revert + surface the error if it rejects.
+  const tauriCall = (cmd, args, optimistic, doneMsg) => {
+    const prev = tauriInfo;
+    if (optimistic) setTauriInfo(p => ({ ...p, ...optimistic }));
+    return tauriInvoke(cmd, args).then(res => {
+      const info = tauriInfoOf(res);
+      if (info.cancelled) { setTauriInfo(prev); return false; }
+      applyTauriInfo(info, { toLive: cmd === "bootstrap" || cmd === "choose_log_folder" });
+      if (doneMsg && !info.status) setStatus(doneMsg);
+      return true;
+    }).catch(e => {
+      setTauriInfo(prev);
+      setStatus("Native app: " + cmd + " failed — " + s(e && e.message || e));
+      return false;
+    });
+  };
+  // Open Past Log: native picker + watched file in Tauri (fresh Past
+  // snapshots then arrive over the live socket), file input on web.
+  const openPastLog = () => {
+    if (!isTauri) { fileRef.current.click(); return; }
+    setStatus("Choose a Past Log in the native picker…");
+    tauriInvoke("open_past_log").then(res => {
+      const info = tauriInfoOf(res);
+      if (info.cancelled) { setStatus("Open Past Log cancelled."); return; }
+      pastUploadedRef.current = false; // watched natively: mirror socket Past
+      applyTauriInfo(info, { toLive: false });
+      setSessionMode("history");
+      if (!info.status) setStatus("🕘 Past Log opened natively — watched, new lines update it live.");
+    }).catch(e => setStatus("Native app: open_past_log failed — " + s(e && e.message || e)));
+  };
+  const chooseLogFolder = () => tauriCall("choose_log_folder", {},
+    null, "Log folder chosen — DPSPULSE watches it; /combatlog 1 auto-records live.");
+  const togglePastPaused = () => {
+    const paused = !tauriInfo.pastPaused;
+    tauriCall("set_past_paused", { paused, value: paused }, { pastPaused: paused },
+      paused ? "Past Log updates paused (Live keeps recording; Resume catches up)."
+             : "Past Log updates resumed — catching up every line.");
+  };
+  const setOverlay = enabled => tauriCall("set_overlay",
+    { enabled, overlay: enabled, show: enabled }, { overlay: enabled },
+    enabled ? "Overlay on — always-on-top mini window." : "Overlay off.");
+  const openWebSync = () => tauriCall("open_web_sync", {},
+    null, "Opened DPSPULSE Web Sync in your browser (Allow Local Network if asked).");
+  const setStartupMode = mode => tauriCall("set_startup_mode",
+    { mode, startupMode: mode, startup_mode: mode }, { startupMode: mode },
+    "Startup mode: " + (STARTUP_MODES.find(([v]) => v === mode) || [])[1]);
+
+  React.useEffect(() => { // Tauri: bootstrap supplies liveUrl + native settings
+    if (!isTauri) return;
+    let dead = false;
+    tauriInvoke("bootstrap").then(res => {
+      if (dead) return;
+      const info = tauriInfoOf(res);
+      applyTauriInfo(info);
+      if (!info.liveUrl && !initialLiveUrl)
+        setStatus(info.status ? s(info.status)
+          : "Native app ready — choose a log folder or Open Past Log to start.");
+    }).catch(e => {
+      if (!dead) setStatus("Native app: bootstrap failed — " + s(e && e.message || e) +
+        " · Open Past Log still uses the native picker.");
+    });
+    return () => { dead = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   React.useEffect(() => {
     if (liveUrl) {
       let ws, timer, closed = false, tries = 0;
       const connect = () => {
         setStatus(tries ? "Reconnecting to DPSPULSE companion…" : "Connecting to DPSPULSE companion…");
         ws = new WebSocket(liveUrl);
-        ws.onopen = () => { tries = 0; setStatus("● Connected · Syncing live — keep companion window open"); };
+        ws.onopen = () => { tries = 0; setStatus(isTauri
+          ? "● Connected · Syncing live from the native app"
+          : "● Connected · Syncing live — keep companion window open"); };
         ws.onmessage = e => { const m = JSON.parse(e.data); if (m.type === "snapshot") {
           setLiveSnap(m);
           // Companion Past Log watches its file and sends a fresh Past
@@ -648,6 +802,9 @@ function App() {
             if (m.past_file) setFileName(m.past_file);
           }
           if (m.past_status) setPastStatus(m.past_status);
+          if (typeof m.past_paused === "boolean")
+            setTauriInfo(prev => prev.pastPaused === m.past_paused ? prev
+              : { ...prev, pastPaused: m.past_paused });
           setStatus("● Connected · Synced live · " + (m.live_status || "") + " · " + (m.parse_health?.parsed || 0).toLocaleString() + " lines parsed" + (m.past_status ? " · " + m.past_status : ""));
         } };
         ws.onerror = () => { try { ws.close(); } catch {} };
@@ -663,7 +820,9 @@ function App() {
       fetch(src).then(r => r.arrayBuffer()).then(buf => parseBuffer(buf, src.split("/").pop()))
         .catch(e => setStatus("Fetch failed: " + e.message));
     }
-  }, []);
+    // liveUrl dep: Tauri bootstrap sets it async, then this connects.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [liveUrl]);
 
   React.useEffect(() => { // first dashboard ever -> guided tour (once, dismissible)
     if (snap && !tourAutoRef.current && !lsGet("tourSeen", false)) {
@@ -899,48 +1058,98 @@ function App() {
 
   // ---------- small OpenUI dashboard (default view, v15 clean style) ----------
   function dashboardLang() {
-    const rows = [...players].sort((a,b)=>b.damage-a.damage);
-    const total = sum(rows, r=>r.damage);
-    const top = rows.slice(0,5);
-    const healTop = [...players].sort((a,b)=>b.healing-a.healing)[0] || {};
+    // Home rescopes with the encounter filter (openEncounter / checked
+    // fights / segments): KPIs, leaderboard and share must never silently
+    // fall back to whole-log numbers while a filter is active.
+    const fEncs = encFilter.length
+      ? encounters.filter(e => encFilter.includes(e.id)) : [];
+    const filtered = fEncs.length > 0; // stale ids (new log) -> whole log
+    const rows = filtered
+      ? partyRows().filter(r => !r.pet).sort((a, b) => b.damage - a.damage)
+      : [...players].sort((a, b) => b.damage - a.damage);
+    const total = sum(rows, r => r.damage);
+    const top = rows.slice(0, 5);
+    const topDps = [...rows].sort((a, b) => b.combat_dps - a.combat_dps)[0] || {};
+    // Filtered healing comes from the filtered encounters' own player rows
+    // (partyRows carries damage only), summed per player across them.
+    const healTop = filtered
+      ? [...fEncs.reduce((m, e) => {
+          e.players.forEach(ep => m.set(ep.name, (m.get(ep.name) || 0) + n(ep.healing)));
+          return m;
+        }, new Map()).entries()]
+          .map(([name, healing]) => ({ name, healing }))
+          .sort((a, b) => b.healing - a.healing)[0] || {}
+      : [...players].sort((a, b) => b.healing - a.healing)[0] || {};
+    const combatTime = filtered ? sum(fEncs, e => e.duration_s) : data.combat_time_s;
+    const scope = filtered
+      ? "filtered to " + fEncs.length + " encounter(s)" +
+        (combinedLabel ? " · " + combinedLabel : "") + " — clear filter for whole log"
+      : "";
     const partyTl = [];
-    players.forEach(pl=>A(pl.timeline).forEach((v,i)=>{ partyTl[i]=(partyTl[i]||0)+n(v); }));
-    const ds = downsample(partyTl, data.bucket_s||5, 60, 0);
-    const boss = encounters.filter(isBoss);
-    const recent = [...encounters].slice(-6).reverse();
+    players.forEach(pl => A(pl.timeline).forEach((v, i) => { partyTl[i] = (partyTl[i] || 0) + n(v); }));
+    if (filtered) { // keep only buckets overlapping a filtered encounter
+      const bs = data.bucket_s || 5;
+      for (let i = 0; i < partyTl.length; i++) {
+        const t0 = i * bs, t1 = t0 + bs;
+        if (!fEncs.some(e => t1 > e.start_rel && t0 < e.start_rel + e.duration_s))
+          partyTl[i] = 0;
+      }
+    }
+    const ds = downsample(partyTl, data.bucket_s || 5, 60, 0);
+    const boss = (filtered ? fEncs : encounters).filter(isBoss);
+    const bossAll = encounters.filter(isBoss);
+    const recent = filtered ? [...fEncs].reverse().slice(0, 6)
+      : [...encounters].slice(-6).reverse();
     const pwMap = new Map();
-    players.forEach(pl=>pl.powers.forEach(w=>pwMap.set(w.name,(pwMap.get(w.name)||0)+w.damage)));
-    const partyPowers = [...pwMap.entries()].map(([name,damage])=>({name,damage})).sort((a,b)=>b.damage-a.damage);
-    const partyCats = catTotals(players.flatMap(pl=>pl.powers));
+    const powerSrc = filtered
+      ? fEncs.flatMap(e => e.players.flatMap(ep => ep.powers))
+      : players.flatMap(pl => pl.powers);
+    powerSrc.forEach(w => pwMap.set(w.name, (pwMap.get(w.name) || 0) + w.damage));
+    const partyPowers = [...pwMap.entries()].map(([name, damage]) => ({ name, damage }))
+      .sort((a, b) => b.damage - a.damage);
+    const partyCats = catTotals(powerSrc);
+    const tag = filtered ? " (filtered)" : "";
     return dash([
       section("", [kpis([
-        kpi("Party damage", total, FC, encounters.length+" encounters · "+boss.length+" boss"),
-        kpi("Combat time", data.combat_time_s, FD, "of "+fmtDur(span)+" logged"),
-        kpi("Top Combat DPS", top[0]?top[0].combat_dps:0, FC, top[0]?top[0].name+" · "+top[0].class:"—"),
-        kpi("Top healing", healTop.healing||0, FC, healTop.name||"—"),
+        kpi("Party damage" + tag, total, FC,
+          (filtered ? fEncs.length : encounters.length) + " encounters · " + boss.length + " boss" +
+          (filtered ? " · filtered" : "")),
+        kpi("Combat time" + tag, combatTime, FD,
+          filtered ? "sum of filtered encounter durations · of " + fmtDur(span) + " logged"
+                   : "of " + fmtDur(span) + " logged"),
+        kpi("Top Combat DPS" + tag, topDps.combat_dps || 0, FC,
+          topDps.name ? topDps.name + " · " + topDps.class + (filtered ? " · filtered" : "") : "—"),
+        kpi("Top healing" + tag, healTop.healing || 0, FC,
+          (healTop.name || "—") + (filtered ? " · filtered" : "")),
+      ])], filtered ? scope : undefined),
+      section("Party" + tag, [row([
+        card("Damage leaderboard" + tag, [leaderboard(top.map(r => r.name), top.map(r => r.damage))], "half",
+          (filtered ? scope + " · " : "") + "Pets folded into owner · full table in Players tab"),
+        card("Damage share" + tag, [segBar(top.map(r => r.name), top.map(r => r.damage))], "half",
+          filtered ? "share of filtered party damage " + fmtC(total) : undefined),
       ])]),
-      section("Party", [row([
-        card("Damage leaderboard", [leaderboard(top.map(r=>r.name), top.map(r=>r.damage))], "half", "Pets folded into owner · full table in Players tab"),
-        card("Damage share", [segBar(top.map(r=>r.name), top.map(r=>r.damage))], "half"),
-      ])]),
-      section("Fight", [row([
-        card("Party DPS", [timeSeries(ds.labels.length?ds.labels:["0:00"], [series("Party", ds.values.length?ds.values:[0])], "area")], "two-thirds", "Live graph · artifact windows in Players → Rotation"),
+      section("Fight" + tag, [row([
+        card("Party DPS" + tag, [timeSeries(ds.labels.length ? ds.labels : ["0:00"], [series("Party", ds.values.length ? ds.values : [0])], "area")], "two-thirds",
+          filtered ? "Only buckets inside the filtered encounter(s) · artifact windows in Players → Rotation"
+                   : "Live graph · artifact windows in Players → Rotation"),
         card("Parse health", [keyVals([
-          ["Lines parsed", data.parse_health.parsed, FN],["Dropped", data.parse_health.dropped, FN],
-          ["Encounters", encounters.length, FN],["Boss", boss.length, FN],
+          ["Lines parsed", data.parse_health.parsed, FN], ["Dropped", data.parse_health.dropped, FN],
+          ["Encounters", encounters.length, FN], ["Boss", bossAll.length, FN],
           ["Idle", fmtDur(data.idle_s), null],
-        ])], "third"),
+        ])], "third", filtered ? "whole log (parse health is file-level)" : undefined),
       ])]),
-      section("Powers", [row([
-        card("Top party powers", [bars(partyPowers.slice(0,10).map(w=>w.name), [series("Damage", partyPowers.slice(0,10).map(w=>w.damage))], "horizontal")], "two-thirds", "Hover a bar for exact damage · full attack breakdown in Players"),
-        card("Damage by category", [donut(partyCats.map(c=>c.cat), partyCats.map(c=>c.damage), "Damage")], "third"),
+      section("Powers" + tag, [row([
+        card("Top party powers" + tag, [bars(partyPowers.slice(0, 10).map(w => w.name), [series("Damage", partyPowers.slice(0, 10).map(w => w.damage))], "horizontal")], "two-thirds", "Hover a bar for exact damage · full attack breakdown in Players"),
+        card("Damage by category" + tag, [donut(partyCats.map(c => c.cat), partyCats.map(c => c.damage), "Damage")], "third"),
       ])]),
-      section("Encounters", [row([card("Recent segments", [tbl([
-        {label:"Encounter", values:recent.map(encLabel), kind:"primary"},
-        {label:"Class", values:recent.map(e=>e.class), kind:"badge"},
-        {label:"Duration", values:recent.map(e=>e.duration_s), kind:"number", fmt:FD},
-        {label:"Damage", values:recent.map(e=>e.damage), kind:"bar", fmt:FC},
-      ], Math.max(recent.length,1), false)], "full", "Segment by Encounter / Boss / 1m / 5m / 15m / Session in Encounters tab")])]),
+      section("Encounters" + tag, [row([card(filtered ? "Filtered segments" : "Recent segments", [tbl([
+        { label: "Encounter", values: recent.map(encLabel), kind: "primary" },
+        { label: "Class", values: recent.map(e => e.class), kind: "badge" },
+        { label: "Duration", values: recent.map(e => e.duration_s), kind: "number", fmt: FD },
+        { label: "Damage", values: recent.map(e => e.damage), kind: "bar", fmt: FC },
+      ], Math.max(recent.length, 1), false)], "full",
+        filtered ? scope + " · click a fight in Encounters to change the filter"
+                 : "Segment by Encounter / Boss / 1m / 5m / 15m / Session in Encounters tab")])]),
     ]);
   }
   const rotationLang = () => dash([rotationSection()]);
@@ -2479,14 +2688,21 @@ function App() {
           : []),
         navItem("⚔  Encounters (" + encounters.length + ")", activeTab === "encounters",
           () => setTab("encounters"), "nav-enc", false, 3),
+        // Individual boss fights: same openEncounter scope as clicking the
+        // fight in Encounters (party filter + player/compare focus synced,
+        // opens Players) — visible from every tab, not just Encounters.
+        ...encounters.filter(isBoss).map(e =>
+          navItem("🔥 " + encLabel(e).replace(" 🔥", "") + " · " + fmtDur(e.duration_s),
+            encFilter.length === 1 && encFilter[0] === e.id,
+            () => openEncounter(e.id), "nav-boss-" + e.id, true)),
+        ...(encFilter.length ? [navItem("Clear encounter filter (" + encFilter.length + ")", false,
+          clearEncFilter, "nav-clearf", true)] : []),
         ...(activeTab === "encounters" ? [
           navItem("🔥 Boss fights (" + encounters.filter(isBoss).length + ")", encClass === "Boss",
             () => { setTab("encounters"); setEncClass("Boss"); setSegMode("boss"); }, "nav-boss", true),
           navItem("Segments: Encounter", segMode === "encounter", () => { setTab("encounters"); setSegMode("encounter"); setEncClass("All"); }, "nav-seg-enc", true),
           navItem("Segments: 5m windows", segMode === "5m", () => { setTab("encounters"); setSegMode("5m"); setEncClass("All"); }, "nav-seg-5m", true),
           navItem("Segments: Session", segMode === "session", () => { setTab("encounters"); setSegMode("session"); setEncClass("All"); }, "nav-seg-sess", true),
-          ...(encFilter.length ? [navItem("Clear encounter filter (" + encFilter.length + ")", false,
-            clearEncFilter, "nav-clearf", true)] : []),
         ] : []),
         navItem("⇄  Compare", activeTab === "players" && view === "compare",
           () => { setTab("players"); setView("compare"); }, "nav-compare", false, 4),
@@ -2574,8 +2790,8 @@ function App() {
         {helpBtn("live-vs-past", "Live or Past Log?",
           "🔴 Live streams from the DPSPULSE companion while you play — numbers update as you fight. 🕘 Past Log is a finished combat .log you upload; it is parsed in your browser and never leaves this device. You can keep both and switch freely.")}
         <div style={{ flex: 1 }} />
-        <button className="dps-pill" onClick={() => fileRef.current.click()}
-          title="Open a finished combat .log file (parsed locally, never uploaded)"
+        <button className="dps-pill" onClick={openPastLog}
+          title={isTauri ? "Open a Past Log natively — watched, new lines update it live" : "Open a finished combat .log file (parsed locally, never uploaded)"}
           aria-label="Open Past Log file"
           style={{ ...actionBtn, border: "1.5px solid " + amber, fontWeight: 700 }}>📂 Open Past Log…</button>
         <button className="dps-pill" style={actionBtn} title="Help — guided tour" aria-label="Help — guided tour"
@@ -2586,7 +2802,8 @@ function App() {
             onClick={() => setSettingsOpen(!settingsOpen)}>⚙ Settings ▾</button>
           {settingsOpen && (
             <div role="menu" className="dps-help-pop" style={{ position: "absolute", right: 0,
-              top: "calc(100% + 8px)", width: 290, background: surface, color: ink,
+              top: "calc(100% + 8px)", width: isTauri ? 330 : 290, maxHeight: "calc(100vh - 90px)",
+              overflowY: "auto", background: surface, color: ink,
               border: "1px solid " + line, borderRadius: 12, padding: 16, zIndex: 50,
               boxShadow: "0 16px 40px -12px rgba(15,27,45,.28)", fontSize: 14 }}>
               <div style={{ fontWeight: 700, marginBottom: 8 }}>Settings</div>
@@ -2607,6 +2824,45 @@ function App() {
                       color: textSize === t ? accentInk : muted }}>{t}</button>))}
                 </span>
               </div>
+              {isTauri && (
+                <div style={{ borderTop: "1px solid " + line, marginTop: 10, paddingTop: 10 }}>
+                  <div style={{ fontWeight: 700, marginBottom: 4 }}>Native app</div>
+                  <div style={{ fontSize: 12, color: muted, lineHeight: 1.55, marginBottom: 8,
+                    wordBreak: "break-all" }}>
+                    {tauriInfo.logFolder
+                      ? "Log folder: " + tauriInfo.logFolder
+                      : "No log folder chosen yet — pick Neverwinter\\Live\\logs\\GameClient and DPSPULSE watches it; a new /combatlog 1 file auto-records live."}
+                  </div>
+                  <button className="dps-pill" style={{ ...actionBtn, width: "100%" }}
+                    title="Choose the Neverwinter GameClient log folder (watched natively)"
+                    aria-label="Choose log folder" onClick={chooseLogFolder}>
+                    📁 Choose log folder…</button>
+                  <button className="dps-pill" style={{ ...actionBtn, width: "100%", marginTop: 8 }}
+                    title={tauriInfo.pastPaused
+                      ? "Resume Past Log live updates — lines written while paused are caught up, nothing lost"
+                      : "Pause Past Log live updates — Live keeps recording; Resume catches up every line"}
+                    aria-label={tauriInfo.pastPaused ? "Resume Past Log updates" : "Pause Past Log updates"}
+                    aria-pressed={tauriInfo.pastPaused} onClick={togglePastPaused}>
+                    {tauriInfo.pastPaused ? "▶ Resume Past updates" : "⏸ Pause Past updates"}</button>
+                  {settingRow("Overlay (always-on-top mini window)", tauriInfo.overlay,
+                    e => setOverlay(e.target.checked))}
+                  <label style={{ display: "block", padding: "7px 0" }}>
+                    <span style={{ display: "block", marginBottom: 6 }}>Startup mode — old log + live</span>
+                    <select value={tauriInfo.startupMode} aria-label="Startup mode"
+                      title="Startup mode — how the existing log is handled when DPSPULSE starts"
+                      onChange={e => setStartupMode(e.target.value)}
+                      style={{ width: "100%", fontFamily: "Inter, sans-serif", fontSize: 13,
+                        borderRadius: 8, padding: "8px 10px", border: "1px solid " + line,
+                        background: surface, color: ink }}>
+                      {STARTUP_MODES.map(([v, label]) =>
+                        <option key={v} value={v}>{label}</option>)}
+                    </select>
+                  </label>
+                  <button className="dps-pill" style={{ ...actionBtn, width: "100%", marginTop: 4 }}
+                    title="Open dpspulse.vercel.app in your browser, synced live to this app"
+                    aria-label="Open Web Sync" onClick={openWebSync}>
+                    🌐 Open Web Sync</button>
+                </div>)}
               {snap && sessionMode === "history" && (
                 <button className="dps-pill" title="Clear the uploaded Past Log" aria-label="Clear Past Log"
                   style={{ ...actionBtn, width: "100%", marginTop: 8 }}
@@ -2637,10 +2893,13 @@ function App() {
                 <div style={{ fontSize: 26 }}>🕘</div>
                 <div style={{ fontSize: 17, fontWeight: 700, marginTop: 4 }}>Past Log — analyse a finished fight</div>
                 <div style={{ fontSize: 13, color: muted, margin: "8px 0 16px", lineHeight: 1.65 }}>
-                  Drop your combat <code>.log</code> here, or choose it below.<br />
-                  Parsed in your browser — your file never leaves this device. No upload, no server.
+                  {isTauri
+                    ? <>Choose a combat <code>.log</code> with the native picker — it is watched,
+                        so new lines update Past Log live.</>
+                    : <>Drop your combat <code>.log</code> here, or choose it below.<br />
+                        Parsed in your browser — your file never leaves this device. No upload, no server.</>}
                 </div>
-                {blackBtn("Choose combat log", () => fileRef.current.click(), { key: "choose" })}
+                {blackBtn("Choose combat log", openPastLog, { key: "choose" })}
                 {pct !== null && (
                   <div style={{ marginTop: 16, textAlign: "left" }}>
                     {progressBar(pct, "Parsing in your browser…")}
@@ -2657,24 +2916,32 @@ function App() {
                 <div style={{ fontSize: 26 }}>🔴</div>
                 <div style={{ fontSize: 17, fontWeight: 700, marginTop: 4 }}>Live — watch numbers as you fight</div>
                 <div style={{ fontSize: 13, color: muted, margin: "8px 0 16px", lineHeight: 1.65 }}>
-                  Run the DPSPULSE companion on your PC, then open the live link it shows you.
-                  This page then streams your current fight in real time.
+                  {isTauri
+                    ? "Choose your GameClient log folder in Settings — DPSPULSE watches it and records each new /combatlog 1 file live, right in this window."
+                    : "Run the DPSPULSE companion on your PC, then open the live link it shows you. This page then streams your current fight in real time."}
                 </div>
-                {pill("Live needs the companion app", false, () => setHelpId("live-vs-past"),
-                  { key: "live-how", title: "How Live works" })}
+                {isTauri
+                  ? blackBtn("📁 Choose log folder…", chooseLogFolder, { key: "live-folder" })
+                  : pill("Live needs the companion app", false, () => setHelpId("live-vs-past"),
+                      { key: "live-how", title: "How Live works" })}
                 <div style={{ fontSize: 12, color: muted, marginTop: 16, lineHeight: 1.6 }}>
-                  No companion yet? A Past Log gives you the exact same dashboard — start there.
+                  {isTauri ? "Browser opens only if you click Open Web Sync in Settings."
+                    : "No companion yet? A Past Log gives you the exact same dashboard — start there."}
                 </div>
               </div>
             </div>
             {emptyState("🏠", "Your dashboard is empty — for now",
-              "Upload a Past Log (or connect Live) and Home fills in first: party damage, leaderboard, DPS graph and recent fights. Then drill into Players, Encounters, Compare and Rotation.",
+              isTauri
+                ? "Open a Past Log or choose a log folder and Home fills in first: party damage, leaderboard, DPS graph and recent fights. Then drill into Players, Encounters, Compare and Rotation."
+                : "Upload a Past Log (or connect Live) and Home fills in first: party damage, leaderboard, DPS graph and recent fights. Then drill into Players, Encounters, Compare and Rotation.",
               pill("? Take the 30-second tour", false, () => setTourStep(0), { key: "empty-tour" }))}
           </div>
         )}
-        {!snap && liveUrl && <div>{flowSteps(2)}{skeleton("Waiting for companion — dashboard loading…")}
-          {emptyState("🔴", "Waiting for the DPSPULSE companion…",
-            "Keep companion.exe running and allow Local Network if your browser asks. As soon as combat lines arrive, your Home dashboard appears here automatically.",
+        {!snap && liveUrl && <div>{flowSteps(2)}{skeleton(isTauri ? "Waiting for native app — dashboard loading…" : "Waiting for companion — dashboard loading…")}
+          {emptyState("🔴", isTauri ? "Waiting for combat…" : "Waiting for the DPSPULSE companion…",
+            isTauri
+              ? "In game type /combatlog 1 and start fighting (or Open Past Log). As soon as combat lines arrive, your Home dashboard appears here automatically."
+              : "Keep companion.exe running and allow Local Network if your browser asks. As soon as combat lines arrive, your Home dashboard appears here automatically.",
             pill("? Take the 30-second tour", false, () => setTourStep(0), { key: "live-tour" }))}</div>}
         {snap && pct !== null && <div style={{ margin: "12px 0" }}>{progressBar(pct, "Parsing new log…")}</div>}
 
@@ -2711,7 +2978,7 @@ function App() {
               "Connected, but no fight lines yet. In game type /combatlog 1 and start fighting — Players, Encounters, Compare and Rotation fill in as lines arrive.")}
             {data.hasDetail && !players.length && emptyState("👥", "No players in this log yet",
               "The log parsed, but no player damage was found. Check you picked a combatlog file (not chat), or keep fighting in Live mode.",
-              pill("Choose another log", false, () => fileRef.current.click(), { key: "empty-choose" }))}
+              pill("Choose another log", false, openPastLog, { key: "empty-choose" }))}
             {activeTab === "players" && view === "party" && partyControls()}
             {activeTab === "players" && view === "compare" && compareControls()}
             {activeTab === "players" && view === "player" && playerControls()}
@@ -2756,6 +3023,15 @@ function App() {
             pill("🔥 Encounters →", false, () => setTab("encounters"), { key: "home-enc" }),
             pill("⚖️ Compare →", false, () => { setTab("players"); setView("compare"); }, { key: "home-cmp" }),
             pill("🔁 Rotation →", false, () => { setTab("players"); setView("rotation"); }, { key: "home-rot" }),
+            ...(encFilter.length ? [
+              <span key="home-filt" style={{ fontSize: 13, fontWeight: 600,
+                color: dark ? "#fdba74" : "#c2410c" }}>
+                🔶 Home filtered to {encFilter.map(id => {
+                  const e = encounters.find(x => x.id === id);
+                  return e ? encLabel(e) : "#" + id; }).join(", ")}
+              </span>,
+              pill("Clear filter — whole log", false, clearEncFilter, { key: "home-clearf" }),
+            ] : []),
           ])}
         </div>
       )}

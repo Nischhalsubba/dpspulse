@@ -1,0 +1,1 @@
+{"$schema":"../gen/schemas/desktop-schema.json","description":"Main + overlay windows: core Tauri APIs. App-defined commands (bootstrap, choose_folder, ...) are not ACL-gated.","identifier":"default","permissions":["core:default"],"windows":["main","overlay"]}

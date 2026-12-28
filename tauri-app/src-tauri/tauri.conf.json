@@ -1,0 +1,41 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "app": {
+    "security": {
+      "csp": "default-src 'self'; connect-src 'self' ws://127.0.0.1:* http://127.0.0.1:* https://dpspulse.vercel.app; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; worker-src 'self' blob:; font-src 'self' data:"
+    },
+    "windows": [
+      {
+        "fullscreen": false,
+        "height": 860,
+        "label": "main",
+        "minHeight": 640,
+        "minWidth": 960,
+        "resizable": true,
+        "title": "DPSPULSE \u2014 Live combat, exact numbers",
+        "width": 1280
+      }
+    ],
+    "withGlobalTauri": true
+  },
+  "build": {
+    "devUrl": "http://localhost:1420",
+    "frontendDist": "../dist"
+  },
+  "bundle": {
+    "active": true,
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ],
+    "targets": [
+      "nsis"
+    ]
+  },
+  "identifier": "app.dpspulse.desktop",
+  "productName": "DPSPULSE",
+  "version": "0.3.0"
+}

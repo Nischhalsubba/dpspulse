@@ -1,0 +1,92 @@
+name: Windows DPSPULSE.exe (MSVC)
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ["tauri-app/**", "core/**", "companion/**", "openui/m4.jsx", "openui/m4-bundle.js", "openui/m4-bundle.css", ".github/workflows/windows.yml"]
+permissions:
+  actions: read
+  contents: write
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - name: Assemble OpenUI frontend into Tauri dist
+        shell: bash
+        run: bash tauri-app/build-frontend.sh && python3 tauri-app/make-icons.py
+      - name: Test Tauri shell helpers
+        run: cargo test --manifest-path tauri-app/src-tauri/Cargo.toml --target x86_64-pc-windows-msvc
+      - name: Build DPSPULSE.exe (Tauri v2, MSVC, static CRT)
+        env:
+          RUSTFLAGS: "-C target-feature=+crt-static"
+        run: cargo build --release --manifest-path tauri-app/src-tauri/Cargo.toml --target x86_64-pc-windows-msvc
+      - name: Smoke test early log
+        shell: pwsh
+        run: |
+          $exe = (Resolve-Path "tauri-app/src-tauri/target/x86_64-pc-windows-msvc/release/DPSPULSE.exe").Path
+          $p = Start-Process $exe -ArgumentList "--smoke" -Wait -PassThru
+          Write-Host "smoke exit $($p.ExitCode)"
+          if ($p.ExitCode -ne 0) { throw "smoke exit $($p.ExitCode)" }
+      # SignPath signing skipped until approved + vars/secret configured:
+      # vars.SIGNPATH_ORGANIZATION_ID / PROJECT_SLUG / SIGNING_POLICY_SLUG
+      # vars.SIGNPATH_ARTIFACT_CONFIGURATION_SLUG (optional), secrets.SIGNPATH_API_TOKEN
+      - name: Upload unsigned exe for SignPath
+        id: upload-unsigned-exe
+        if: vars.SIGNPATH_ORGANIZATION_ID != '' && vars.SIGNPATH_PROJECT_SLUG != '' && vars.SIGNPATH_SIGNING_POLICY_SLUG != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: dpspulse-unsigned-exe
+          path: tauri-app/src-tauri/target/x86_64-pc-windows-msvc/release/DPSPULSE.exe
+      - name: Sign exe with SignPath
+        if: vars.SIGNPATH_ORGANIZATION_ID != '' && vars.SIGNPATH_PROJECT_SLUG != '' && vars.SIGNPATH_SIGNING_POLICY_SLUG != ''
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
+          artifact-configuration-slug: ${{ vars.SIGNPATH_ARTIFACT_CONFIGURATION_SLUG || 'windows-exe' }}
+          github-artifact-id: ${{ steps.upload-unsigned-exe.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: signed
+      - name: Package zip (one exe + README + LICENSE)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory dist | Out-Null
+          $signed = Get-ChildItem signed -Recurse -Filter DPSPULSE.exe -ErrorAction SilentlyContinue | Select-Object -First 1
+          if ($signed) {
+            $sig = Get-AuthenticodeSignature $signed.FullName
+            Write-Host "Signed exe signature status: $($sig.Status)"
+            if ($sig.Status -ne 'Valid') { throw "Signed exe signature is not Valid: $($sig.Status)" }
+            Copy-Item $signed.FullName dist/DPSPULSE.exe
+          } else {
+            Write-Host "SignPath not configured; packaging unsigned exe."
+            Copy-Item tauri-app/src-tauri/target/x86_64-pc-windows-msvc/release/DPSPULSE.exe dist/
+          }
+          Copy-Item LICENSE dist/
+          @"
+          DPSPULSE - Live combat, exact numbers (Windows, Tauri + OpenUI)
+          1. Extract zip. Double-click DPSPULSE.exe - app window opens, no console, no browser.
+          2. First run: Settings > Choose log folder: Neverwinter\Live\logs\GameClient
+          3. In game: /combatlog 1. Live records new combat; Past Log shows old fights and updates as the game appends.
+          License: MIT (see LICENSE). Code signing policy: CODE_SIGNING.md in the repository.
+          "@ | Set-Content dist/README.txt
+          Compress-Archive dist/* dpspulse-windows-msvc.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dpspulse-windows-msvc
+          path: dpspulse-windows-msvc.zip
+      - name: Release asset
+        if: github.event_name == 'workflow_dispatch'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = "v0.2.1-msvc"
+          gh release view $tag 2>$null
+          if ($LASTEXITCODE -ne 0) { gh release create $tag --title "DPSPULSE (Windows MSVC)" --notes "DPSPULSE Tauri + OpenUI single exe, MSVC build." }
+          gh release upload $tag dpspulse-windows-msvc.zip --clobber
