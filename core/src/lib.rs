@@ -14,7 +14,8 @@ pub mod powerdb;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Event {
-    /// Seconds since midnight (log-local), 0.1s resolution.
+    /// Epoch seconds (log-local date+time), 0.1s resolution. Only
+    /// differences are meaningful; monotonic across midnight.
     pub t: f64,
     pub owner: String,
     pub owner_id: String,
@@ -42,16 +43,44 @@ impl Event {
     }
 }
 
+/// Days since 1970-01-01 for a civil date (Howard Hinnant's algorithm).
+fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let mp = (m + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
 fn parse_ts(s: &str) -> Option<f64> {
-    // YY:MM:DD:HH:MM:SS.t
+    // YY:MM:DD:HH:MM:SS.t — full date, monotonic across midnight /
+    // month / year rollover (24h+ logs; Strikeglass parser-regression
+    // lesson). Previously seconds-since-midnight wrapped at 00:00.
+    // Indexed CSV re-imports prefix a row number: "42,26:04:15:...".
+    let s = match s.split_once(',') {
+        Some((idx, rest)) if !idx.is_empty() && idx.bytes().all(|b| b.is_ascii_digit()) => rest,
+        _ => s,
+    };
     let p: Vec<&str> = s.split(':').collect();
     if p.len() != 6 {
+        return None;
+    }
+    let yy: i64 = p[0].parse().ok()?;
+    let mo: i64 = p[1].parse().ok()?;
+    let dd: i64 = p[2].parse().ok()?;
+    if !(1..=12).contains(&mo) || !(1..=31).contains(&dd) {
         return None;
     }
     let h: f64 = p[3].parse().ok()?;
     let m: f64 = p[4].parse().ok()?;
     let sec: f64 = p[5].parse().ok()?;
-    Some(h * 3600.0 + m * 60.0 + sec)
+    if !(0.0..24.0).contains(&h) || !(0.0..60.0).contains(&m) || !(0.0..61.0).contains(&sec) {
+        return None;
+    }
+    let days = days_from_civil(2000 + yy, mo, dd) as f64;
+    Some(days * 86_400.0 + h * 3600.0 + m * 60.0 + sec)
 }
 
 /// Split on commas not inside `[...]` or `"..."`.
@@ -180,7 +209,10 @@ const DAMAGE_TYPES: &[&str] = &[
 /// no-target Infection/Modifiers procs excluded; no-target
 /// Power at Any Cost included.
 pub fn is_counted_damage(e: &Event) -> bool {
-    if e.applied <= 0.0 || e.has_flag("ShowPowerDisplayName") {
+    if e.applied <= 0.0 || e.has_flag("ShowPowerDisplayName") || e.has_flag("Immune") {
+        // Immune rows carry 0 applied on the golden log; guard anyway
+        // (Strikeglass accuracy contract) so a positive Immune row can
+        // never inflate totals.
         return false;
     }
     if e.power == "falling" || e.power_id.starts_with("Autodesc.") {
@@ -1088,7 +1120,10 @@ impl Aggregator {
                 segs.push((ev.t, ev.t, 0.0, HashMap::new(), false, true, HashSet::new(), HashMap::new()));
             }
             let s = segs.last_mut().unwrap();
-            s.1 = ev.t;
+            // Out-of-order rows must not move the segment end backwards
+            // (messy-log corpus lesson from Strikeglass/Live Parser).
+            if ev.t < s.0 { s.0 = ev.t; }
+            if ev.t > s.1 { s.1 = ev.t; }
             s.2 += ev.applied;
             if !ev.target.is_empty() {
                 *s.3.entry(ev.target.clone()).or_default() += ev.applied;
@@ -1416,6 +1451,54 @@ mod unit {
         let paac = parse_line("26:11:22:10:37:42.9::Thibbledorf Pwent,P[1 T@x],,*,,*,Power at Any Cost,Pn.xyz,Physical,,2082.55,0").unwrap();
         assert!(is_counted_damage(&paac));
     }
+    #[test]
+    fn timestamp_rollover_indexed_and_immune() {
+        // Learned from Strikeglass parser-regression: full-date
+        // timestamps stay monotonic across midnight/month/year.
+        let line = |ts: &str| format!("{ts}::Gal,P[1 Gal@x],,*,,*,Rapid Strike,Pn.abc,Physical,,100,100");
+        let a = parse_line(&line("26:04:30:23:59:59.0")).unwrap().t;
+        let b = parse_line(&line("26:05:01:00:00:01.0")).unwrap().t;
+        assert_eq!(b - a, 2.0);
+        let c = parse_line(&line("26:12:31:23:59:59.0")).unwrap().t;
+        let d = parse_line(&line("27:01:01:00:00:01.0")).unwrap().t;
+        assert_eq!(d - c, 2.0);
+        // Indexed CSV re-import prefix.
+        let idx = parse_line(&format!("42,{}", line("26:04:15:00:00:02.0"))).unwrap();
+        assert_eq!(idx.owner, "Gal");
+        // Immune never counts, even with positive applied.
+        let imm = parse_line("26:11:22:10:37:11.6::Gal,P[1 Gal@x],,*,,*,Smash,Pn.abc,Physical,Immune,500,500").unwrap();
+        assert!(!is_counted_damage(&imm));
+        // Invalid date/time rejected, not guessed.
+        assert!(parse_line(&line("26:13:40:25:61:61.0")).is_none());
+    }
+
+    #[test]
+    fn out_of_order_rows_and_independent_recompute() {
+        // Messy-log lesson (Strikeglass corpus / Live Parser matrix):
+        // out-of-order timestamps must not shrink an encounter, and an
+        // independent recomputation from raw lines (Strikeglass
+        // dual-engine verifier idea, test-side) must match aggregates.
+        let lines = [
+            "26:11:22:10:00:10.0::Gal,P[1 Gal@x],,*,,*,Rapid Strike,Pn.a,Physical,Critical,300,300",
+            "26:11:22:10:00:00.0::Gal,P[1 Gal@x],,*,,*,Rapid Strike,Pn.a,Physical,,100,100",
+            "26:11:22:10:00:05.0::Gal,P[1 Gal@x],,*,,*,Rapid Strike,Pn.a,Physical,,200,200",
+            "26:11:22:10:00:06.0::Gal,P[1 Gal@x],,*,,*,Display,Pn.b,Physical,ShowPowerDisplayName,9999,9999",
+        ];
+        let mut agg = Aggregator::new();
+        for l in lines { agg.feed_line(l); }
+        let enc = agg.encounters();
+        assert_eq!(enc.len(), 1);
+        assert_eq!(enc[0].end - enc[0].start, 10.0);
+        assert_eq!(enc[0].damage, 600.0);
+        // Independent shadow recompute straight from raw lines.
+        let shadow: f64 = lines.iter()
+            .filter_map(|l| parse_line(l))
+            .filter(|e| is_counted_damage(e) && e.owner_is_player())
+            .map(|e| e.applied).sum();
+        assert_eq!(shadow, agg.player_by_name("Gal").unwrap().damage);
+        assert_eq!(agg.player_by_name("Gal").unwrap().hits, 3);
+    }
+
     // --- synthetic helpers for outcome/activation/etc tests ---
     fn ev(t: f64, owner: &str, owner_id: &str, target: &str, target_id: &str,
           power: &str, flags: &[&str], applied: f64, base: f64) -> Event {
