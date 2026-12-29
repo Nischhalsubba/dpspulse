@@ -26,31 +26,36 @@ neverwinter-combatlog.hinischalsubba.workers.dev) and
 
 Verified: core 21/21 unit + 4/4 golden, companion 18/18.
 
+## Ported 2026-12-29 (merge-best, user-approved; then archive old repos)
+
+1. **Cast markers**: negative `Power`-type resource-spend rows in
+   cast-slot categories open cast-flagged rotation activations
+   (hits fold in; marker-after-hit upgrades; Block/Proc drains
+   excluded). Golden: 9,591 markers / 9,591 cast activations, totals
+   unchanged. UI: indigo ring + hover + lane-summary recorded casts.
+2. **Evidence states / "Why this number?"**: per-metric
+   Exact/Derived/Inferred/Partial/Unknown computed from the parse
+   (rotation state from marker coverage, category coverage %,
+   cap-overflow Partial, boss HP Unknown), in Diagnostics +
+   snapshot/diagnostics JSON.
+3. **Dual-engine verifier in production**: shadow engine re-derives
+   damage/hits/healing with independently written rules;
+   `verify()` (52 checks on golden, ok) surfaces in Diagnostics,
+   snapshot JSON, and the shareable diagnostics txt (counts only).
+4. **Anonymized fixtures** (`core/tests/legacy_fixtures.rs`):
+   companion-heavy, phased boss, long gap, messy comma/quoted,
+   cast markers, chunked-vs-one-shot, midnight crossing.
+
+Verified: core 21 unit + 5 golden + 6 fixtures, companion 18/18.
+
 ## Learned, not ported yet (ranked)
 
-1. **Cast markers**: negative `Power`-type rows are resource-spend
-   cast markers (e.g. Penetrating Arrows −18.36). Strikeglass treats
-   explicit Encounter markers as direct rotation evidence vs inferred
-   1s grouping. DPSPULSE activations are still inferred from damage
-   hits; using markers would make rotation/cooldown timing exact
-   where markers exist. Biggest accuracy win available.
-2. **Evidence states** (Strikeglass accuracy contract):
-   Exact / Derived / Inferred / Partial / Unknown labels per metric,
-   "Why this number?", taxonomy coverage %, silent caps forbidden.
-   DPSPULSE already labels approx/detected and cap overflow; a
-   per-metric evidence label in Diagnostics is the next step.
-3. **Dual-engine verifier in production**: Strikeglass blocks
-   publication when its shadow engine disagrees. DPSPULSE could run
-   a cheap shadow check on parse completion and surface mismatch in
-   Diagnostics instead of silently trusting aggregates.
-4. **Support-effect provenance catalog** (70+ effects with source +
+1. **Support-effect provenance catalog** (70+ effects with source +
    game-data snapshot date) and artifact-window / boss-effects
    engines — richer than DPSPULSE's debuff approximation.
-5. **Real-corpus anonymized fixtures** (companion-heavy, phased boss,
-   long-gap, messy comma) as a release gate beside the golden log.
-6. **Privacy-egress + performance-budget regressions** in CI
-   (Strikeglass scripts); Live Parser's chunked-vs-one-shot
-   equivalence and rotation/file-truncation matrix.
+2. **Privacy-egress + performance-budget regressions** in CI
+   (Strikeglass scripts); Live Parser rotation/file-truncation matrix
+   (chunked-vs-one-shot now ported as a fixture).
 
 ## Deliberately not ported
 

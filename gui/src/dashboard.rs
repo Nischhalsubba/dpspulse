@@ -4678,7 +4678,7 @@ mod tests {
         let act = |t: f64, damage: f64, base: f64| nw_core::Activation {
             hits: 1, dot: false, target: "Mob".into(),
             t, power: "Rapid Strike".into(), category: "At-Will",
-            damage, base, crit: false, flank: true, deflected: false };
+            damage, base, crit: false, flank: true, deflected: false, cast: false, resource: 0.0 };
         p.activations = vec![act(0.0, 200.0, 100.0), act(10.0, 100.0, 100.0)];
         let rows = timing_rows(&p);
         assert_eq!(rows.len(), 1);
@@ -4694,7 +4694,7 @@ mod tests {
         let act = |flank: bool, crit: bool, damage: f64| nw_core::Activation {
             hits: 1, dot: false, target: "Mob".into(),
             t: 0.0, power: "Rapid Strike".into(), category: "At-Will",
-            damage, base: damage, crit, flank, deflected: false };
+            damage, base: damage, crit, flank, deflected: false, cast: false, resource: 0.0 };
         p.activations = vec![act(true, true, 300.0), act(false, false, 100.0)];
         let pos = positioning(&p);
         assert_eq!(pos.ca_damage_share, 0.75);
@@ -5010,7 +5010,7 @@ mod tests {
         let act = |flank: bool, damage: f64| nw_core::Activation {
             hits: 1, dot: false, target: "Mob".into(), t: 0.0,
             power: "Rapid Strike".into(), category: "At-Will",
-            damage, base: damage, crit: false, flank, deflected: false };
+            damage, base: damage, crit: false, flank, deflected: false, cast: false, resource: 0.0 };
         p.activations = vec![act(true, 115.0), act(false, 100.0)];
         let (actual, potential, missed, attr) = positioning_potential(&p, 1.15);
         assert_eq!(actual, 215.0);

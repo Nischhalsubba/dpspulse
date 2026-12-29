@@ -160,3 +160,20 @@ fn golden_detailed_snapshot_v2() {
     assert_eq!(a.player_by_name("Korben Dallas").unwrap().hits, 17_423);
     assert_eq!(a.player_by_name("Reisen").unwrap().hits, 8_188);
 }
+
+#[test]
+fn golden_cast_markers_and_verifier() {
+    let a = load();
+    let markers: u64 = a.sorted_players().iter().map(|p| p.cast_markers).sum();
+    let cast_acts: usize = a.sorted_players().iter()
+        .map(|p| p.activations.iter().filter(|x| x.cast).count()).sum();
+    println!("cast_markers={markers} cast_activations={cast_acts}");
+    assert!(markers > 5_000, "golden log is marker-rich: {markers}");
+    assert!(cast_acts > 5_000);
+    let v = a.verify();
+    println!("verify ok={} checks={} mismatches={:?}", v.ok, v.checks, v.mismatches);
+    assert!(v.ok, "dual verifier must agree on golden: {:?}", v.mismatches);
+    // Totals unchanged by markers (golden exact).
+    let ar = a.player_by_name("Ar-chew").unwrap();
+    assert_eq!(ar.hits, 13_548);
+}

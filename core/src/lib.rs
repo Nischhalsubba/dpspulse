@@ -240,6 +240,16 @@ pub fn is_pet_source(e: &Event) -> bool {
     !e.source.is_empty() && e.source_id.contains(" Pet_")
 }
 
+/// Explicit cast marker (Strikeglass legacy): a negative `Power`-type
+/// row is the resource spend of casting. Only cast-slot categories
+/// (At-Will/Encounter/Daily/Artifact/Mount/Belt) count — Proc rows
+/// like Block drain are resource ticks, not casts.
+pub fn is_cast_marker(e: &Event) -> bool {
+    e.kind == "Power" && e.applied < 0.0 && e.owner_is_player() && !e.owner.is_empty()
+        && matches!(powerdb::category(&e.power, false),
+            "At-Will" | "Encounter" | "Daily" | "Artifact" | "Mount" | "Belt")
+}
+
 /// `@handle` from a player ID `P[<id>@<acct> Name@handle]`; "" if absent.
 fn handle_from_id(id: &str) -> String {
     let inner = id.strip_prefix("P[").and_then(|s| s.strip_suffix(']')).unwrap_or("");
@@ -356,6 +366,12 @@ pub struct Activation {
     pub dot: bool,
     /// Target of the group's first hit (debuff-engine target scope).
     pub target: String,
+    /// True when an explicit resource-spend cast marker (negative
+    /// `Power`-type row, Strikeglass legacy) opened/upgraded this group:
+    /// rotation timing is recorded, not inferred from hits.
+    pub cast: bool,
+    /// Resource spent at the cast marker (0 when inferred).
+    pub resource: f64,
 }
 
 /// One counted-damage hit dealt by a player (raw hit table / tooltip).
@@ -437,6 +453,8 @@ pub struct PlayerStats {
     /// for the drained prefix (archived aggregates remain exact).
     pub raw_hits_dropped: u64,
     pub activations_dropped: u64,
+    /// Explicit cast markers seen (negative Power rows, cast slots).
+    pub cast_markers: u64,
     pub amount_events_dropped: u64,
     /// Open activation group index by (power, category).
     open_activation: HashMap<(String, &'static str), usize>,
@@ -492,6 +510,14 @@ impl EncounterOutcome {
             EncounterOutcome::Unknown => "Unknown",
         }
     }
+}
+
+/// Result of the production dual-engine verification (`Aggregator::verify`).
+#[derive(Debug, Clone)]
+pub struct Verification {
+    pub ok: bool,
+    pub checks: u64,
+    pub mismatches: Vec<String>,
 }
 
 /// One mob/enemy type inside an encounter: damage taken by that type.
@@ -654,6 +680,11 @@ pub struct Aggregator {
     /// event; drives encounter outcome. Pruned on compaction once the
     /// encounters they belong to are archived (outcome preserved there).
     kill_events: Vec<(f64, bool, bool)>,
+    /// Dual-engine verifier shadow totals (Strikeglass legacy): keyed by
+    /// owner display name, accumulated with independently written rules
+    /// in `shadow_feed`; `verify()` compares against the aggregates.
+    shadow_damage: HashMap<String, (f64, u64)>,
+    shadow_healing: HashMap<String, f64>,
 }
 
 /// Push with AMOUNT_EVENT_CAP bound: oldest batch-drained + counted.
@@ -789,6 +820,44 @@ impl Aggregator {
             p.death_log.push((e.t, killer));
             if e.owner_is_player() && !e.owner.is_empty() {
                 self.player(&e.owner, e.t, &e.owner_id).kills += 1;
+            }
+        }
+        self.shadow_feed(e);
+        if is_cast_marker(e) {
+            // Explicit cast: open a cast-flagged activation group that
+            // the following damage hits fold into (rotation timing is
+            // recorded). A marker landing just after its first hit
+            // upgrades that inferred group instead of duplicating it.
+            let category = powerdb::category(&e.power, false);
+            let p = self.player(&e.owner, e.t, &e.owner_id);
+            p.cast_markers += 1;
+            let key = (e.power.clone(), category);
+            let upgrade = p.open_activation.get(&key).copied().filter(|&i| {
+                !p.activations[i].cast && e.t >= p.activations[i].t
+                    && e.t - p.activations[i].t <= 0.3
+            });
+            match upgrade {
+                Some(i) => {
+                    p.activations[i].cast = true;
+                    p.activations[i].resource = -e.applied;
+                    p.activations[i].t = e.t;
+                }
+                None => {
+                    if p.activations.len() >= ACTIVATION_CAP {
+                        let drain = 4096.min(p.activations.len());
+                        p.activations.drain(..drain);
+                        p.activations_dropped += drain as u64;
+                        p.open_activation.clear();
+                    }
+                    p.open_activation.insert(key, p.activations.len());
+                    p.activations.push(Activation {
+                        t: e.t, power: e.power.clone(), category,
+                        damage: 0.0, base: 0.0, crit: false, flank: false,
+                        deflected: false, hits: 0, dot: false,
+                        target: e.target.clone(), cast: true,
+                        resource: -e.applied,
+                    });
+                }
             }
         }
         match e.kind.as_str() {
@@ -949,6 +1018,8 @@ impl Aggregator {
                                     hits: 1,
                                     dot,
                                     target: e.target.clone(),
+                                    cast: false,
+                                    resource: 0.0,
                                 });
                             }
                         }
@@ -986,6 +1057,67 @@ impl Aggregator {
             }
             _ => {}
         }
+    }
+
+    /// Shadow engine (dual verifier, Strikeglass legacy): deliberately
+    /// re-derives counted damage/healing with separately written rules
+    /// so an aggregator bug shows up as a mismatch in `verify()`
+    /// instead of silently publishing wrong totals. Keyed by display
+    /// name (identity resolution is the main engine's job).
+    fn shadow_feed(&mut self, e: &Event) {
+        if e.kind == "HitPoints" && e.applied < 0.0 && e.owner_is_player()
+            && !e.owner.is_empty() {
+            *self.shadow_healing.entry(e.owner.clone()).or_default() += -e.applied;
+            return;
+        }
+        let counted = e.applied > 0.0
+            && !e.has_flag("ShowPowerDisplayName") && !e.has_flag("Immune")
+            && e.power != "falling" && !e.power_id.starts_with("Autodesc.")
+            && DAMAGE_TYPES.contains(&e.kind.as_str())
+            && e.power != "Retaliate"
+            && !((e.target.is_empty() || e.target_id == "*")
+                && (e.power == "Infection" || e.power == "Modifiers"));
+        if counted && e.owner_is_player() && !e.owner.is_empty() {
+            let v = self.shadow_damage.entry(e.owner.clone()).or_default();
+            v.0 += e.applied;
+            v.1 += 1;
+        }
+    }
+
+    /// Production dual-engine verification: shadow totals vs aggregates
+    /// plus internal consistency (power rows sum to player damage).
+    /// Cheap (players x powers); safe on every snapshot.
+    pub fn verify(&self) -> Verification {
+        let mut mismatches = Vec::new();
+        let mut checks = 0u64;
+        let tol = |a: f64, b: f64| (a - b).abs() <= (a.abs().max(b.abs()) * 1e-9).max(1.0);
+        // Per-name aggregate damage/hits/healing (same-name accounts sum).
+        let mut by_name: HashMap<&str, (f64, u64, f64)> = HashMap::new();
+        for p in self.players.values() {
+            let v = by_name.entry(p.name.as_str()).or_default();
+            v.0 += p.damage; v.1 += p.hits; v.2 += p.healing;
+            checks += 1;
+            let powers_sum: f64 = p.power_stats.values().map(|s| s.damage).sum();
+            if !tol(powers_sum, p.damage) {
+                mismatches.push(format!("{}: power rows {:.0} != damage {:.0}",
+                    p.name, powers_sum, p.damage));
+            }
+        }
+        for (name, (dmg, hits)) in &self.shadow_damage {
+            checks += 1;
+            let (ad, ah, _) = by_name.get(name.as_str()).copied().unwrap_or_default();
+            if !tol(*dmg, ad) || *hits != ah {
+                mismatches.push(format!("{name}: shadow damage {dmg:.0}/{hits} hits != aggregate {ad:.0}/{ah} hits"));
+            }
+        }
+        for (name, heal) in &self.shadow_healing {
+            checks += 1;
+            let ah = by_name.get(name.as_str()).map(|v| v.2).unwrap_or(0.0);
+            if !tol(*heal, ah) {
+                mismatches.push(format!("{name}: shadow healing {heal:.0} != aggregate {ah:.0}"));
+            }
+        }
+        Verification { ok: mismatches.is_empty(), checks, mismatches }
     }
 
     /// Fold all but the last (possibly still-active) encounter segment into
@@ -1632,7 +1764,7 @@ mod unit {
         let mk = |t: f64, damage: f64| Activation {
             t, power: "P".into(), category: "Encounter", damage, base: 100.0,
             crit: false, flank: false, deflected: false, hits: 1, dot: false,
-            target: "Mob".into(),
+            target: "Mob".into(), cast: false, resource: 0.0,
         };
         let mut acts: Vec<Activation> =
             (0..6).map(|i| mk(i as f64 * 5.0, 100.0)).collect(); // mult 1.0
@@ -1648,7 +1780,7 @@ mod unit {
         let mk = |t: f64, power: &str, target: &str, mult: f64| Activation {
             t, power: power.into(), category: "Encounter",
             damage: 100.0 * mult, base: 100.0, crit: false, flank: false,
-            deflected: false, hits: 1, dot: false, target: target.into() };
+            deflected: false, hits: 1, dot: false, target: target.into(), cast: false, resource: 0.0 };
         // Boss casts: floor 2.0, debuffed 3.0. Trash: floor 1.0.
         let mut acts: Vec<Activation> = (0..8)
             .map(|i| mk(i as f64 * 5.0, "A", "Boss", 2.0)).collect();
@@ -1678,7 +1810,7 @@ mod unit {
         let mk = |t: f64| Activation { t, power: "Hindering Strike".into(),
             category: "Encounter", damage: 100.0, base: 100.0, crit: false,
             flank: false, deflected: false, hits: 1, dot: false,
-            target: "Mob".into() };
+            target: "Mob".into(), cast: false, resource: 0.0 };
         // Casts every 10s, one 30s gap: p10 interval 10, avg 14.
         let acts: Vec<Activation> = [0.0, 10.0, 20.0, 50.0, 60.0, 70.0]
             .iter().map(|t| mk(*t)).collect();
@@ -2189,9 +2321,12 @@ pub fn snapshot_detailed_json_opts(agg: &Aggregator, seq: u64, lines_per_sec: f6
             .iter()
             .map(|a| {
                 format!(
-                    "{{\"t_rel\":{:.1},\"power\":\"{}\",\"category\":\"{}\",\"damage\":{:.0},\"base\":{:.0},\"crit\":{},\"flank\":{},\"deflected\":{},\"hits\":{},\"dot\":{}}}",
+                    "{{\"t_rel\":{:.1},\"power\":\"{}\",\"category\":\"{}\",\"damage\":{:.0},\"base\":{:.0},\"crit\":{},\"flank\":{},\"deflected\":{},\"hits\":{},\"dot\":{}{}}}",
                     a.t - first_t, json_esc(&a.power), a.category, a.damage, a.base,
-                    a.crit, a.flank, a.deflected, a.hits, a.dot
+                    a.crit, a.flank, a.deflected, a.hits, a.dot,
+                    // cast/resource only when recorded (payload stays lean)
+                    if a.cast { format!(",\"cast\":true,\"resource\":{:.1}", a.resource) }
+                    else { String::new() }
                 )
             })
             .collect() };
@@ -2208,7 +2343,7 @@ pub fn snapshot_detailed_json_opts(agg: &Aggregator, seq: u64, lines_per_sec: f6
             e.t - first_t, json_esc(&e.source), json_esc(&e.power),
             json_esc(&e.kind), e.amount)).collect() };
         detail_players.push_str(&format!(
-            "{{\"name\":\"{}\",\"handle\":\"{}\",\"class\":\"{}\",\"damage\":{:.0},\"dps\":{:.0},\"combat_dps\":{:.0},\"duration_s\":{:.1},\"in_combat_s\":{:.1},\"hits\":{},\"crit_rate\":{:.4},\"ca_rate\":{:.4},\"avg_mult\":{:.4},\"max_hit\":{:.0},\"max_hit_power\":\"{}\",\"healing\":{:.0},\"incoming\":{:.0},\"shielded\":{:.0},\"deaths\":{},\"kills\":{},\"encounters\":{},\"powers\":{},\"healing_powers\":{},\"taken_by_source\":[{}],\"taken_by_type\":[{}],\"shielding_powers\":{},\"death_log\":[{}],\"timeline\":[{}],\"incoming_timeline\":[{}],\"raw_hits\":[{}],\"activations\":[{}],\"heal_events\":[{}],\"shield_events\":[{}],\"taken_events\":[{}],\"rescope_exact\":{},\"dropped_events\":{{\"raw_hits\":{},\"activations\":{},\"amount\":{}}}}}",
+            "{{\"name\":\"{}\",\"handle\":\"{}\",\"class\":\"{}\",\"damage\":{:.0},\"dps\":{:.0},\"combat_dps\":{:.0},\"duration_s\":{:.1},\"in_combat_s\":{:.1},\"hits\":{},\"crit_rate\":{:.4},\"ca_rate\":{:.4},\"avg_mult\":{:.4},\"max_hit\":{:.0},\"max_hit_power\":\"{}\",\"healing\":{:.0},\"incoming\":{:.0},\"shielded\":{:.0},\"deaths\":{},\"kills\":{},\"encounters\":{},\"powers\":{},\"healing_powers\":{},\"taken_by_source\":[{}],\"taken_by_type\":[{}],\"shielding_powers\":{},\"death_log\":[{}],\"timeline\":[{}],\"incoming_timeline\":[{}],\"raw_hits\":[{}],\"activations\":[{}],\"heal_events\":[{}],\"shield_events\":[{}],\"taken_events\":[{}],\"cast_markers\":{},\"rescope_exact\":{},\"dropped_events\":{{\"raw_hits\":{},\"activations\":{},\"amount\":{}}}}}",
             json_esc(&p.name),
             json_esc(&p.handle),
             powerdb::class_for_powers(&class_input),
@@ -2242,7 +2377,7 @@ pub fn snapshot_detailed_json_opts(agg: &Aggregator, seq: u64, lines_per_sec: f6
             heal_events_json.join(","),
             shield_events_json.join(","),
             taken_events_json.join(","),
-            p.rescope_exact(), p.raw_hits_dropped, p.activations_dropped,
+            p.cast_markers, p.rescope_exact(), p.raw_hits_dropped, p.activations_dropped,
             p.amount_events_dropped
         ));
     }
@@ -2351,14 +2486,14 @@ pub fn snapshot_detailed_json_opts(agg: &Aggregator, seq: u64, lines_per_sec: f6
         agg.dropped_samples.iter().map(|s| format!("\"{}\"", json_esc(s))).collect();
 
     format!(
-        "{{\"v\":2,\"seq\":{},\"type\":\"snapshot\",\"encounter\":{{\"id\":{},\"name\":\"{}\",\"elapsed_s\":{:.1},\"state\":\"{}\",\"count\":{}}},\"encounters\":[{}],\"combat_time_s\":{:.1},\"players\":[{}],\"parse_health\":{{\"lines_per_sec\":{:.1},\"parsed\":{},\"dropped\":{}}},\"detail\":{{\"events\":{},\"span_s\":{:.1},\"combat_time_s\":{:.1},\"idle_s\":{:.1},\"first_t\":{:.1},\"last_t\":{:.1},\"types\":{},\"flags\":{},\"dropped_samples\":[{}],\"unknown_powers\":[{}],\"entities\":{},\"pet_attribution\":[{}],\"players\":[{}],\"pets\":[{}],\"encounters\":[{}],\"bucket_s\":5}}}}",
+        "{{\"v\":2,\"seq\":{},\"type\":\"snapshot\",\"encounter\":{{\"id\":{},\"name\":\"{}\",\"elapsed_s\":{:.1},\"state\":\"{}\",\"count\":{}}},\"encounters\":[{}],\"combat_time_s\":{:.1},\"players\":[{}],\"parse_health\":{{\"lines_per_sec\":{:.1},\"parsed\":{},\"dropped\":{}}},\"detail\":{{\"events\":{},\"span_s\":{:.1},\"combat_time_s\":{:.1},\"idle_s\":{:.1},\"first_t\":{:.1},\"last_t\":{:.1},\"types\":{},\"flags\":{},\"dropped_samples\":[{}],\"unknown_powers\":[{}],\"entities\":{},\"pet_attribution\":[{}],\"players\":[{}],\"pets\":[{}],\"encounters\":[{}],\"evidence\":{},\"verification\":{},\"bucket_s\":5}}}}",
         seq, eid, json_esc(&ename), elapsed, estate, encs.len(), top_encs, combat_time,
         top_players, lines_per_sec, agg.parsed, agg.dropped,
         events, span, combat_time, (span - combat_time).max(0.0), first_t, last_t,
         counts_json(&agg.types), counts_json(&agg.flags), dropped_json.join(","),
         unknown_json.join(","), counts_json(&agg.entity_counts),
         pet_attr_json.join(","), detail_players,
-        pets_json.join(","), detail_encs
+        pets_json.join(","), detail_encs, evidence_json(agg), verification_json(agg)
     )
 }
 
@@ -2368,6 +2503,71 @@ pub fn snapshot_detailed_json_opts(agg: &Aggregator, seq: u64, lines_per_sec: f6
 /// should warn before sharing).
 /// Diagnostics detail for the bundle/UI: unmapped powers, unmapped
 /// targets, pet attribution, class-detection evidence. Pure JSON.
+/// Evidence states (Strikeglass accuracy contract): every headline
+/// metric labelled Exact / Derived / Inferred / Partial / Unknown with
+/// a plain "Why this number?" — computed from this parse, not static.
+pub fn evidence_json(agg: &Aggregator) -> String {
+    let total_acts: u64 = agg.players.values().map(|p| p.activations.len() as u64).sum();
+    let cast_acts: u64 = agg.players.values()
+        .map(|p| p.activations.iter().filter(|a| a.cast).count() as u64).sum();
+    let markers: u64 = agg.players.values().map(|p| p.cast_markers).sum();
+    let caps = agg.players.values().any(|p| !p.rescope_exact());
+    let (known, unknown) = {
+        let (mut k, mut u) = (0u64, 0u64);
+        for p in agg.players.values() {
+            for (name, st) in &p.power_stats {
+                if powerdb::category(name, st.pet()) == "Unknown" { u += st.hits; }
+                else { k += st.hits; }
+            }
+        }
+        (k, u)
+    };
+    let coverage = if known + unknown > 0 {
+        100.0 * known as f64 / (known + unknown) as f64
+    } else { 100.0 };
+    let rotation_state = if markers > 0 { "Derived" } else { "Inferred" };
+    let rows: Vec<(String, &str, String)> = vec![
+        ("Damage / hits / crit / CA".into(), "Exact",
+         "Counted directly from applied magnitudes on damage rows (NW Hub rules).".into()),
+        ("Healing / shielding / taken".into(), "Exact",
+         "Summed from HitPoints / Shield / counted-damage rows as recorded.".into()),
+        ("Combat DPS".into(), "Derived",
+         "Damage divided by the player's in-combat encounter time (span fallback on dummy-only logs).".into()),
+        ("Encounters".into(), "Derived",
+         "Counted-damage activity split on a 5s idle gap; boss from Boss target IDs.".into()),
+        ("Kill / Wipe outcome".into(), "Inferred",
+         "From Kill-flag events in [start, end+5s]; the log has no encounter-end record.".into()),
+        ("Rotation casts".into(), rotation_state,
+         format!("{markers} explicit resource-spend cast markers recorded; {cast_acts} of {total_acts} activations are cast-flagged, the rest grouped from hits within 1s.")),
+        ("Class".into(), "Inferred",
+         "Signature-power evidence per player; class/role are not in the log.".into()),
+        ("Power categories".into(), if unknown > 0 { "Partial" } else { "Derived" },
+         format!("{coverage:.1}% of counted hits map to a known category; {unknown} hits unmapped (listed in Diagnostics).")),
+        ("Debuff windows / glow".into(), "Inferred",
+         "Multiplier-vs-baseline approximation; debuffs are not in the log.".into()),
+        ("Cooldown efficiency".into(), "Inferred",
+         "Interval statistics vs an assumed cooldown; cooldowns are not in the log.".into()),
+        ("Focus / window rescope".into(), if caps { "Partial" } else { "Exact" },
+         if caps { "A per-player event cap overflowed; oldest events drained (counts shown per player), archived aggregates stay exact.".into() }
+         else { "Timestamped events retained; rescopes recompute exactly.".into() }),
+        ("Boss HP %".into(), "Unknown",
+         "Boss health is not in the log; never shown.".into()),
+    ];
+    let parts: Vec<String> = rows.iter().map(|(m, st, why)| format!(
+        "{{\"metric\":\"{}\",\"state\":\"{}\",\"why\":\"{}\"}}",
+        json_esc(m), st, json_esc(why))).collect();
+    format!("[{}]", parts.join(","))
+}
+
+/// Dual-engine verification as JSON for snapshot/diagnostics.
+pub fn verification_json(agg: &Aggregator) -> String {
+    let v = agg.verify();
+    let mm: Vec<String> = v.mismatches.iter()
+        .map(|m| format!("\"{}\"", json_esc(m))).collect();
+    format!("{{\"ok\":{},\"checks\":{},\"mismatches\":[{}]}}",
+        v.ok, v.checks, mm.join(","))
+}
+
 pub fn diagnostics_detail_json(agg: &Aggregator) -> String {
     // Unmapped powers: category Unknown, aggregated across players.
     let mut unmapped: HashMap<String, (u64, f64)> = HashMap::new();
@@ -2417,8 +2617,9 @@ pub fn diagnostics_detail_json(agg: &Aggregator) -> String {
             json_esc(&p.name), json_esc(&p.handle),
             powerdb::class_for_powers(&powers), ev_json)
     }).collect::<Vec<_>>().join(",");
-    format!("{{\"unmapped_powers\":[{}],\"targets\":[{}],\"unmapped_target_count\":{},\"pet_attribution\":[{}],\"class_detection\":[{}]}}",
-        unmapped_json, targets_json, unmapped_targets, pets_json, class_json)
+    format!("{{\"unmapped_powers\":[{}],\"targets\":[{}],\"unmapped_target_count\":{},\"pet_attribution\":[{}],\"class_detection\":[{}],\"evidence\":{},\"verification\":{}}}",
+        unmapped_json, targets_json, unmapped_targets, pets_json, class_json,
+        evidence_json(agg), verification_json(agg))
 }
 pub fn diagnostics_bundle_json(agg: &Aggregator) -> String {
     format!(

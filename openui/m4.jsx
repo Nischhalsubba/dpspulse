@@ -394,7 +394,7 @@ function normPlayer(p, detail) {
     activations: A(p.activations).map(a => ({
       t_rel: n(a.t_rel), power: s(a.power), category: s(a.category) || "Unknown",
       damage: n(a.damage), base: n(a.base), crit: !!a.crit, flank: !!a.flank, deflected: !!a.deflected,
-      hits: n(a.hits) || 1, dot: !!a.dot,
+      hits: n(a.hits), dot: !!a.dot, cast: !!a.cast, resource: n(a.resource),
     })),
     incoming_timeline: A(p.incoming_timeline).map(n),
     raw_hits: A(p.raw_hits).map(h => ({ t_rel: n(h.t_rel), power: s(h.power), target: s(h.target),
@@ -403,6 +403,7 @@ function normPlayer(p, detail) {
     shield_events: A(p.shield_events).map(e => ({ t_rel: n(e.t_rel), power: s(e.power), amount: n(e.amount) })),
     taken_events: A(p.taken_events).map(e => ({ t_rel: n(e.t_rel), source: s(e.source),
       power: s(e.power), type: s(e.type), amount: n(e.amount) })),
+    cast_markers: n(p.cast_markers),
     rescope_exact: p.rescope_exact !== false,
     dropped_events: O(p.dropped_events),
   };
@@ -447,6 +448,8 @@ function normalize(snap) {
     dropped_samples: A(d.dropped_samples).map(s),
     unknown_powers: A(d.unknown_powers).map(u => ({ name: s(u.name), hits: n(u.hits) })),
     pet_attribution: A(d.pet_attribution).map(u => ({ owner: s(u.owner), pet: s(u.pet), damage: n(u.damage), hits: n(u.hits) })),
+    evidence: A(d.evidence).map(e => ({ metric: s(e.metric), state: s(e.state), why: s(e.why) })),
+    verification: O(d.verification),
     parse_health: O(snap.parse_health),
     encounter: O(snap.encounter),
   };
@@ -1313,9 +1316,10 @@ function App() {
         { label: "🔵 CA casts", values: lanes.map(l => l.ca), kind: "number", fmt: FN },
         { label: "🟡 Crit casts", values: lanes.map(l => l.crit), kind: "number", fmt: FN },
         { label: "⚪ Deflected", values: lanes.map(l => l.defl), kind: "number", fmt: FN },
+        { label: "⌖ Recorded casts", values: lanes.map(l => l.acts.filter(a => a.cast).length), kind: "number", fmt: FN, total: "sum" },
         { label: "Biggest cast", values: lanes.map(l => l.top) },
       ], Math.max(lanes.length, 1), true)], "full")]),
-    ], "Legend: 🔵 Combat Advantage ring · 🟡 Crit ring · ⚪ Deflected (pale) · 🟣 debuff glow (approx) · 🟩 debuff window band (approx — debuffs are not in the log) · bigger icon = more damage");
+    ], "Legend: ⌖ indigo ring = recorded cast (resource-spend marker in log; no ring = grouped from hits) · 🔵 Combat Advantage ring · 🟡 Crit ring · ⚪ Deflected (pale) · 🟣 debuff glow (approx) · 🟩 debuff window band (approx — debuffs are not in the log) · bigger icon = more damage");
   }
 
   // ---------- compare ----------
@@ -1858,6 +1862,19 @@ function App() {
         card("Parse outcome", [donut(["Parsed", "Dropped"],
           [n(data.parse_health.parsed), n(data.parse_health.dropped)], "Lines")], "half"),
       ]),
+      row([card("Why this number? — evidence states", [tbl([
+        { label: "Metric", values: data.evidence.map(e => e.metric), kind: "primary" },
+        { label: "Evidence", values: data.evidence.map(e => e.state), kind: "badge" },
+        { label: "Why", values: data.evidence.map(e => e.why) },
+      ], Math.max(data.evidence.length, 1), true)], "full",
+        "Exact = recorded in the log · Derived = computed from recorded rows · Inferred = heuristic (not in log) · Partial = capped/unmapped · Unknown = not in log, never shown")]),
+      row([card("Dual-engine verifier", [keyVals([
+        ["Status", data.verification.ok ? "✓ shadow engine agrees" : "⚠ MISMATCH — see below"],
+        ["Checks", n(data.verification.checks), FN],
+        ["Mismatches", A(data.verification.mismatches).length, FN],
+        ...A(data.verification.mismatches).map(m => ["Mismatch", s(m)]),
+      ])], "full",
+        "An independent shadow engine re-derives damage/healing totals; any disagreement surfaces here instead of silently publishing")]),
       row([card("Unknown / unmapped powers", [tbl([
         { label: "Power", values: data.unknown_powers.map(u => u.name), kind: "primary" },
         { label: "Hits", values: data.unknown_powers.map(u => u.hits), kind: "number", fmt: FN, total: "sum" },
@@ -1878,6 +1895,15 @@ function App() {
     const kvRows = obj => Object.entries(O(obj)).map(([k, v]) => [k, n(v)]).sort((a, b) => b[1] - a[1]);
     const types = kvRows(data.types), flags = kvRows(data.flags);
     const items = [
+      { id: "evidence", title: "Why this number? — evidence states (" + data.evidence.length + " metrics)",
+        content: uiTable([{ label: "Metric", values: data.evidence.map(e => e.metric) },
+          { label: "Evidence", values: data.evidence.map(e => e.state) },
+          { label: "Why", values: data.evidence.map(e => e.why) }]) },
+      { id: "verifier", title: "Dual-engine verifier — " +
+          (data.verification.ok ? "✓ agrees (" + fmtN(data.verification.checks) + " checks)"
+            : "⚠ " + A(data.verification.mismatches).length + " mismatches"),
+        content: uiTable([{ label: "Mismatch", values:
+          A(data.verification.mismatches).length ? A(data.verification.mismatches).map(s) : ["— none; shadow totals match aggregates"] }]) },
       { id: "dropped", title: "Dropped lines (" + fmtN(data.parse_health.dropped) + ", " + data.dropped_samples.length + " samples)",
         content: uiTable([{ label: "Sample", values: data.dropped_samples.length ? data.dropped_samples : ["— none in snapshot"] }]) },
       { id: "types", title: "Damage types (" + types.length + ")",
@@ -1933,7 +1959,7 @@ function App() {
       span_s: span, combat_time_s: data.combat_time_s, idle_s: data.idle_s,
       dropped_samples: data.dropped_samples, unknown_powers: data.unknown_powers,
       types: data.types, flags: data.flags, pet_attribution: data.pet_attribution,
-      entities: data.entities,
+      entities: data.entities, evidence: data.evidence, verification: data.verification,
       encounters: encounters.map(e => ({ id: e.id, name: e.name, extra: e.extra, class: e.class,
         outcome: e.outcome, player_deaths: e.player_deaths, boss_killed: e.boss_killed,
         targets: e.targets, duration_s: e.duration_s, damage: e.damage })),
@@ -2093,10 +2119,10 @@ function App() {
                   ))}
                   {l.shown.map((a, i) => {
                     const sz = Math.round(16 + 18 * Math.sqrt(a.damage / maxDmg));
-                    const ring = a.deflected ? "#d6d3d1" : a.crit ? "#eab308" : a.flank ? "#3b82f6" : "transparent";
+                    const ring = a.deflected ? "#d6d3d1" : a.crit ? "#eab308" : a.flank ? "#3b82f6" : a.cast ? "#6366f1" : "transparent";
                     const glow = rotShowDebuff && inWindow(a.t_rel, winsFor(l.pl));
                     return (
-                      <span key={i} title={a.power + " · " + l.pl.name + " · " + fmtClock(a.t_rel) + " · " + fmtC(a.damage)}
+                      <span key={i} title={a.power + " · " + l.pl.name + " · " + fmtClock(a.t_rel) + " · " + fmtC(a.damage) + (a.cast ? " · ⌖ recorded cast" : " · grouped from hits")}
                         onMouseEnter={() => setRotHover({ ...a, player: l.pl.name, glow })}
                         onMouseLeave={() => setRotHover(null)}
                         style={{ position: "absolute", left: "calc(" + xPct(a.t_rel) + "% - " + sz / 2 + "px)",
@@ -2122,6 +2148,7 @@ function App() {
               <PowerIcon name={rotHover.power} category={rotHover.category} size={30} />
               <b>{rotHover.power}</b><span style={{ color: muted }}>{rotHover.player} · {fmtClock(rotHover.t_rel)} · {catKey(rotHover.category)}{rotHover.dot ? " · DoT" : ""}</span>
               <span>This cast <b>{fmtC(rotHover.damage)}</b></span>
+              <span>{rotHover.cast ? "⌖ Recorded cast (resource " + fmtN(rotHover.resource) + ")" : "Grouped from hits (no cast marker)"}</span>
               <span>Raw actual/base <b>{fmtC(rotHover.damage)} / {fmtC(rotHover.base)}</b>
                 {rotHover.base ? " (" + (rotHover.damage / rotHover.base).toFixed(2) + "×)" : ""}</span>
               <span>{rotHover.glow ? "🟣 Inside approx debuff window" : "Outside approx debuff window"}</span>

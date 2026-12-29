@@ -201,9 +201,12 @@ fn tail_redacted(path: &std::path::Path, max_lines: usize) -> String {
 }
 fn agg_health(name: &str, agg: &nw_core::Aggregator) -> String {
     // Counts only — never player names/handles or log lines.
-    format!("{name}: parsed={} dropped={} players={} pets={} types={} flags={} archived_encounters={} entities={}",
+    let v = agg.verify();
+    let markers: u64 = agg.players.values().map(|p| p.cast_markers).sum();
+    format!("{name}: parsed={} dropped={} players={} pets={} types={} flags={} archived_encounters={} entities={} cast_markers={} verifier_ok={} verifier_checks={} verifier_mismatches={}",
         agg.parsed, agg.dropped, agg.players.len(), agg.pets.len(), agg.types.len(),
-        agg.flags.len(), agg.archived_encounters.len(), agg.entity_counts.len())
+        agg.flags.len(), agg.archived_encounters.len(), agg.entity_counts.len(),
+        markers, v.ok, v.checks, v.mismatches.len())
 }
 fn diagnostics_text(state: &AppState, app_version: &str) -> String {
     let started = std::time::Instant::now();
