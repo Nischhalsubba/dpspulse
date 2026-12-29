@@ -858,8 +858,8 @@ mod tests {
         // Session-only source: config_text carries no folder/file/path.
         for mode in StartMode::ALL {
             let text = config_text(mode);
-            assert_eq!(text, format!("mode\\t{}\nconfig-v2", mode.as_str()));
-            assert!(!text.contains("folder") && !text.contains("file\\t")
+            assert_eq!(text, format!("mode\t{}\nconfig-v2", mode.as_str()));
+            assert!(!text.contains("folder") && !text.contains("file\t")
                 && !text.contains("GameClient") && !text.contains("combatlog"),
                 "{text}");
             assert_eq!(parse_config_mode(&text), mode);
@@ -867,16 +867,16 @@ mod tests {
         // Legacy config with a remembered folder: mode still read,
         // folder line ignored (load_mode never returns a source).
         assert_eq!(
-            parse_config_mode("folder\\tC:\\Games\\GameClient\nmode\\tlast-fight\nconfig-v2"),
+            parse_config_mode("folder\tC:\\Games\\GameClient\nmode\tlast-fight\nconfig-v2"),
             StartMode::LastFightOnly
         );
         // No config-v2 (or no mode line): default existing, never empty History.
         assert_eq!(
-            parse_config_mode("folder\\tC:\\Games\nmode\\tlive"),
+            parse_config_mode("folder\tC:\\Games\nmode\tlive"),
             StartMode::ParseExistingThenLive
         );
         assert_eq!(
-            parse_config_mode("folder\\tC:\\Games"),
+            parse_config_mode("folder\tC:\\Games"),
             StartMode::ParseExistingThenLive
         );
         assert_eq!(parse_config_mode(""), StartMode::ParseExistingThenLive);
