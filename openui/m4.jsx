@@ -676,7 +676,14 @@ function App() {
   // the Tauri shell supplies it async via invoke("bootstrap").
   const [liveUrl, setLiveUrl] = React.useState(initialLiveUrl);
   const [sessionMode, setSessionMode] = React.useState(initialLiveUrl ? "live" : "history");
-  const lightSnap = sessionMode === "live" ? (liveSnap || historySnap) : (historySnap || liveSnap);
+  // Data-aware fallback: an empty snapshot object is truthy and used to
+  // hide real data in the other session (0/0 regression 2026-12-29).
+  const snapHasData = sn => A(O(O(sn).detail).players).length > 0 ||
+    A(O(O(sn).detail).encounters).length > 0;
+  const primarySnap = sessionMode === "live" ? liveSnap : historySnap;
+  const secondarySnap = sessionMode === "live" ? historySnap : liveSnap;
+  const lightSnap = snapHasData(primarySnap) ? primarySnap
+    : (snapHasData(secondarySnap) ? secondarySnap : (primarySnap || secondarySnap));
   const [wantDetail, setWantDetail] = React.useState(false);
   const snap = (wantDetail && detailSnap && detailSnap.session === sessionMode)
     ? detailSnap.snap : lightSnap;
@@ -820,6 +827,14 @@ function App() {
   // WebSocket (web sync only). Identical payload shape.
   const applySnapshot = m => {
     if (!m || m.type !== "snapshot") return;
+    // Seq guard: a stale Bootstrap snapshot (generated before/during a
+    // Past parse, applied after a poll delivered final Past) must never
+    // regress curHist/curGen/sent* — that deadlocked Past empty forever
+    // (2026-12-29 regression). Snapshots carry monotonic seq.
+    if (typeof m.seq === "number") {
+      if (m.seq <= (ipcRef.current.lastSeq || 0)) return;
+      ipcRef.current.lastSeq = m.seq;
+    }
     ipcRef.current.gotData = true;
     if (m.fingerprint) ipcRef.current.fp = String(m.fingerprint);
     if (typeof m.history_lines === "number") ipcRef.current.curHist = m.history_lines;
@@ -901,10 +916,12 @@ function App() {
       const info = tauriInfoOf(res);
       if (info.cancelled) { setStatus("Open Past Log cancelled."); return; }
       pastUploadedRef.current = false; // watched natively: mirror IPC Past
-      ipcRef.current.sentHist = -2; ipcRef.current.sentGen = -2; ipcRef.current.fp = "";
       setHistorySnap(null); setDetailSnap(null); setErrorBanner("");
       setNativeParse({ pct: 0, file: "", lines: 0 }); // instant feedback, socket refines
       applyTauriInfo(info, { toLive: false });
+      // Reset AFTER Bootstrap apply: its old/empty Past must not mark
+      // sent or start the includePast throttle (empty Past for 5s bug).
+      ipcRef.current.sentHist = -2; ipcRef.current.sentGen = -2; ipcRef.current.fp = "";
       setSessionMode("history");
       if (!info.status) setStatus("🕘 Past Log opened natively — watched, new lines update it live.");
     }).catch(e => { setNativeParse(null); setErrorBanner("Open Past Log failed — " +
@@ -3145,7 +3162,8 @@ function App() {
               {snap && sessionMode === "history" && (
                 <button className="dps-pill" title="Clear the uploaded Past Log" aria-label="Clear Past Log"
                   style={{ ...actionBtn, width: "100%", marginTop: 8 }}
-                  onClick={() => { pastUploadedRef.current = false; setHistorySnap(null); setFileName(""); resetViews();
+                  onClick={() => { pastUploadedRef.current = false; setHistorySnap(null); setFileName("");
+                    ipcRef.current.sentHist = -2; ipcRef.current.sentGen = -2; ipcRef.current.fp = ""; resetViews();
                     setStatus("Drop a combat log to parse it locally."); setSettingsOpen(false); }}>
                   Clear Past Log</button>)}
               <div style={{ borderTop: "1px solid " + line, marginTop: 10, paddingTop: 10,
@@ -3247,6 +3265,20 @@ function App() {
               : "Keep companion.exe running and allow Local Network if your browser asks. As soon as combat lines arrive, your Home dashboard appears here automatically.",
             pill("? Take the 30-second tour", false, () => setTourStep(0), { key: "live-tour" }))}</div>}
         {snap && pct !== null && <div style={{ margin: "12px 0" }}>{progressBar(pct, "Parsing new log…")}</div>}
+        {isTauri && snap && !players.length && !nativeParse && (
+          <div role="status" style={{ border: "1px solid " + line, borderRadius: 16,
+            padding: "20px 24px", margin: "12px 0", background: surface }}>
+            <div style={{ fontSize: 17, fontWeight: 700 }}>No combat data yet — check the log source</div>
+            <div style={{ fontSize: 13, color: muted, margin: "8px 0 16px", lineHeight: 1.65 }}>
+              {tauriInfo.scanStatus || status}
+              <br />In game type <code>/combatlog 1</code> and fight, or pick the folder / a Past Log manually.
+            </div>
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+              {blackBtn("🔍 Rescan for log folder", rescanLogFolder, { key: "src-rescan" })}
+              {pill("📁 Choose log folder…", false, chooseLogFolder, { key: "src-folder" })}
+              {pill("📂 Open Past Log…", false, openPastLog, { key: "src-past" })}
+            </div>
+          </div>)}
         {nativeParse && (
           <div role="status" style={{ border: "1px solid " + line, borderRadius: 16, padding: "16px 20px", margin: "12px 0", background: surface }}>
             <div style={{ fontWeight: 700, marginBottom: 8 }}>Parsing Past Log in the background{nativeParse.file ? " — " + nativeParse.file : ""}</div>

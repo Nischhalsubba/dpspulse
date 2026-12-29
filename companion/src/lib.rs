@@ -583,7 +583,13 @@ fn child_dir_ci(parent: &Path, want: &str) -> Option<PathBuf> {
 pub fn resolve_log_folder(folder: &Path) -> PathBuf {
     if !log_files(folder).is_empty() { return folder.to_path_buf(); }
     for rel in [&["GameClient"][..], &["logs", "GameClient"][..],
-                &["Live", "logs", "GameClient"][..], &["logs"][..], &["Live", "logs"][..]] {
+                &["Live", "logs", "GameClient"][..], &["logs"][..], &["Live", "logs"][..],
+                // Steam installs nest Cryptic Studios between common/ and
+                // Neverwinter (user's real path, 2026-12-29 regression):
+                // ...\steamapps\common\Cryptic Studios\Neverwinter\Live\...
+                &["Cryptic Studios", "Neverwinter", "Live", "logs", "GameClient"][..],
+                &["Neverwinter", "Live", "logs", "GameClient"][..],
+                &["Cryptic Studios", "Neverwinter"][..]] {
         let mut cur = folder.to_path_buf(); let mut ok = true;
         for part in rel { match child_dir_ci(&cur, part) { Some(d) => cur = d, None => { ok = false; break; } } }
         if ok && !log_files(&cur).is_empty() { return cur; }
@@ -717,6 +723,9 @@ pub fn common_log_candidates(env: &[(&str, &str)], drives: &[char]) -> Vec<PathB
         format!(r"{pf86}\Neverwinter"),
         format!(r"{pf}\Steam\steamapps\common\Neverwinter"),
         format!(r"{pf86}\Steam\steamapps\common\Neverwinter"),
+        // Real Steam layout (verified on user's PC): Cryptic Studios level.
+        format!(r"{pf}\Steam\steamapps\common\Cryptic Studios\Neverwinter"),
+        format!(r"{pf86}\Steam\steamapps\common\Cryptic Studios\Neverwinter"),
         format!(r"{pf}\Epic Games\Neverwinter"),
         format!(r"{pf86}\Epic Games\Neverwinter"),
         format!(r"{pf}\Arc\Neverwinter"),
@@ -735,6 +744,8 @@ pub fn common_log_candidates(env: &[(&str, &str)], drives: &[char]) -> Vec<PathB
         roots.push(format!(r"{d}:\Games\Cryptic Studios\Neverwinter"));
         roots.push(format!(r"{d}:\SteamLibrary\steamapps\common\Neverwinter"));
         roots.push(format!(r"{d}:\Steam\steamapps\common\Neverwinter"));
+        roots.push(format!(r"{d}:\SteamLibrary\steamapps\common\Cryptic Studios\Neverwinter"));
+        roots.push(format!(r"{d}:\Steam\steamapps\common\Cryptic Studios\Neverwinter"));
         roots.push(format!(r"{d}:\Epic Games\Neverwinter"));
     }
     let mut seen: Vec<String> = Vec::new();
@@ -783,7 +794,8 @@ pub fn log_candidates_from_exe_path(exe: &str) -> Vec<PathBuf> {
 pub fn parse_reg_install_locations(text: &str) -> Vec<String> {
     let mut out = Vec::new();
     for line in text.lines() {
-        let Some((name, rest)) = line.split_once("REG_SZ") else { continue };
+        let Some((name, rest)) = line.split_once("REG_SZ")
+            .or_else(|| line.split_once("REG_EXPAND_SZ")) else { continue };
         let name = name.trim();
         if !["InstallLocation", "InstallDir", "InstallPath", "Install_Dir"]
             .iter().any(|n| name.eq_ignore_ascii_case(n)) { continue; }
@@ -911,6 +923,8 @@ pub fn auto_scan_log_folder() -> ScanResult {
                 for lib in parse_steam_library_paths(&text) {
                     common.push(PathBuf::from(
                         format!(r"{lib}\steamapps\common\Neverwinter")));
+                    common.push(PathBuf::from(
+                        format!(r"{lib}\steamapps\common\Cryptic Studios\Neverwinter")));
                 }
             }
         }
@@ -918,17 +932,22 @@ pub fn auto_scan_log_folder() -> ScanResult {
 
     #[cfg(windows)]
     {
-        let wait = deadline.saturating_duration_since(Instant::now());
+        // Cap probe waits so slow PowerShell/reg can never starve the
+        // cheap filesystem scan below (2026-12-29 regression).
+        let probe_deadline = started + Duration::from_millis(1800);
+        let wait = probe_deadline.saturating_duration_since(Instant::now());
         if let Ok(c) = proc_rx.recv_timeout(wait) {
             candidates.extend(c.into_iter().map(|p| (p, "running Neverwinter process")));
         }
-        let wait = deadline.saturating_duration_since(Instant::now());
+        let wait = probe_deadline.saturating_duration_since(Instant::now());
         if let Ok(c) = reg_rx.recv_timeout(wait) {
             candidates.extend(c.into_iter().map(|p| (p, "registry")));
         }
     }
     candidates.extend(common.into_iter().map(|p| (p, "common install paths")));
-    scan_ranked(candidates, deadline, started)
+    // Filesystem ranking always gets its own budget after probes.
+    let scan_deadline = deadline.max(Instant::now() + Duration::from_millis(1200));
+    scan_ranked(candidates, scan_deadline, started)
 }
 
 fn file_name(p: &Path) -> String {
@@ -1047,6 +1066,8 @@ pub fn parse_existing_into_history_stoppable(path: &Path, sh: &Shared, mode: Sta
     }
     let cancelled = |sh: &Shared| sh.parse_cancel.load(Ordering::SeqCst)
         || stop.map(|f| f.load(Ordering::SeqCst)).unwrap_or(false);
+    // Empty history must not embed as authoritative past:{} while parsing.
+    sh.past_watching.store(false, Ordering::Relaxed);
     *sh.history.lock().unwrap() = Aggregator::new();
     sh.history_lines.store(0, Ordering::Relaxed);
     // Byte limit captured BEFORE parsing: lines the game appends while we
@@ -1691,6 +1712,21 @@ mod tests {
     }
 
     #[test]
+    fn scan_finds_steam_cryptic_studios_nested_install() {
+        // Regression 2026-12-29: user's real Steam path nests
+        // Cryptic Studios between steamapps/common and Neverwinter;
+        // autoscan missed it and Live showed nothing.
+        let root = temp_root("steam-cryptic");
+        let common = root.join("Steam").join("steamapps").join("common");
+        let install = common.join("Cryptic Studios").join("Neverwinter");
+        let gc = make_install(&install, "combatlog_2026-12-29_00-00-00.log");
+        // Candidate as generated (install root) and as ancestor (common).
+        assert_eq!(rank_log_candidates(vec![install.clone()]), vec![gc.clone()]);
+        assert_eq!(rank_log_candidates(vec![common]), vec![gc]);
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
     fn common_candidates_pure_generation() {
         let env = [("PUBLIC", r"C:\Users\Public"),
                    ("ProgramFiles", r"C:\Program Files"),
@@ -1702,6 +1738,7 @@ mod tests {
             r"C:\Users\Public\Games\Cryptic Studios\Neverwinter",
             r"C:\Program Files\Cryptic Studios\Neverwinter",
             r"C:\Program Files (x86)\Steam\steamapps\common\Neverwinter",
+            r"C:\Program Files (x86)\Steam\steamapps\common\Cryptic Studios\Neverwinter",
             r"C:\Program Files\Epic Games\Neverwinter",
             r"C:\Users\bob\Games\Neverwinter",
             r"D:\Neverwinter",
@@ -1711,8 +1748,8 @@ mod tests {
         ] {
             assert!(cands.iter().any(|c| c == want), "missing {want}: {cands:?}");
         }
-        // Deduped, bounded: 12 fixed + 2 user + 2 drives x 6.
-        assert_eq!(cands.len(), 26);
+        // Deduped, bounded: 14 fixed + 2 user + 2 drives x 8.
+        assert_eq!(cands.len(), 32);
         // Defaults kick in when env is empty.
         let defaults: Vec<String> = common_log_candidates(&[], &[])
             .iter().map(|p| p.display().to_string()).collect();

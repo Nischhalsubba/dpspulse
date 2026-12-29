@@ -373,7 +373,7 @@ fn bootstrap_of(state: &AppState) -> Bootstrap {
         parse_file: state.shared.parse_file.lock().unwrap().clone(),
         error: state.shared.error(),
         transport: "tauri-ipc",
-        snapshot: snapshot_detailed_live_json_past_opts(&state.shared, true, false, false),
+        snapshot: snapshot_ipc_json(&state.shared, "none", true, ""),
     }
 }
 
