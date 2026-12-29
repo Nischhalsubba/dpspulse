@@ -137,8 +137,8 @@ const lightTheme = { ...themeBase, page: "#f5f5f7", surface: "#ffffff",
   series5: "#0a84ff", series6: "#ff6b35", series7: "#bf5af2", series8: "#32ade6",
   good: "#047857", goodMark: "#0d9488", warning: "#b45309", info: "#0284c7",
   areaWash: "0.14", areaDot: "0.45",
-  shadow: "0 1px 2px rgba(0,0,0,0.04), 0 12px 32px -12px rgba(0,0,0,0.10)",
-  shadowPop: "0 8px 16px -8px rgba(79,70,229,0.22), 0 16px 40px -12px rgba(15,27,45,0.18)" };
+  shadow: "0 1px 2px rgba(0,0,0,0.03), 0 8px 24px -12px rgba(0,0,0,0.08)",
+  shadowPop: "0 8px 24px -10px rgba(0,0,0,0.16)" };
 const darkTheme = { ...themeBase, page: "#0b1220", surface: "#111a2e",
   surfaceSubtle: "rgba(129,140,248,0.08)", border: "rgba(148,163,184,0.16)", borderStrong: "rgba(148,163,184,0.28)",
   ink: "#f1f5f9", inkSecondary: "rgba(241,245,249,0.82)", inkMuted: "rgba(241,245,249,0.70)",
@@ -748,6 +748,7 @@ function App() {
   const [helpId, setHelpId] = React.useState(null);   // ? help popup id
   const [tourStep, setTourStep] = React.useState(null); // guided tour overlay step | null
   const [settingsOpen, setSettingsOpen] = React.useState(false); // corner Settings menu
+  const [sessionsOpen, setSessionsOpen] = React.useState(false); // live sessions list
   const [textSize, setTextSize] = React.useState(() => lsGet("textSize", "A")); // A | A+ | A++
   const tourAutoRef = React.useRef(false);
   // tauriInfo (log folder) is session-only: auto-scan finds it each launch.
@@ -770,7 +771,7 @@ function App() {
       () => { setTab("players"); setView("rotation"); },
       () => { setMoreTabs(true); setTab("diagnostics"); }];
     const onKey = e => {
-      if (e.key === "Escape") { setSettingsOpen(false); setHelpId(null); setTourStep(null); lsSet("tourSeen", true); return; }
+      if (e.key === "Escape") { setSettingsOpen(false); setSessionsOpen(false); setHelpId(null); setTourStep(null); lsSet("tourSeen", true); return; }
       if ((e.ctrlKey || e.altKey) && !e.metaKey && /^[1-6]$/.test(e.key)) {
         e.preventDefault(); go[+e.key - 1]();
       }
@@ -927,6 +928,33 @@ function App() {
   const setStartupMode = mode => tauriCall("set_startup_mode",
     { mode, startupMode: mode, startup_mode: mode }, { startupMode: mode },
     "Startup mode: " + (STARTUP_MODES.find(([v]) => v === mode) || [])[1]);
+  // Live sessions: Start new session anytime (even mid-fight) — the old
+  // session stays in the list, nothing is deleted. Recording always
+  // continues in the newest session; viewing an old one is read-only.
+  const liveSessions = A(O(liveSnap).sessions);
+  const sessionView = liveSnap && liveSnap.session_view !== undefined
+    ? n(liveSnap.session_view) : Math.max(0, liveSessions.length - 1);
+  const sessionRecording = liveSnap && liveSnap.session_recording !== undefined
+    ? n(liveSnap.session_recording) : Math.max(0, liveSessions.length - 1);
+  const viewingOldSession = liveSessions.length > 1 && sessionView !== sessionRecording;
+  const startNewSession = () => {
+    setSessionsOpen(false); setSessionMode("live"); resetViews();
+    if (isTauri) tauriCall("start_new_session", {}, null,
+      "New session started — old session kept in the Sessions list, nothing deleted.");
+    else if (wsRef.current && wsRef.current.readyState === 1) {
+      wsRef.current.send("session:new");
+      setStatus("New session started — old session kept in the Sessions list, nothing deleted.");
+    }
+  };
+  const viewSession = idx => {
+    setSessionsOpen(false); setSessionMode("live");
+    setEncFilter([]); setEncChecked([]); setPlayerFocus(null); setCompareFocus(null);
+    if (isTauri) tauriCall("view_session", { index: idx }, null,
+      idx === sessionRecording ? "Viewing the recording session."
+        : "Viewing an old session — recording continues in the newest session.");
+    else if (wsRef.current && wsRef.current.readyState === 1)
+      wsRef.current.send(idx === sessionRecording ? "session:view:current" : "session:view:" + idx);
+  };
 
   React.useEffect(() => { // Tauri: bootstrap supplies liveUrl + native settings
     if (!isTauri) return;
@@ -1055,12 +1083,12 @@ function App() {
   // ---------- host chrome (black pills, Inter) ----------
   const ink = dark ? "#f5f5f7" : "#1d1d1f", paper = dark ? "#0b1220" : "#f5f5f7";
   const surface = dark ? "#111a2e" : "#ffffff";
-  const muted = dark ? "rgba(245,245,247,0.72)" : "rgba(29,29,31,0.60)";
-  const line = dark ? "rgba(148,163,184,0.18)" : "rgba(0,0,0,0.08)";
+  const muted = dark ? "rgba(245,245,247,0.72)" : "rgba(60,60,67,0.62)";
+  const line = dark ? "rgba(148,163,184,0.18)" : "rgba(60,60,67,0.12)";
   const accent = dark ? "#a5a3ff" : "#5e5ce6";
   const accentInk = dark ? "#0b1220" : "#ffffff";
   const amber = dark ? "#fbbf24" : "#f59e0b";
-  const subtle = dark ? "rgba(165,163,255,0.12)" : "rgba(94,92,230,0.07)";
+  const subtle = dark ? "rgba(165,163,255,0.12)" : "rgba(94,92,230,0.08)";
   const pill = (label, active, onClick, opts) => (
     <button key={(opts && opts.key) || label} className="dps-pill" onClick={onClick} disabled={opts && opts.disabled}
       title={(opts && opts.title) || label} aria-label={(opts && opts.title) || label}
@@ -1068,7 +1096,7 @@ function App() {
       aria-expanded={opts && opts.expanded !== undefined ? opts.expanded : undefined}
       style={{ background: active ? accent : surface,
         color: active ? accentInk : ink,
-        border: "1px solid " + (active ? accent : line), borderRadius: 8,
+        border: "1px solid " + (active ? accent : line), borderRadius: 10,
         padding: "7px 14px", cursor: opts && opts.disabled ? "default" : "pointer",
         opacity: opts && opts.disabled ? 0.45 : 1, fontFamily: "Inter, sans-serif", fontSize: 14,
         fontWeight: active ? 600 : 500, whiteSpace: "nowrap" }}>{label}</button>
@@ -1076,7 +1104,7 @@ function App() {
   const blackBtn = (label, onClick, opts) => (
     <button key={(opts && opts.key) || label} className="dps-pill" onClick={onClick} disabled={opts && opts.disabled}
       title={(opts && opts.title) || label} aria-label={(opts && opts.title) || label}
-      style={{ background: accent, color: accentInk, border: "1px solid " + accent, borderRadius: 8,
+      style={{ background: accent, color: accentInk, border: "1px solid " + accent, borderRadius: 10,
         padding: "8px 18px", cursor: opts && opts.disabled ? "default" : "pointer",
         opacity: opts && opts.disabled ? 0.45 : 1, fontFamily: "Inter, sans-serif", fontSize: 14,
         fontWeight: 600 }}>{label}</button>
@@ -1098,7 +1126,7 @@ function App() {
       {helpId === id && (
         <span className="dps-help-pop" role="tooltip" style={{ position: "absolute", top: 28, left: 0, zIndex: 60,
           width: 300, maxWidth: "80vw", background: surface, color: ink, border: "1px solid " + line,
-          borderRadius: 12, padding: "16px", boxShadow: "0 12px 36px -10px rgba(0,0,0,.28)",
+          borderRadius: 12, padding: "16px", boxShadow: "0 8px 24px -10px rgba(0,0,0,.20)",
           fontSize: 13, lineHeight: 1.6, textAlign: "left", fontWeight: 400 }}>
           <b style={{ display: "block", fontSize: 14, marginBottom: 4 }}>{title}</b>{body}
           <button className="dps-pill" title="Close help" aria-label="Close help" onClick={() => setHelpId(null)}
@@ -2802,33 +2830,27 @@ function App() {
   const navItem = (label, active, onClick, key, child, shortcut) => {
     const m = s(label).match(/^(\S{1,2})\s{2}(.*)$/);
     return (
-    <button key={key || label} onClick={onClick} className="dps-pill"
+    <button key={key || label} onClick={onClick}
+      className={"dps-navitem" + (active ? " dps-navitem-on" : "")}
       title={s(label).replace(/\s+/g, " ") + (shortcut ? " (Ctrl+" + shortcut + ")" : "")}
       aria-label={s(label).replace(/\s+/g, " ")} aria-current={active ? "page" : undefined}
-      style={{ display: "flex", alignItems: "center", gap: 8, width: "100%", textAlign: "left",
-        background: active ? subtle : "transparent",
-        color: active ? ink : muted,
-        border: "none", borderLeft: "3px solid " + (active ? accent : "transparent"),
-        borderRadius: 8, padding: child ? "8px 12px 8px 40px" : "8px 12px", cursor: "pointer",
-        fontFamily: "Inter, sans-serif", fontSize: child ? 13 : 14,
-        fontWeight: active ? 700 : 500 }}>
+      style={child ? { paddingLeft: 37, fontSize: 13 } : undefined}>
       {m && !child
-        ? <><span aria-hidden="true" style={{ width: 20, flex: "0 0 20px", textAlign: "center",
-            fontSize: 15, lineHeight: 1 }}>{m[1]}</span>{!rail && <span style={{ flex: 1, minWidth: 0 }}>{m[2]}</span>}</>
+        ? <><span aria-hidden="true" className="dps-navicon">{m[1]}</span>{!rail && <span style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{m[2]}</span>}</>
         : !rail && <span style={{ flex: 1, minWidth: 0 }}>{label}</span>}
       {shortcut && !rail && <span className="dps-kbd" aria-hidden="true">Ctrl+{shortcut}</span>}
     </button>); };
   const navGroup = (title, items) => {
     const open = rail || navOpen[title] !== false && (navOpen[title] || title === "Combat");
     return (
-    <div key={title} style={{ marginBottom: 14 }}>
+    <div key={title} style={{ marginBottom: 18 }}>
       {!rail && <button className="dps-navgroup" aria-expanded={!!open}
         title={(open ? "Collapse " : "Expand ") + title} aria-label={(open ? "Collapse " : "Expand ") + title}
         onClick={() => setNavOpen(o => ({ ...o, [title]: !open }))}>
         <span>{title}</span><span aria-hidden="true" style={{ transition: "transform .24s ease",
           transform: open ? "rotate(90deg)" : "none", display: "inline-block" }}>›</span>
       </button>}
-      {open && <div style={{ display: "grid", gap: 2 }}>{items}</div>}
+      {open && <div style={{ display: "grid", gap: 1 }}>{items}</div>}
     </div>); };
   const goHome = () => { setTab("dashboard"); setView("party"); };
   const crumbs = () => {
@@ -2874,7 +2896,7 @@ function App() {
       onClick={closeTour}>
       <div className="dps-help-pop" onClick={e => e.stopPropagation()}
         style={{ width: 520, maxWidth: "94vw", background: surface, color: ink, border: "1px solid " + line,
-          borderRadius: 16, padding: "24px", boxShadow: "0 24px 60px -16px rgba(0,0,0,.45)" }}>
+          borderRadius: 16, padding: "24px", boxShadow: "0 16px 40px -16px rgba(0,0,0,.30)" }}>
         <div style={{ fontSize: 12, fontWeight: 700, letterSpacing: "0.08em", textTransform: "uppercase", color: accent }}>
           Guided tour · {tourStep + 1} / {TOUR.length}</div>
         <div style={{ fontSize: 20, fontWeight: 700, marginTop: 6 }}>{TOUR[tourStep][0]}</div>
@@ -2895,10 +2917,10 @@ function App() {
     </div>
   );
   const leftNavEl = () => (
-    <aside aria-label="Sections" className="dps-sidebar" style={{ width: rail ? 64 : 248, flex: "0 0 " + (rail ? 64 : 248) + "px",
-      borderRight: "1px solid " + line, padding: rail ? "18px 8px" : "18px 12px",
+    <aside aria-label="Sections" className="dps-sidebar" style={{ width: rail ? 60 : 236, flex: "0 0 " + (rail ? 60 : 236) + "px",
+      borderRight: "1px solid " + line, padding: rail ? "16px 8px" : "16px 10px",
       position: "sticky", top: 61, height: "calc(100vh - 61px)", overflowY: "auto",
-      background: dark ? "rgba(17,26,46,.72)" : "rgba(255,255,255,.72)",
+      background: dark ? "rgba(17,26,46,.72)" : "rgba(246,246,248,.82)",
       backdropFilter: "saturate(180%) blur(20px)", WebkitBackdropFilter: "saturate(180%) blur(20px)",
       transition: "width .28s cubic-bezier(.22,1,.36,1), flex-basis .28s cubic-bezier(.22,1,.36,1)" }}>
       {navGroup("Overview", [
@@ -2924,19 +2946,19 @@ function App() {
         ...(isTauri ? [navItem("⇩  Export diagnostics (share)", false, exportDiagnostics, "nav-diagx")] : []),
         navItem("?  Guided tour", false, () => setTourStep(0), "nav-tour"),
       ])}
-      {!rail && snap && <div style={{ marginTop: 10, padding: "10px 12px", fontSize: 12, color: muted, lineHeight: 1.6 }}>
+      {!rail && snap && <div style={{ marginTop: 6, padding: "8px 10px", fontSize: 12, color: muted, lineHeight: 1.6, wordBreak: "break-all" }}>
         {players.length} players · {encounters.length} fights
         {shownName ? <><br />{shownName}</> : null}
       </div>}
     </aside>
   );
 
-  const segBtn = active => ({ padding: "9px 20px", fontSize: 14, fontWeight: 700,
+  const segBtn = active => ({ padding: "8px 18px", fontSize: 14, fontWeight: 700,
     letterSpacing: "0.04em", fontFamily: "Inter, sans-serif", cursor: "pointer", border: "none",
     background: active ? accent : "transparent", color: active ? accentInk : muted,
     transition: "background .24s ease, color .24s ease", whiteSpace: "nowrap" });
-  const actionBtn = { padding: "8px 16px", fontSize: 14, fontWeight: 600,
-    fontFamily: "Inter, sans-serif", cursor: "pointer", borderRadius: 8,
+  const actionBtn = { padding: "7px 14px", fontSize: 14, fontWeight: 600,
+    fontFamily: "Inter, sans-serif", cursor: "pointer", borderRadius: 10,
     border: "1px solid " + line, background: surface, color: ink, whiteSpace: "nowrap" };
   const settingRow = (label, checked, onChange) => (
     <label key={label} style={{ display: "flex", justifyContent: "space-between", alignItems: "center",
@@ -2970,7 +2992,7 @@ function App() {
           </div>
         </div>
         <div role="tablist" aria-label="Source" style={{ display: "flex", border: "1px solid " + line,
-          borderRadius: 8, overflow: "hidden", background: subtle }}>
+          borderRadius: 10, overflow: "hidden", background: subtle }}>
           <button role="tab" aria-selected={sessionMode === "live"} style={{ ...segBtn(sessionMode === "live"),
               opacity: !liveSnap && !liveUrl ? 0.55 : 1 }}
             disabled={!liveSnap && !liveUrl}
@@ -2980,10 +3002,63 @@ function App() {
             title="Uploaded finished log — preserved while Live streams"
             onClick={() => setSessionMode("history")}>🕘 PAST LOG{historySnap ? " (" + A(O(historySnap.detail).encounters).length + ")" : ""}</button>
         </div>
+        {(isTauri || liveUrl) && (
+          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            <button className="dps-pill" onClick={startNewSession}
+              title="Start a new live session from now — graph and numbers start fresh, old session stays in the list, nothing is deleted"
+              aria-label="Start new session"
+              style={{ ...actionBtn, color: accent, borderColor: dark ? "rgba(165,163,255,.4)" : "rgba(94,92,230,.35)", fontWeight: 700 }}>
+              ＋ New session</button>
+            {liveSessions.length > 0 && (
+              <div style={{ position: "relative" }}>
+                <button className="dps-pill" style={actionBtn} aria-haspopup="menu" aria-expanded={sessionsOpen}
+                  title="Live sessions — switch between them, nothing is deleted"
+                  aria-label="Live sessions list"
+                  onClick={() => setSessionsOpen(!sessionsOpen)}>
+                  {(liveSessions[sessionView] && liveSessions[sessionView].label) || "Session 1"}
+                  {viewingOldSession ? " · viewing" : " · recording"} ▾</button>
+                {sessionsOpen && (
+                  <div role="menu" aria-label="Live sessions" className="dps-help-pop"
+                    style={{ position: "absolute", left: 0, top: "calc(100% + 8px)", width: 320,
+                      maxWidth: "86vw", background: surface, color: ink, border: "1px solid " + line,
+                      borderRadius: 14, padding: 8, zIndex: 55,
+                      boxShadow: "0 12px 32px -12px rgba(0,0,0,.22)" }}>
+                    <div style={{ fontSize: 12, fontWeight: 700, letterSpacing: "0.06em",
+                      textTransform: "uppercase", color: muted, padding: "6px 10px 8px" }}>
+                      Live sessions</div>
+                    {[...liveSessions].reverse().map(sess => (
+                      <button key={sess.index} role="menuitem" className="dps-session-row"
+                        title={"View " + sess.label} aria-label={"View " + sess.label}
+                        aria-current={sess.index === sessionView ? "true" : undefined}
+                        onClick={() => viewSession(sess.index)}>
+                        <span aria-hidden="true" style={{ width: 8, height: 8, borderRadius: "50%",
+                          flex: "0 0 8px", background: sess.recording ? "#30d158" : (dark ? "#475569" : "#c7c7cc") }} />
+                        <span style={{ flex: 1, minWidth: 0 }}>
+                          <span style={{ display: "block", fontSize: 14,
+                            fontWeight: sess.index === sessionView ? 700 : 600 }}>
+                            {sess.label}
+                            {sess.recording ? " · recording" : ""}
+                            {sess.index === sessionView && !sess.recording ? " · viewing" : ""}
+                          </span>
+                          <span style={{ display: "block", fontSize: 12, color: muted, marginTop: 1 }}>
+                            {sess.started_unix ? new Date(sess.started_unix * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) + " · " : ""}
+                            {fmtN(sess.encounters)} fights · {fmtN(sess.players)} players · {fmtC(sess.damage)} damage
+                          </span>
+                        </span>
+                        {sess.index === sessionView && <span aria-hidden="true" style={{ color: accent, fontWeight: 700 }}>✓</span>}
+                      </button>))}
+                    <div style={{ fontSize: 12, color: muted, lineHeight: 1.55,
+                      borderTop: "1px solid " + line, marginTop: 6, padding: "9px 10px 4px" }}>
+                      Old sessions stay here — nothing is deleted. Recording always
+                      continues in the newest session, even while you view an old one.
+                    </div>
+                  </div>)}
+              </div>)}
+          </div>)}
         <div title={status + (shownName ? " · " + shownName : "") + (snap ? " · " + fmtN(lines) + " lines · " + fmtN(data.parse_health.parsed) + " parsed, " + fmtN(data.parse_health.dropped) + " dropped" : "")}
           style={{ display: "flex", alignItems: "center", gap: 7, fontSize: 13, fontWeight: 600, color: muted }}>
           <span className="dps-live-dot" style={{ background: sessionMode === "live" ? "#30d158" : "#98989f", animation: sessionMode === "live" ? undefined : "none" }} />
-          {sessionMode === "live" ? "Live" : "Past Log"}
+          {sessionMode === "live" ? (viewingOldSession ? "Viewing old session" : "Live") : "Past Log"}
           {snap && <span style={{ fontWeight: 500 }}>{players.length} players · {encounters.length} fights</span>}
         </div>
         {helpBtn("live-vs-past", "Live or Past Log?",
@@ -3004,7 +3079,7 @@ function App() {
               top: "calc(100% + 8px)", width: isTauri ? 330 : 290, maxHeight: "calc(100vh - 90px)",
               overflowY: "auto", background: surface, color: ink,
               border: "1px solid " + line, borderRadius: 12, padding: 16, zIndex: 50,
-              boxShadow: "0 16px 40px -12px rgba(15,27,45,.28)", fontSize: 14 }}>
+              boxShadow: "0 12px 32px -12px rgba(0,0,0,.20)", fontSize: 14 }}>
               <div style={{ fontWeight: 700, marginBottom: 8 }}>Settings</div>
               {settingRow("Dark theme", dark, e => setMode(e.target.checked ? "dark" : "light"))}
               {settingRow("Fewer sections", fewer, e => { setFewer(e.target.checked); setMoreTabs(false); })}
@@ -3267,8 +3342,8 @@ function App() {
         )}
       </div>
 
-      {snap && activeTab === "dashboard" && homeAlive()}
-      {snap && activeTab === "dashboard" && dashRenderer(dashboardLang(), "dashboard")}
+      {snap && activeTab === "dashboard" && players.length > 0 && homeAlive()}
+      {snap && activeTab === "dashboard" && players.length > 0 && dashRenderer(dashboardLang(), "dashboard")}
       {snap && activeTab === "players" && view === "party" && partyIconTable()}
       {snap && activeTab === "players" && view === "party" && players.length > showRows && (
         <div style={{ textAlign: "center", margin: "12px 0" }}>

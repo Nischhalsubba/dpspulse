@@ -17,9 +17,11 @@
 //!   History live (pause_past / resume catch-up) while Live counts new
 //!   lines only.
 //! - One Shared for the whole process lifetime: restarting the tailer
-//!   (choose_folder / open_past_log / set_mode) preserves Live totals —
-//!   the aggregator is never reset except by reset_live or a NEW
-//!   combatlog_*.log appearing in folder mode (companion behaviour).
+//!   (choose_folder / open_past_log / set_mode) preserves Live totals.
+//!   Sessions are NEVER deleted: start_new_session / reset_live / a
+//!   NEW combatlog_*.log in folder mode archive the previous Live
+//!   session in memory (viewable via view_session) and record into a
+//!   fresh one (companion behaviour).
 
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
@@ -605,7 +607,6 @@ async fn pause_past(state: State<'_, AppState>, paused: bool) -> Result<Bootstra
     Ok(bootstrap_of(&state))
 }
 
-/// Fresh Live recording from now (tailer offset stays at EOF).
 /// Cancel background Past Log parse (checked every chunk).
 #[tauri::command]
 async fn cancel_parse(state: State<'_, AppState>) -> Result<Bootstrap, String> {
@@ -614,10 +615,47 @@ async fn cancel_parse(state: State<'_, AppState>) -> Result<Bootstrap, String> {
     Ok(bootstrap_of(&state))
 }
 
+/// Fresh Live recording from now (tailer offset stays at EOF).
+/// The previous session is ARCHIVED in memory, never deleted —
+/// it stays viewable in the snapshot `sessions` list.
 #[tauri::command]
 async fn reset_live(state: State<'_, AppState>) -> Result<Bootstrap, String> {
     state.shared.reset_session();
-    write_log("Live session reset");
+    write_log("Live session reset (previous session archived in memory, nothing deleted)");
+    Ok(bootstrap_of(&state))
+}
+
+/// Start a new live session anytime: previous session archived in
+/// memory (nothing deleted), view switches to the new recording
+/// session. Empty current session archives nothing.
+#[tauri::command]
+async fn start_new_session(state: State<'_, AppState>) -> Result<Bootstrap, String> {
+    let archived = state.shared.start_new_session();
+    write_log(if archived {
+        "New live session started (previous session archived in memory)"
+    } else {
+        "New live session started (previous session was empty, nothing archived)"
+    });
+    Ok(bootstrap_of(&state))
+}
+
+/// Switch the viewed session. `index` uses the snapshot `sessions`
+/// list semantics (archived first, recording last): None/null or
+/// the recording index views the recording session, a lower index
+/// views that archived session. Recording always continues into
+/// the newest session regardless of the view.
+#[tauri::command]
+async fn view_session(state: State<'_, AppState>, index: Option<usize>)
+    -> Result<Bootstrap, String> {
+    if state.shared.view_session_list_index(index) {
+        write_log(&format!("Viewing session index {index:?} (None/recording = newest)"));
+    } else {
+        // Stale/invalid index: view unchanged, still return Bootstrap
+        // so the UI re-syncs from the snapshot sessions list.
+        write_log(&format!(
+            "view_session ignored: no session at index {index:?} ({} archived + recording)",
+            state.shared.archived_session_count()));
+    }
     Ok(bootstrap_of(&state))
 }
 
@@ -782,6 +820,8 @@ fn main() {
             pause_past,
             cancel_parse,
             reset_live,
+            start_new_session,
+            view_session,
             toggle_overlay,
             open_web_sync,
             choose_log_folder,

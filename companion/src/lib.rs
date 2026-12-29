@@ -7,7 +7,7 @@ use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -52,9 +52,41 @@ impl StartMode {
         Self::ParseExistingThenLive, Self::LastFightOnly];
 }
 
+fn now_unix() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs()).unwrap_or(0)
+}
+
+/// One archived (previous) live session, kept in memory forever:
+/// starting a new session NEVER deletes the old one. Metadata is
+/// cached at archive time so the sessions list never has to
+/// re-aggregate (encounters()/damage) for old sessions.
+pub struct ArchivedSession {
+    pub agg: Aggregator,
+    pub started_unix: u64,
+    pub parsed: u64,
+    pub players: usize,
+    pub encounters: usize,
+    pub damage: f64,
+}
+
 // ---------- shared state ----------
 pub struct Shared {
+    /// RECORDING session (newest): live lines always feed here,
+    /// regardless of which session is being viewed.
     pub agg: Mutex<Aggregator>,
+    /// Previous live sessions, oldest first. Nothing is ever deleted:
+    /// start_new_session/reset/new-log-file/truncation archive the
+    /// recording session here and start a fresh one.
+    pub archived_sessions: Mutex<Vec<ArchivedSession>>,
+    /// When the recording session started (unix seconds).
+    pub session_started_unix: AtomicU64,
+    /// Viewed session: usize::MAX = recording session, else index
+    /// into archived_sessions. Viewing never affects recording.
+    pub view_session: AtomicUsize,
+    /// Bumped on every session start/view change so the change
+    /// fingerprint (and therefore WS/IPC sends) always moves.
+    pub session_generation: AtomicU64,
     pub seq: AtomicU64,
     pub lines_recent: Mutex<Vec<(Instant, u64)>>, // for lines/sec
     pub log_file: Mutex<String>,
@@ -105,7 +137,12 @@ pub struct Shared {
 }
 impl Shared {
     pub fn new() -> Arc<Self> {
-        Arc::new(Self { agg: Mutex::new(Aggregator::new()), seq: AtomicU64::new(0),
+        Arc::new(Self { agg: Mutex::new(Aggregator::new()),
+            archived_sessions: Mutex::new(Vec::new()),
+            session_started_unix: AtomicU64::new(now_unix()),
+            view_session: AtomicUsize::new(usize::MAX),
+            session_generation: AtomicU64::new(0),
+            seq: AtomicU64::new(0),
             lines_recent: Mutex::new(Vec::new()), log_file: Mutex::new(String::new()), clients: AtomicU64::new(0), lines_total: AtomicU64::new(0),
             status: Mutex::new("Waiting for new log — type /combatlog 1 in game".into()), last_line_unix: AtomicU64::new(0), focus_requested: AtomicBool::new(false),
             history: Mutex::new(Aggregator::new()), history_label: Mutex::new(String::new()),
@@ -200,7 +237,24 @@ impl Shared {
     /// moves (or 5s heartbeat / detail due) — idle app = zero payload,
     /// zero React re-render. Parse progress included (1% steps).
     pub fn change_fingerprint(&self) -> u64 {
-        let mut h = self.lines_total.load(Ordering::Relaxed)
+        // Session identity always participates: start/view changes
+        // force a send even when no new lines arrived.
+        let view = self.view_session.load(Ordering::Relaxed);
+        // Viewing an archived session: its data is static, so do NOT
+        // hash lines_total — recording continuing into the newest
+        // session must not resend the viewed snapshot every 500ms.
+        // The archived session's parsed count stands in for it.
+        let live_part = if view == usize::MAX {
+            self.lines_total.load(Ordering::Relaxed)
+        } else {
+            self.archived_sessions.lock().unwrap().get(view)
+                .map(|a| a.parsed.wrapping_mul(0x9e3779b97f4a7c15) ^ 0x6172636869766564)
+                .unwrap_or(0x6172636869766564)
+        };
+        let mut h = live_part
+            ^ (view as u64).wrapping_mul(0x2545f4914f6cdd1d)
+            ^ self.session_generation.load(Ordering::Relaxed)
+                .wrapping_mul(0x9fb21c651e98df25)
             ^ self.history_lines.load(Ordering::Relaxed).wrapping_mul(0x9e3779b97f4a7c15)
             ^ self.past_updates.load(Ordering::Relaxed).wrapping_mul(0xbf58476d1ce4e5b9);
         if self.parse_active.load(Ordering::Relaxed) {
@@ -261,13 +315,95 @@ impl Shared {
     }
     pub fn clear_error(&self) { self.error.lock().unwrap().clear(); }
     pub fn error(&self) -> String { self.error.lock().unwrap().clone() }
-    /// Reset encounter/session aggregates. Tailer offset stays at EOF, so only
-    /// lines appended after the reset are counted — a fresh recording.
-    pub fn reset_session(&self) {
-        *self.agg.lock().unwrap() = Aggregator::new();
-        self.lines_total.store(0, Ordering::SeqCst);
+    /// Start a NEW live session right now. The previous recording
+    /// session is archived in memory (never deleted) when it holds
+    /// any lines; an empty current session archives nothing and just
+    /// refreshes its start time (no empty old session). The view
+    /// switches to the new recording session. Recording always feeds
+    /// the newest session, whichever session is being viewed.
+    /// Returns true when a previous session was archived.
+    pub fn start_new_session(&self) -> bool {
+        let now = now_unix();
+        let (archived, kept) = {
+            // Lock order: archived_sessions before agg (snapshot
+            // phases follow the same order; never the reverse).
+            let mut sessions = self.archived_sessions.lock().unwrap();
+            let mut agg = self.agg.lock().unwrap();
+            let archived = if agg.parsed + agg.dropped > 0 {
+                let old = std::mem::replace(&mut *agg, Aggregator::new());
+                sessions.push(ArchivedSession {
+                    parsed: old.parsed,
+                    players: old.players.len(),
+                    encounters: old.encounters().len(),
+                    damage: old.players.values().map(|p| p.damage).sum(),
+                    started_unix: self.session_started_unix.load(Ordering::Relaxed),
+                    agg: old,
+                });
+                true
+            } else { false };
+            (archived, sessions.len())
+        };
+        self.session_started_unix.store(now, Ordering::SeqCst);
+        self.view_session.store(usize::MAX, Ordering::SeqCst);
+        self.session_generation.fetch_add(1, Ordering::SeqCst);
         self.lines_recent.lock().unwrap().clear();
-        self.last_line_unix.store(0, Ordering::SeqCst);
+        if archived {
+            self.log_event(format!(
+                "New live session started — previous session archived as Session {kept} ({kept} old session(s) kept in memory, nothing deleted)"));
+        } else {
+            self.log_event("New live session started — previous session was empty, nothing archived".to_string());
+        }
+        archived
+    }
+    /// Switch the VIEWED session: None = recording (newest) session,
+    /// Some(i) = archived session i (0 = oldest). Recording is
+    /// unaffected. Invalid index = no change. Returns validity.
+    pub fn view_session(&self, index: Option<usize>) -> bool {
+        let view = match index {
+            None => usize::MAX,
+            Some(i) if i < self.archived_sessions.lock().unwrap().len() => i,
+            Some(_) => return false,
+        };
+        self.view_session.store(view, Ordering::SeqCst);
+        // Always bump: even re-selecting the same session must force
+        // the next WS/IPC send.
+        self.session_generation.fetch_add(1, Ordering::SeqCst);
+        if view == usize::MAX {
+            self.log_event("Viewing recording session (newest)".to_string());
+        } else {
+            self.log_event(format!("Viewing archived Session {} (recording continues into the newest session)", view + 1));
+        }
+        true
+    }
+    /// view_session by SESSIONS-LIST index (the snapshot `sessions`
+    /// array: archived first, recording last): None or the recording
+    /// index (= archived count) views the recording session, any
+    /// lower index views that archived session. This is the index
+    /// semantics of the WS `session:view:<n>` message and the Tauri
+    /// `view_session` command.
+    pub fn view_session_list_index(&self, index: Option<usize>) -> bool {
+        match index {
+            None => self.view_session(None),
+            Some(i) => {
+                let recording = self.archived_sessions.lock().unwrap().len();
+                if i == recording { self.view_session(None) }
+                else if i < recording { self.view_session(Some(i)) }
+                else { false }
+            }
+        }
+    }
+    /// Number of archived (previous) sessions kept in memory.
+    pub fn archived_session_count(&self) -> usize {
+        self.archived_sessions.lock().unwrap().len()
+    }
+    /// Reset = start a fresh recording session, but the old session
+    /// is ARCHIVED, never deleted (new log file / truncation / GUI
+    /// reset all keep it viewable). lines_total stays cumulative
+    /// across sessions; only the lines/sec window clears. Tailer
+    /// offset stays at EOF, so only lines appended after the reset
+    /// count into the new session.
+    pub fn reset_session(&self) {
+        self.start_new_session();
     }
 }
 
@@ -290,9 +426,57 @@ pub fn snapshot_detailed_live_json_past(sh: &Shared, include_past: bool) -> Stri
 /// session every 5s (detail/compare/rotation views).
 pub fn snapshot_detailed_live_json_past_opts(sh: &Shared, include_past: bool, live_events: bool, past_events: bool) -> String {
     let seq = sh.seq.fetch_add(1, Ordering::SeqCst) + 1;
-    let agg = sh.agg.lock().unwrap();
-    let mut j = nw_core::snapshot_detailed_json_opts(&agg, seq, sh.lines_per_sec(), live_events);
-    drop(agg);
+    // Top-level detail = the VIEWED session (archived if viewing an
+    // old session, else the recording session). `sessions` lists
+    // archived sessions first, recording last; index = position in
+    // that list, session_view = viewed index, session_recording =
+    // recording index (= archived count). Phased locking: archived
+    // detail is generated WITHOUT holding the recording agg lock, so
+    // recording into the newest session never stalls while an old
+    // session is viewed. A session start landing mid-snapshot is
+    // corrected by the next send (generation moves the fingerprint).
+    let view = sh.view_session.load(Ordering::Relaxed);
+    let (archived_meta, archived_detail) = {
+        let sessions = sh.archived_sessions.lock().unwrap();
+        let meta: Vec<(u64, u64, usize, usize, f64)> = sessions.iter()
+            .map(|a| (a.started_unix, a.parsed, a.players, a.encounters, a.damage))
+            .collect();
+        // Archived detail is static: lines_per_sec 0, like Past Log.
+        let detail = if view != usize::MAX {
+            sessions.get(view).map(|a|
+                nw_core::snapshot_detailed_json_opts(&a.agg, seq, 0.0, live_events))
+        } else { None };
+        (meta, detail)
+    };
+    let recording_index = archived_meta.len();
+    let viewing_archived = archived_detail.is_some();
+    let (mut j, rec_parsed, rec_players, rec_encounters, rec_damage) = {
+        let agg = sh.agg.lock().unwrap();
+        let detail = match archived_detail {
+            Some(d) => d,
+            None => nw_core::snapshot_detailed_json_opts(
+                &agg, seq, sh.lines_per_sec(), live_events),
+        };
+        (detail, agg.parsed, agg.players.len(), agg.encounters().len(),
+         agg.players.values().map(|p| p.damage).sum::<f64>())
+    };
+    let session_view = if viewing_archived { view } else { recording_index };
+    let mut sessions_json = String::new();
+    for (i, (started, parsed, players, encounters, damage)) in
+        archived_meta.iter().enumerate() {
+        if i > 0 { sessions_json.push(','); }
+        sessions_json.push_str(&format!(
+            "{{\"index\":{},\"label\":\"Session {}\",\"started_unix\":{},\"parsed\":{},\"players\":{},\"encounters\":{},\"damage\":{:.0},\"recording\":false,\"viewing\":{}}}",
+            i, i + 1, started, parsed, players, encounters, damage,
+            viewing_archived && view == i));
+    }
+    if recording_index > 0 { sessions_json.push(','); }
+    sessions_json.push_str(&format!(
+        "{{\"index\":{},\"label\":\"Session {}\",\"started_unix\":{},\"parsed\":{},\"players\":{},\"encounters\":{},\"damage\":{:.0},\"recording\":true,\"viewing\":{}}}",
+        recording_index, recording_index + 1,
+        sh.session_started_unix.load(Ordering::Relaxed),
+        rec_parsed, rec_players, rec_encounters, rec_damage,
+        !viewing_archived));
     j.pop(); // closing brace
     j.push_str(&format!(
         ",\"log_file\":\"{}\",\"live_status\":\"{}\",\"last_line_unix\":{},\
@@ -300,7 +484,8 @@ pub fn snapshot_detailed_live_json_past_opts(sh: &Shared, include_past: bool, li
          \"past_file\":\"{}\",\"past_status\":\"{}\",\"history_label\":\"{}\",\
          \"parse_active\":{},\"parse_pct\":{:.1},\"parse_lines\":{},\
          \"parse_done_bytes\":{},\"parse_total_bytes\":{},\"parse_file\":\"{}\",\
-         \"source_error\":\"{}\",\"past_generation\":{},\"history_lines\":{},\"live_lines_total\":{}",
+         \"source_error\":\"{}\",\"past_generation\":{},\"history_lines\":{},\"live_lines_total\":{},\
+         \"sessions\":[{}],\"session_view\":{},\"session_recording\":{}",
         esc(&sh.log_file.lock().unwrap()), esc(&sh.status()),
         sh.last_line_unix.load(Ordering::SeqCst),
         sh.past_watching.load(Ordering::Relaxed),
@@ -315,7 +500,8 @@ pub fn snapshot_detailed_live_json_past_opts(sh: &Shared, include_past: bool, li
         esc(&sh.parse_file.lock().unwrap()),
         esc(&sh.error()), sh.past_generation.load(Ordering::Relaxed),
         sh.history_lines.load(Ordering::Relaxed),
-        sh.lines_total.load(Ordering::Relaxed)));
+        sh.lines_total.load(Ordering::Relaxed),
+        sessions_json, session_view, recording_index));
     if include_past && (sh.past_watching.load(Ordering::Relaxed) || sh.history_lines.load(Ordering::Relaxed) > 0) {
         let hist = sh.history.lock().unwrap();
         let past = nw_core::snapshot_detailed_json_opts(&hist, seq, 0.0, past_events);
@@ -761,7 +947,8 @@ fn log_files(folder: &Path) -> Vec<PathBuf> {
 }
 
 /// Read appended bytes from `path` at `offset`, returning complete lines.
-/// Truncation/replacement: Live session resets (only when `reset_live`);
+/// Truncation/replacement: a fresh Live session starts and the old
+/// one is archived in memory, never deleted (only when `reset_live`);
 /// a truncated Past Log file stops being watched (reopen to reparse —
 /// never silently double-count).
 pub const SKIP_PARTIAL: &str = "\u{1}DPSPULSE_SKIP_TO_NEWLINE";
@@ -985,7 +1172,8 @@ fn eof_partial_at(path: &Path, len: u64) -> String {
 
 /// Tail a specific chosen log file in `mode`. Live always records from
 /// EOF (starts at 0); existing content goes to History per mode, never
-/// into Live totals. Truncation resets the Live session only.
+/// into Live totals. Truncation starts a fresh Live session and
+/// archives the old one in memory (never deleted).
 pub fn tail_file_mode(path: PathBuf, sh: Arc<Shared>, stop: Arc<AtomicBool>, mode: StartMode) {
     sh.log_event(format!("Source file chosen: {} mode={}", file_name(&path), mode.as_str()));
     if !path.is_file() {
@@ -1018,8 +1206,9 @@ pub fn tail_file(path: PathBuf, sh: Arc<Shared>, stop: Arc<AtomicBool>, include_
 /// Watch folder for live recording (100ms poll = auto-switch within 1s):
 /// - Existing latest log: History per `mode`; Live seeks EOF (0 damage
 ///   until new lines arrive) in every mode.
-/// - NEW combatlog_*.log created by /combatlog 1: reset Live session,
-///   byte 0; History is preserved.
+/// - NEW combatlog_*.log created by /combatlog 1: fresh Live session
+///   from byte 0, previous session archived in memory (never
+///   deleted); History is preserved.
 /// - 24h /combatlog 1: same file keeps appending; core segments
 ///   encounters (5s gap) with bounded per-encounter aggregates.
 pub fn tail_folder_mode(folder: PathBuf, sh: Arc<Shared>, stop: Arc<AtomicBool>, mode: StartMode) {
@@ -1055,7 +1244,7 @@ pub fn tail_folder_mode(folder: PathBuf, sh: Arc<Shared>, stop: Arc<AtomicBool>,
             std::fs::metadata(p).and_then(|m| m.modified()).unwrap_or(std::time::SystemTime::UNIX_EPOCH)
         }) {
             let p = (*newest_fresh).clone();
-            sh.reset_session(); // Live only; History preserved
+            sh.reset_session(); // archives old Live session; History preserved
             offset = 0; partial.clear();
             *sh.log_file.lock().unwrap() = p.display().to_string();
             drain(&p, &mut offset, &mut partial, &sh);
@@ -1340,6 +1529,7 @@ fn handle_client(mut s: TcpStream, cfg: &WsConfig, sh: &Shared, stop: &AtomicBoo
     let mut last_detail = Instant::now() - Duration::from_secs(10);
     let mut last_past_send = Instant::now() - Duration::from_secs(10);
     let mut last_fingerprint = u64::MAX; // delta sends only
+    let mut force_send = false; // session start/view: send immediately
     let mut rx: Vec<u8> = Vec::new();
     while !stop.load(Ordering::SeqCst) {
         let mut b = [0u8; 4096];
@@ -1352,6 +1542,35 @@ fn handle_client(mut s: TcpStream, cfg: &WsConfig, sh: &Shared, stop: &AtomicBoo
                 if rx.len() > 65536 { rx.clear(); }
                 if close { break; }
                 for t in texts {
+                    // Session control: start a new session anytime
+                    // (old sessions stay in memory) / switch the
+                    // viewed session. `session:view:<n>` uses the
+                    // snapshot `sessions` list index (recording
+                    // index = view current). Generation bump moves
+                    // the fingerprint; force_send skips the 500ms
+                    // delta gate so the reply is immediate.
+                    match t.trim() {
+                        "session:new" => {
+                            sh.start_new_session();
+                            force_send = true;
+                            continue;
+                        }
+                        "session:view:current" => {
+                            sh.view_session(None);
+                            force_send = true;
+                            continue;
+                        }
+                        msg if msg.starts_with("session:view:") => {
+                            if let Ok(n) = msg["session:view:".len()..]
+                                .trim().parse::<usize>() {
+                                if sh.view_session_list_index(Some(n)) {
+                                    force_send = true;
+                                }
+                            }
+                            continue;
+                        }
+                        _ => {}
+                    }
                     let sub = match t.trim() {
                         "detail:live" => Some("live"),
                         "detail:past" => Some("past"),
@@ -1368,8 +1587,10 @@ fn handle_client(mut s: TcpStream, cfg: &WsConfig, sh: &Shared, stop: &AtomicBoo
         let fingerprint = sh.change_fingerprint();
         let changed = fingerprint != last_fingerprint;
         // Delta: 1Hz only when data moved; 5s heartbeat otherwise.
-        if detail_due || (changed && last_send.elapsed() >= Duration::from_millis(500))
+        if force_send || detail_due
+            || (changed && last_send.elapsed() >= Duration::from_millis(500))
             || last_send.elapsed() >= Duration::from_secs(5) {
+            force_send = false;
             last_fingerprint = fingerprint;
             let hist_lines = sh.history_lines.load(Ordering::Relaxed);
             let parsing = sh.parse_active.load(Ordering::Relaxed);
@@ -1526,5 +1747,119 @@ mod tests {
         sh.set_source_note("");
         assert_eq!(sh.recording_status("Recording live: x".into()),
             "Recording live: x");
+    }
+
+    /// Synthetic counted-damage line (same shape as core tests).
+    fn dmg_line(sec: u32, player: &str, amount: u32) -> String {
+        format!("26:11:22:10:37:{sec:02}.0::{player},P[1 {player}@x],,*,Boss,C[3 Boss],Rapid Strike,Pn.abc,Physical,,{amount},{amount}")
+    }
+    fn feed_n(sh: &Shared, n: u32, player: &str, amount: u32) {
+        let lines: Vec<String> = (0..n).map(|i| dmg_line(10 + i, player, amount)).collect();
+        sh.feed_batch(&lines);
+    }
+
+    #[test]
+    fn start_new_session_archives_and_view_old_while_recording() {
+        let sh = Shared::new();
+        feed_n(&sh, 3, "Gal", 100);
+        let j = snapshot_detailed_live_json_past_opts(&sh, false, false, false);
+        assert!(j.contains("\"parsed\":3,\"dropped\":0"), "{j}");
+        assert!(j.contains("\"sessions\":[{\"index\":0,\"label\":\"Session 1\""), "{j}");
+        assert!(j.contains("\"recording\":true,\"viewing\":true}],\"session_view\":0,\"session_recording\":0"), "{j}");
+
+        // Start new: old session archived, fresh recording counts.
+        assert!(sh.start_new_session());
+        assert_eq!(sh.archived_session_count(), 1);
+        assert_eq!(sh.agg.lock().unwrap().parsed, 0);
+        let j = snapshot_detailed_live_json_past_opts(&sh, false, false, false);
+        assert!(j.contains("\"parsed\":0,\"dropped\":0"), "fresh detail: {j}");
+        assert!(j.contains("\"index\":0,\"label\":\"Session 1\""), "{j}");
+        assert!(j.contains("\"parsed\":3,\"players\":1,\"encounters\":1,\"damage\":300,\"recording\":false,\"viewing\":false"), "{j}");
+        assert!(j.contains("\"index\":1,\"label\":\"Session 2\""), "{j}");
+        assert!(j.contains("\"session_view\":1,\"session_recording\":1"), "{j}");
+
+        // New lines record into the newest session only.
+        feed_n(&sh, 1, "Gal", 50);
+        assert_eq!(sh.agg.lock().unwrap().parsed, 1);
+
+        // View the archived session: detail shows OLD data.
+        assert!(sh.view_session(Some(0)));
+        let j = snapshot_detailed_live_json_past_opts(&sh, false, false, false);
+        assert!(j.contains("\"parsed\":3,\"dropped\":0"), "old detail: {j}");
+        assert!(j.contains("\"recording\":false,\"viewing\":true"), "{j}");
+        assert!(j.contains("\"session_view\":0,\"session_recording\":1"), "{j}");
+
+        // Recording continues into the newest session while viewing
+        // the old one, and the fingerprint does NOT move (static
+        // viewed data must not resend every 500ms).
+        let fp = sh.change_fingerprint();
+        feed_n(&sh, 1, "Gal", 50);
+        assert_eq!(sh.agg.lock().unwrap().parsed, 2, "recorded into newest");
+        assert_eq!(fp, sh.change_fingerprint(), "archived view fingerprint stable");
+        let j = snapshot_detailed_live_json_past_opts(&sh, false, false, false);
+        assert!(j.contains("\"parsed\":3,\"dropped\":0"), "still old detail: {j}");
+        assert!(j.contains("\"parsed\":2,\"players\":1"), "recording meta advanced: {j}");
+
+        // Sessions-list index semantics: recording index = current.
+        assert!(sh.view_session_list_index(Some(1)));
+        let j = snapshot_detailed_live_json_past_opts(&sh, false, false, false);
+        assert!(j.contains("\"parsed\":2,\"dropped\":0"), "recording detail: {j}");
+        assert!(j.contains("\"session_view\":1,\"session_recording\":1"), "{j}");
+        assert!(sh.view_session_list_index(Some(0)));
+        assert!(sh.view_session(None));
+        // Invalid indexes change nothing.
+        assert!(!sh.view_session(Some(9)));
+        assert!(!sh.view_session_list_index(Some(9)));
+        let j = snapshot_detailed_live_json_past_opts(&sh, false, false, false);
+        assert!(j.contains("\"session_view\":1"), "{j}");
+    }
+
+    #[test]
+    fn reset_session_archives_not_deletes_lines_total_cumulative() {
+        let sh = Shared::new();
+        feed_n(&sh, 2, "Gal", 100);
+        assert_eq!(sh.lines_total.load(Ordering::Relaxed), 2);
+        sh.reset_session();
+        assert_eq!(sh.archived_session_count(), 1, "old session kept");
+        assert_eq!(sh.agg.lock().unwrap().parsed, 0);
+        assert_eq!(sh.lines_total.load(Ordering::Relaxed), 2, "cumulative, not reset");
+        assert_eq!(sh.lines_per_sec(), 0.0, "lines/sec window cleared");
+        feed_n(&sh, 1, "Gal", 100);
+        assert_eq!(sh.lines_total.load(Ordering::Relaxed), 3);
+        // The pre-reset session is still fully viewable.
+        assert!(sh.view_session(Some(0)));
+        let j = snapshot_detailed_live_json_past_opts(&sh, false, false, false);
+        assert!(j.contains("\"parsed\":2,\"dropped\":0"), "{j}");
+        assert!(j.contains("\"live_lines_total\":3"), "{j}");
+    }
+
+    #[test]
+    fn empty_start_creates_no_archived_session() {
+        let sh = Shared::new();
+        assert!(!sh.start_new_session());
+        assert!(!sh.start_new_session());
+        assert_eq!(sh.archived_session_count(), 0);
+        let j = snapshot_detailed_live_json_past_opts(&sh, false, false, false);
+        assert!(j.contains("\"session_view\":0,\"session_recording\":0"), "{j}");
+        // Dropped-only content still counts as a session worth keeping.
+        sh.feed("not a combat log line");
+        assert!(sh.start_new_session());
+        assert_eq!(sh.archived_session_count(), 1);
+        // Starting again on the empty recording archives nothing more.
+        assert!(!sh.start_new_session());
+        assert_eq!(sh.archived_session_count(), 1);
+        let j = snapshot_detailed_live_json_past_opts(&sh, false, false, false);
+        assert!(j.contains("\"session_view\":1,\"session_recording\":1"), "{j}");
+    }
+
+    #[test]
+    fn session_start_and_view_move_fingerprint_without_lines() {
+        let sh = Shared::new();
+        let fp = sh.change_fingerprint();
+        assert!(sh.view_session(None), "re-selecting current is valid");
+        assert_ne!(fp, sh.change_fingerprint(), "view forces next send");
+        let fp = sh.change_fingerprint();
+        assert!(!sh.start_new_session(), "empty start");
+        assert_ne!(fp, sh.change_fingerprint(), "start forces next send");
     }
 }
