@@ -98,6 +98,10 @@ pub struct Shared {
     /// Bumped on every Past Log parse start so WS re-sends Past even
     /// when the same file is re-chosen (history_lines unchanged).
     pub past_generation: AtomicU64,
+    /// "Auto-found: <folder>" note from the startup/rescan auto-scan.
+    /// Prefixed onto recording statuses so it survives tailer restarts;
+    /// cleared when the user picks a source manually (session-only).
+    pub source_note: Mutex<String>,
 }
 impl Shared {
     pub fn new() -> Arc<Self> {
@@ -114,7 +118,8 @@ impl Shared {
             parse_done_bytes: AtomicU64::new(0), parse_total_bytes: AtomicU64::new(0),
             parse_lines: AtomicU64::new(0), parse_file: Mutex::new(String::new()),
             error: Mutex::new(String::new()), events: Mutex::new(Vec::new()),
-            past_generation: AtomicU64::new(0) })
+            past_generation: AtomicU64::new(0),
+            source_note: Mutex::new(String::new()) })
     }
     pub fn feed(&self, line: &str) { self.feed_batch(std::slice::from_ref(&line.to_string())); }
     /// Batched live feed: ONE aggregator lock + ONE lines/sec entry per
@@ -229,6 +234,16 @@ impl Shared {
         n as f64 / 5.0
     }
     pub fn set_status(&self, msg: impl Into<String>) { *self.status.lock().unwrap() = msg.into(); }
+    pub fn set_source_note(&self, note: impl Into<String>) {
+        *self.source_note.lock().unwrap() = note.into();
+    }
+    pub fn source_note(&self) -> String { self.source_note.lock().unwrap().clone() }
+    /// Recording status, prefixed with the auto-found note when present
+    /// ("Auto-found: … · Recording live: …").
+    pub fn recording_status(&self, base: String) -> String {
+        let note = self.source_note();
+        if note.is_empty() { base } else { format!("{note} · {base}") }
+    }
     pub fn status(&self) -> String { self.status.lock().unwrap().clone() }
     pub fn log_event(&self, msg: impl Into<String>) {
         let ts = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
@@ -390,6 +405,345 @@ pub fn resolve_log_folder(folder: &Path) -> PathBuf {
     folder.to_path_buf()
 }
 pub fn folder_has_logs(folder: &Path) -> bool { !log_files(&resolve_log_folder(folder)).is_empty() }
+
+
+// ---------- auto-scan: find the Neverwinter combat log folder ----------
+// Dynamic every launch/rescan — the folder/file is NEVER remembered in
+// config. Bounded (<~3s), fail-soft, no new crates: running-process and
+// registry probes shell out to Windows tools with hard timeouts, common
+// install paths are plain stat calls. Every candidate is resolved with
+// resolve_log_folder and must actually hold combatlog_*.log; when
+// several do, the folder whose newest combat log was modified most
+// recently wins (the install the user actually plays).
+
+#[derive(Debug, Clone, Default)]
+pub struct ScanResult {
+    /// Winning GameClient folder (resolved, holds combat logs).
+    pub folder: Option<PathBuf>,
+    /// Newest combatlog_*.log inside `folder`.
+    pub newest_log: Option<PathBuf>,
+    /// All resolved folders that hold combat logs, newest-log first.
+    pub candidates: Vec<PathBuf>,
+    /// Candidate paths considered (after dedupe, before existence check).
+    pub checked: usize,
+    /// Where the winner came from: "running Neverwinter process" |
+    /// "registry" | "common install paths" | "" (none found).
+    pub source: &'static str,
+    pub elapsed_ms: u128,
+}
+impl ScanResult {
+    pub fn found(&self) -> bool { self.folder.is_some() }
+    /// One-line result for status/event log/diagnostics (paths are
+    /// redacted by the diagnostics exporter, like every other event).
+    pub fn summary(&self) -> String {
+        match (&self.folder, &self.newest_log) {
+            (Some(f), Some(log)) => format!(
+                "Auto-found: {} (newest log {}, via {}, {} candidate folder(s) with logs, checked {} paths in {}ms)",
+                f.display(), file_name(log), self.source,
+                self.candidates.len(), self.checked, self.elapsed_ms),
+            _ => format!(
+                "No Neverwinter combat log folder auto-found (checked {} paths in {}ms) — choose the GameClient folder manually (Neverwinter\\Live\\logs\\GameClient), or start Neverwinter, type /combatlog 1 in game, then Rescan",
+                self.checked, self.elapsed_ms),
+        }
+    }
+}
+
+fn newest_log_mtime(folder: &Path) -> std::time::SystemTime {
+    log_files(folder).iter()
+        .filter_map(|p| std::fs::metadata(p).and_then(|m| m.modified()).ok())
+        .max().unwrap_or(std::time::SystemTime::UNIX_EPOCH)
+}
+
+/// Rank candidate install roots / GameClient folders: resolve each to
+/// the folder actually holding combatlog_*.log, drop misses, dedupe,
+/// sort by newest combat-log mtime (descending). Pure filesystem —
+/// unit-testable with temp dirs.
+pub fn rank_log_candidates(candidates: Vec<PathBuf>) -> Vec<PathBuf> {
+    scan_ranked(candidates.into_iter().map(|p| (p, "common install paths")).collect(),
+        Instant::now() + Duration::from_secs(30), Instant::now()).candidates
+}
+
+/// Scan an explicit candidate list (tests, manual probes).
+pub fn scan_log_candidates(candidates: Vec<PathBuf>) -> ScanResult {
+    scan_ranked(candidates.into_iter().map(|p| (p, "common install paths")).collect(),
+        Instant::now() + Duration::from_millis(2800), Instant::now())
+}
+
+fn scan_ranked(candidates: Vec<(PathBuf, &'static str)>, deadline: Instant,
+               started: Instant) -> ScanResult {
+    // Dedupe case-insensitively, keeping the highest-priority origin
+    // (process candidates are pushed first, then registry, then common).
+    let mut seen: Vec<String> = Vec::new();
+    let mut uniq: Vec<(PathBuf, &'static str)> = Vec::new();
+    for (p, origin) in candidates {
+        let key = p.display().to_string().to_ascii_lowercase();
+        if !seen.contains(&key) { seen.push(key); uniq.push((p, origin)); }
+    }
+    let checked = uniq.len();
+    let mut hits: Vec<(PathBuf, &'static str, std::time::SystemTime)> = Vec::new();
+    for (p, origin) in uniq {
+        if Instant::now() >= deadline { break; }
+        if !p.is_dir() { continue; }
+        let resolved = resolve_log_folder(&p);
+        if log_files(&resolved).is_empty() { continue; }
+        let key = resolved.display().to_string().to_ascii_lowercase();
+        if hits.iter().any(|(h, _, _)| h.display().to_string().to_ascii_lowercase() == key) {
+            continue;
+        }
+        let mtime = newest_log_mtime(&resolved);
+        hits.push((resolved, origin, mtime));
+    }
+    // Newest combat log wins; origin priority breaks exact ties
+    // (stable sort keeps process > registry > common order).
+    hits.sort_by(|a, b| b.2.cmp(&a.2));
+    let folder = hits.first().map(|h| h.0.clone());
+    ScanResult {
+        newest_log: folder.as_deref().and_then(newest_log),
+        source: hits.first().map(|h| h.1).unwrap_or(""),
+        candidates: hits.into_iter().map(|h| h.0).collect(),
+        folder,
+        checked,
+        elapsed_ms: started.elapsed().as_millis(),
+    }
+}
+
+/// Common Neverwinter install roots (pure generation, no filesystem):
+/// Cryptic standalone (Public\Games), Program Files variants, Steam,
+/// Epic, Arc, per-user Games, and bounded per-drive roots. Candidates
+/// are install roots; resolve_log_folder descends Live\logs\GameClient.
+/// `env` is (name, value) pairs so tests need no real environment.
+pub fn common_log_candidates(env: &[(&str, &str)], drives: &[char]) -> Vec<PathBuf> {
+    let get = |name: &str, default: &str| -> String {
+        env.iter().find(|(n, _)| n.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.trim_end_matches(['\\', '/']).to_string())
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| default.to_string())
+    };
+    let public = get("PUBLIC", r"C:\Users\Public");
+    let pf = get("ProgramFiles", r"C:\Program Files");
+    let pf86 = get("ProgramFiles(x86)", r"C:\Program Files (x86)");
+    let mut roots: Vec<String> = vec![
+        format!(r"{public}\Games\Cryptic Studios\Neverwinter"),
+        format!(r"{public}\Games\Neverwinter"),
+        format!(r"{pf}\Cryptic Studios\Neverwinter"),
+        format!(r"{pf}\Neverwinter"),
+        format!(r"{pf86}\Cryptic Studios\Neverwinter"),
+        format!(r"{pf86}\Neverwinter"),
+        format!(r"{pf}\Steam\steamapps\common\Neverwinter"),
+        format!(r"{pf86}\Steam\steamapps\common\Neverwinter"),
+        format!(r"{pf}\Epic Games\Neverwinter"),
+        format!(r"{pf86}\Epic Games\Neverwinter"),
+        format!(r"{pf}\Arc\Neverwinter"),
+        format!(r"{pf86}\Arc\Neverwinter"),
+    ];
+    if let Some((_, user)) = env.iter().find(|(n, _)| n.eq_ignore_ascii_case("USERPROFILE")) {
+        let user = user.trim_end_matches(['\\', '/']);
+        if !user.is_empty() {
+            roots.push(format!(r"{user}\Games\Neverwinter"));
+            roots.push(format!(r"{user}\Games\Cryptic Studios\Neverwinter"));
+        }
+    }
+    for d in drives {
+        roots.push(format!(r"{d}:\Neverwinter"));
+        roots.push(format!(r"{d}:\Games\Neverwinter"));
+        roots.push(format!(r"{d}:\Games\Cryptic Studios\Neverwinter"));
+        roots.push(format!(r"{d}:\SteamLibrary\steamapps\common\Neverwinter"));
+        roots.push(format!(r"{d}:\Steam\steamapps\common\Neverwinter"));
+        roots.push(format!(r"{d}:\Epic Games\Neverwinter"));
+    }
+    let mut seen: Vec<String> = Vec::new();
+    roots.into_iter().filter(|r| {
+        let k = r.to_ascii_lowercase();
+        if seen.contains(&k) { false } else { seen.push(k); true }
+    }).map(PathBuf::from).collect()
+}
+
+/// Steam library roots from libraryfolders.vdf ("path" entries).
+/// Pure parse; caller appends steamapps\common\Neverwinter.
+pub fn parse_steam_library_paths(vdf: &str) -> Vec<String> {
+    // Quoted tokens alternate key/value: "path" "D:\\SteamLibrary".
+    let tokens: Vec<&str> = vdf.split('"').skip(1).step_by(2).collect();
+    let mut out = Vec::new();
+    for pair in tokens.windows(2) {
+        if !pair[0].eq_ignore_ascii_case("path") { continue; }
+        let v = pair[1].replace("\\\\", "\\").trim_end_matches('\\').to_string();
+        if !v.is_empty() && !out.contains(&v) { out.push(v); }
+    }
+    out
+}
+
+/// Candidate roots derived from a running game's exe path: every
+/// ancestor up to 5 levels (exe may sit in Live\, Live\x64\, or the
+/// install root; resolve_log_folder descends to Live\logs\GameClient).
+/// String-based so Windows paths parse identically in Linux tests.
+pub fn log_candidates_from_exe_path(exe: &str) -> Vec<PathBuf> {
+    let norm = exe.trim().trim_matches('"').replace('/', "\\");
+    let mut parts: Vec<&str> = norm.split('\\').filter(|s| !s.is_empty()).collect();
+    if parts.len() < 2 { return Vec::new(); }
+    parts.pop(); // exe file name
+    // Re-attach drive root ("C:" + rest); UNC paths lose the leading \\
+    // but still resolve as relative candidates that simply miss.
+    let mut out = Vec::new();
+    for depth in 0..5.min(parts.len()) {
+        let keep = parts.len() - depth;
+        out.push(PathBuf::from(parts[..keep].join("\\")));
+    }
+    out
+}
+
+/// Install locations from `reg query` output (REG_SZ values named
+/// InstallLocation / InstallDir / InstallPath). Pure parse.
+#[cfg(any(windows, test))]
+pub fn parse_reg_install_locations(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let Some((name, rest)) = line.split_once("REG_SZ") else { continue };
+        let name = name.trim();
+        if !["InstallLocation", "InstallDir", "InstallPath", "Install_Dir"]
+            .iter().any(|n| name.eq_ignore_ascii_case(n)) { continue; }
+        let v = rest.trim().trim_matches('"').trim_end_matches('\\').to_string();
+        if !v.is_empty() && !out.contains(&v) { out.push(v); }
+    }
+    out
+}
+
+/// Run a command with a hard timeout, capturing stdout. Fail-soft:
+/// any spawn/timeout/non-zero error yields None. No console window.
+#[cfg(windows)]
+fn run_command_timeout(program: &str, args: &[&str], timeout: Duration) -> Option<String> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let mut child = std::process::Command::new(program)
+        .args(args)
+        .creation_flags(CREATE_NO_WINDOW)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn().ok()?;
+    let deadline = Instant::now() + timeout;
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if Instant::now() >= deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(25)),
+            Err(_) => return None,
+        }
+    }
+    let out = child.wait_with_output().ok()?;
+    if !out.status.success() { return None; }
+    Some(String::from_utf8_lossy(&out.stdout).to_string())
+}
+
+/// 1) Running Neverwinter process -> exe path -> install root.
+/// PowerShell CIM (wmic is removed on current Windows; tasklist has
+/// no path column). Hard 1.4s timeout, fail-soft.
+#[cfg(windows)]
+fn process_log_candidates() -> Vec<PathBuf> {
+    let script = "Get-CimInstance Win32_Process -Filter \"Name='GameClient.exe' OR Name='Neverwinter.exe'\" | ForEach-Object { $_.ExecutablePath }";
+    let Some(out) = run_command_timeout("powershell.exe",
+        &["-NoProfile", "-NonInteractive", "-Command", script],
+        Duration::from_millis(1400)) else { return Vec::new() };
+    let mut cands = Vec::new();
+    for line in out.lines() {
+        let line = line.trim();
+        let lower = line.to_ascii_lowercase();
+        if lower.ends_with(".exe")
+            && (lower.contains("neverwinter") || lower.contains("gameclient")) {
+            cands.extend(log_candidates_from_exe_path(line));
+        }
+    }
+    cands
+}
+
+/// 2) Registry install locations: Steam uninstall key (app 109600),
+/// Cryptic Studios keys, generic Neverwinter uninstall keys, both
+/// registry views. Per-query timeout, overall bounded, fail-soft.
+#[cfg(windows)]
+fn registry_log_candidates(deadline: Instant) -> Vec<PathBuf> {
+    const KEYS: [&str; 8] = [
+        r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\Steam App 109600",
+        r"HKLM\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\Steam App 109600",
+        r"HKLM\SOFTWARE\Cryptic Studios\Neverwinter",
+        r"HKLM\SOFTWARE\WOW6432Node\Cryptic Studios\Neverwinter",
+        r"HKCU\SOFTWARE\Cryptic Studios\Neverwinter",
+        r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\Neverwinter",
+        r"HKLM\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\Neverwinter",
+        r"HKCU\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\Neverwinter",
+    ];
+    let mut cands = Vec::new();
+    for key in KEYS {
+        if Instant::now() >= deadline { break; }
+        let Some(out) = run_command_timeout("reg.exe", &["query", key],
+            Duration::from_millis(300)) else { continue };
+        for loc in parse_reg_install_locations(&out) {
+            if loc.to_ascii_lowercase().ends_with(".exe") {
+                cands.extend(log_candidates_from_exe_path(&loc));
+            } else {
+                cands.push(PathBuf::from(format!(r"{loc}\Neverwinter")));
+                cands.push(PathBuf::from(loc));
+            }
+        }
+    }
+    cands
+}
+
+/// Full auto-scan: process + registry probes run in parallel with the
+/// common-path generation; all candidates ranked together, newest
+/// combat log wins. Overall budget ~2.8s, typically well under 1s.
+pub fn auto_scan_log_folder() -> ScanResult {
+    let started = Instant::now();
+    let deadline = started + Duration::from_millis(2800);
+    let mut candidates: Vec<(PathBuf, &'static str)> = Vec::new();
+
+    #[cfg(windows)]
+    let (proc_rx, reg_rx) = {
+        let (ptx, prx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || { let _ = ptx.send(process_log_candidates()); });
+        let (rtx, rrx) = std::sync::mpsc::channel();
+        let reg_deadline = started + Duration::from_millis(1600);
+        std::thread::spawn(move || { let _ = rtx.send(registry_log_candidates(reg_deadline)); });
+        (prx, rrx)
+    };
+
+    // 3) Common install paths (+ Steam libraries from libraryfolders.vdf).
+    let env: Vec<(String, String)> = ["PUBLIC", "ProgramFiles", "ProgramFiles(x86)", "USERPROFILE"]
+        .iter().filter_map(|n| std::env::var(n).ok().map(|v| (n.to_string(), v))).collect();
+    let env_refs: Vec<(&str, &str)> = env.iter().map(|(n, v)| (n.as_str(), v.as_str())).collect();
+    #[cfg(windows)]
+    let drives: Vec<char> = ('C'..='Z')
+        .filter(|d| Path::new(&format!("{d}:\\")).is_dir()).collect();
+    #[cfg(not(windows))]
+    let drives: Vec<char> = Vec::new();
+    let mut common = common_log_candidates(&env_refs, &drives);
+    for steam_root in [r"C:\Program Files (x86)\Steam", r"C:\Program Files\Steam"] {
+        let vdf = Path::new(steam_root).join(r"steamapps\libraryfolders.vdf");
+        if std::fs::metadata(&vdf).map(|m| m.len() < 1_000_000).unwrap_or(false) {
+            if let Ok(text) = std::fs::read_to_string(&vdf) {
+                for lib in parse_steam_library_paths(&text) {
+                    common.push(PathBuf::from(
+                        format!(r"{lib}\steamapps\common\Neverwinter")));
+                }
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    {
+        let wait = deadline.saturating_duration_since(Instant::now());
+        if let Ok(c) = proc_rx.recv_timeout(wait) {
+            candidates.extend(c.into_iter().map(|p| (p, "running Neverwinter process")));
+        }
+        let wait = deadline.saturating_duration_since(Instant::now());
+        if let Ok(c) = reg_rx.recv_timeout(wait) {
+            candidates.extend(c.into_iter().map(|p| (p, "registry")));
+        }
+    }
+    candidates.extend(common.into_iter().map(|p| (p, "common install paths")));
+    scan_ranked(candidates, deadline, started)
+}
 
 fn file_name(p: &Path) -> String {
     p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| p.display().to_string())
@@ -648,8 +1002,8 @@ pub fn tail_file_mode(path: PathBuf, sh: Arc<Shared>, stop: Arc<AtomicBool>, mod
         (sh.past_offset.load(Ordering::Relaxed),
          sh.past_partial.lock().unwrap().clone())
     } else { (eof_offset(&path), eof_partial(&path)) };
-    sh.set_status(format!("Recording live: {} · {} · {}",
-        file_name(&path), mode.label(), sh.past_status()));
+    sh.set_status(sh.recording_status(format!("Recording live: {} · {} · {}",
+        file_name(&path), mode.label(), sh.past_status())));
     while !stop.load(Ordering::Relaxed) {
         drain(&path, &mut offset, &mut partial, &sh);
         std::thread::sleep(Duration::from_millis(100));
@@ -689,8 +1043,8 @@ pub fn tail_folder_mode(folder: PathBuf, sh: Arc<Shared>, stop: Arc<AtomicBool>,
                 offset = sh.past_offset.load(Ordering::Relaxed);
                 partial = sh.past_partial.lock().unwrap().clone();
             } else { offset = eof_offset(p); partial = eof_partial(p); }
-            sh.set_status(format!("Recording live: {} · {} · {} · Watching folder for new /combatlog 1 file",
-                file_name(p), mode.label(), sh.past_status()));
+            sh.set_status(sh.recording_status(format!("Recording live: {} · {} · {} · Watching folder for new /combatlog 1 file",
+                file_name(p), mode.label(), sh.past_status())));
         }
         None => sh.set_error(format!("No combatlog_*.log found in {} — choose the GameClient folder (Neverwinter\\Live\\logs\\GameClient), or type /combatlog 1 in game and DPSPULSE will pick the new file up automatically.", folder.display())),
     }
@@ -705,7 +1059,7 @@ pub fn tail_folder_mode(folder: PathBuf, sh: Arc<Shared>, stop: Arc<AtomicBool>,
             offset = 0; partial.clear();
             *sh.log_file.lock().unwrap() = p.display().to_string();
             drain(&p, &mut offset, &mut partial, &sh);
-            sh.set_status(format!("Recording live: {}", file_name(&p)));
+            sh.set_status(sh.recording_status(format!("Recording live: {}", file_name(&p))));
             current = Some(p);
         }
         known = files.into_iter().collect();
@@ -721,7 +1075,7 @@ pub fn tail_folder_mode(folder: PathBuf, sh: Arc<Shared>, stop: Arc<AtomicBool>,
             *sh.log_file.lock().unwrap() = p.display().to_string();
             sh.clear_error();
             drain(&p, &mut offset, &mut partial, &sh);
-            sh.set_status(format!("Recording live: {}", file_name(&p)));
+            sh.set_status(sh.recording_status(format!("Recording live: {}", file_name(&p))));
             current = Some(p);
         }
         std::thread::sleep(Duration::from_millis(100));
@@ -1047,4 +1401,130 @@ fn handle_client(mut s: TcpStream, cfg: &WsConfig, sh: &Shared, stop: &AtomicBoo
 pub fn gen_pairing_code() -> String {
     let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap();
     format!("{:06}", (t.as_nanos() % 900_000) as u64 + 100_000)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_root(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "dpspulse-scan-test-{}-{}-{}", tag, std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos()).unwrap_or(0)));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+    fn make_install(root: &Path, log_name: &str) -> PathBuf {
+        let gc = root.join("Live").join("logs").join("GameClient");
+        std::fs::create_dir_all(&gc).unwrap();
+        std::fs::write(gc.join(log_name), "line\n").unwrap();
+        gc
+    }
+
+    #[test]
+    fn scan_finds_nested_gameclient_from_install_root() {
+        let root = temp_root("nested");
+        let install = root.join("Neverwinter");
+        let gc = make_install(&install, "combatlog_2026-12-29.log");
+        // Candidate = install root, Live folder, and a miss: nested
+        // GameClient is found, miss ignored, summary says Auto-found.
+        let r = scan_log_candidates(vec![
+            root.join("does-not-exist"), install.clone()]);
+        assert_eq!(r.folder.as_deref(), Some(gc.as_path()));
+        assert_eq!(r.newest_log.as_deref(),
+            Some(gc.join("combatlog_2026-12-29.log").as_path()));
+        assert!(r.summary().starts_with("Auto-found: "), "{}", r.summary());
+        let r2 = scan_log_candidates(vec![install.join("Live")]);
+        assert_eq!(r2.folder.as_deref(), Some(gc.as_path()));
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn scan_none_found_is_error_free_prompt() {
+        let root = temp_root("none");
+        std::fs::create_dir_all(root.join("Neverwinter").join("Live")).unwrap();
+        let r = scan_log_candidates(vec![root.join("Neverwinter")]);
+        assert!(!r.found() && r.candidates.is_empty());
+        assert!(r.summary().contains("choose the GameClient folder manually"),
+            "{}", r.summary());
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn candidate_ranking_newest_log_wins() {
+        let root = temp_root("rank");
+        let old_gc = make_install(&root.join("old").join("Neverwinter"),
+            "combatlog_old.log");
+        std::thread::sleep(Duration::from_millis(30));
+        let new_gc = make_install(&root.join("new").join("Neverwinter"),
+            "combatlog_new.log");
+        // Old listed first: ranking is by log mtime, not list order.
+        let ranked = rank_log_candidates(vec![
+            root.join("old").join("Neverwinter"),
+            root.join("new").join("Neverwinter"),
+            root.join("new").join("Neverwinter"), // dupe collapses
+        ]);
+        assert_eq!(ranked, vec![new_gc, old_gc]);
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn common_candidates_pure_generation() {
+        let env = [("PUBLIC", r"C:\Users\Public"),
+                   ("ProgramFiles", r"C:\Program Files"),
+                   ("ProgramFiles(x86)", r"C:\Program Files (x86)"),
+                   ("USERPROFILE", r"C:\Users\bob")];
+        let cands: Vec<String> = common_log_candidates(&env, &['C', 'D'])
+            .iter().map(|p| p.display().to_string()).collect();
+        for want in [
+            r"C:\Users\Public\Games\Cryptic Studios\Neverwinter",
+            r"C:\Program Files\Cryptic Studios\Neverwinter",
+            r"C:\Program Files (x86)\Steam\steamapps\common\Neverwinter",
+            r"C:\Program Files\Epic Games\Neverwinter",
+            r"C:\Users\bob\Games\Neverwinter",
+            r"D:\Neverwinter",
+            r"D:\Games\Neverwinter",
+            r"D:\SteamLibrary\steamapps\common\Neverwinter",
+            r"D:\Epic Games\Neverwinter",
+        ] {
+            assert!(cands.iter().any(|c| c == want), "missing {want}: {cands:?}");
+        }
+        // Deduped, bounded: 12 fixed + 2 user + 2 drives x 6.
+        assert_eq!(cands.len(), 26);
+        // Defaults kick in when env is empty.
+        let defaults: Vec<String> = common_log_candidates(&[], &[])
+            .iter().map(|p| p.display().to_string()).collect();
+        assert!(defaults.iter().any(|c|
+            c == r"C:\Users\Public\Games\Cryptic Studios\Neverwinter"));
+    }
+
+    #[test]
+    fn exe_path_and_registry_and_steam_parsing() {
+        let cands: Vec<String> =
+            log_candidates_from_exe_path(r"D:\Games\Neverwinter\Live\x64\GameClient.exe")
+                .iter().map(|p| p.display().to_string()).collect();
+        assert!(cands.iter().any(|c| c == r"D:\Games\Neverwinter\Live"));
+        assert!(cands.iter().any(|c| c == r"D:\Games\Neverwinter"));
+        let reg = "HKEY_LOCAL_MACHINE\\SOFTWARE\\...\\Steam App 109600\n    DisplayName    REG_SZ    Neverwinter\n    InstallLocation    REG_SZ    D:\\SteamLibrary\\steamapps\\common\\Neverwinter\n    UninstallString    REG_SZ    \"C:\\Steam\\uninstall.exe\"\n";
+        assert_eq!(parse_reg_install_locations(reg),
+            vec![r"D:\SteamLibrary\steamapps\common\Neverwinter".to_string()]);
+        let vdf = "\"libraryfolders\"\n{\n \"0\" { \"path\" \"C:\\\\Program Files (x86)\\\\Steam\" }\n \"1\" { \"path\" \"D:\\\\SteamLibrary\" }\n}\n";
+        assert_eq!(parse_steam_library_paths(vdf),
+            vec![r"C:\Program Files (x86)\Steam".to_string(),
+                 r"D:\SteamLibrary".to_string()]);
+    }
+
+    #[test]
+    fn source_note_prefixes_recording_status() {
+        let sh = Shared::new();
+        assert_eq!(sh.recording_status("Recording live: x".into()),
+            "Recording live: x");
+        sh.set_source_note("Auto-found: C:\\Games\\GameClient");
+        assert_eq!(sh.recording_status("Recording live: x".into()),
+            "Auto-found: C:\\Games\\GameClient · Recording live: x");
+        sh.set_source_note("");
+        assert_eq!(sh.recording_status("Recording live: x".into()),
+            "Recording live: x");
+    }
 }

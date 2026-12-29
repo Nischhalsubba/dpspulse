@@ -115,6 +115,8 @@ function tauriInfoOf(res) {
     status: pick("status", "message"),
     error: pick("error", "source_error"),
     transport: pick("transport"),
+    scanStatus: pick("scan_status", "scanStatus"),
+    autoFound: bool(pick("auto_found", "autoFound")),
     snapshot: pick("snapshot"),
   };
 }
@@ -125,17 +127,17 @@ const STARTUP_MODES = [
 ];
 // OpenUI dashboard-library tokens (installed defaultThemes, indigo-led):
 // series1 indigo drives area/bar/donut/segmented/leaderboard + hover tooltips.
-const themeBase = { radius: "16px", radiusMd: "12px", radiusSm: "8px",
+const themeBase = { radius: "18px", radiusMd: "14px", radiusSm: "10px",
   spaceXs: "8px", spaceSm: "12px", spaceMd: "16px", spaceLg: "20px", spaceXl: "24px", space2xl: "36px" };
-const lightTheme = { ...themeBase, page: "#edf1f7", surface: "#ffffff",
-  surfaceSubtle: "rgba(79,70,229,0.05)", border: "rgba(15,27,45,0.09)", borderStrong: "rgba(15,27,45,0.16)",
-  ink: "#0f1b2d", inkSecondary: "rgba(15,27,45,0.78)", inkMuted: "rgba(15,27,45,0.68)", grid: "#e6ebf2",
-  accent: "#4f46e5", accentInk: "#ffffff",
-  series1: "#4f46e5", series2: "#0d9488", series3: "#f59e0b", series4: "#e11d63",
-  series5: "#0284c7", series6: "#ea580c", series7: "#7c3aed", series8: "#0891b2",
+const lightTheme = { ...themeBase, page: "#f5f5f7", surface: "#ffffff",
+  surfaceSubtle: "rgba(94,92,230,0.05)", border: "rgba(0,0,0,0.08)", borderStrong: "rgba(0,0,0,0.14)",
+  ink: "#1d1d1f", inkSecondary: "rgba(29,29,31,0.72)", inkMuted: "rgba(29,29,31,0.56)", grid: "rgba(0,0,0,0.06)",
+  accent: "#5e5ce6", accentInk: "#ffffff",
+  series1: "#5e5ce6", series2: "#30b0c7", series3: "#ff9f0a", series4: "#ff375f",
+  series5: "#0a84ff", series6: "#ff6b35", series7: "#bf5af2", series8: "#32ade6",
   good: "#047857", goodMark: "#0d9488", warning: "#b45309", info: "#0284c7",
   areaWash: "0.14", areaDot: "0.45",
-  shadow: "0 3px 10px -4px rgba(15,27,45,0.10), 0 1px 2px -1px rgba(15,27,45,0.06)",
+  shadow: "0 1px 2px rgba(0,0,0,0.04), 0 12px 32px -12px rgba(0,0,0,0.10)",
   shadowPop: "0 8px 16px -8px rgba(79,70,229,0.22), 0 16px 40px -12px rgba(15,27,45,0.18)" };
 const darkTheme = { ...themeBase, page: "#0b1220", surface: "#111a2e",
   surfaceSubtle: "rgba(129,140,248,0.08)", border: "rgba(148,163,184,0.16)", borderStrong: "rgba(148,163,184,0.28)",
@@ -146,10 +148,10 @@ const darkTheme = { ...themeBase, page: "#0b1220", surface: "#111a2e",
   areaWash: "0.06", areaDot: "0.16",
   shadow: "0 4px 14px -6px rgba(0,0,0,0.5)",
   shadowPop: "0 12px 32px -10px rgba(0,0,0,0.65)" };
-const uiLight = createTheme({ background: "#edf1f7", foreground: "#ffffff",
-  textNeutralPrimary: "#0f1b2d", interactiveAccentDefault: "#4f46e5",
-  interactiveAccentHover: "#4338ca", textAccentPrimary: "#ffffff",
-  borderDefault: "rgba(15,27,45,0.12)", radiusM: "10px" });
+const uiLight = createTheme({ background: "#f5f5f7", foreground: "#ffffff",
+  textNeutralPrimary: "#1d1d1f", interactiveAccentDefault: "#5e5ce6",
+  interactiveAccentHover: "#4a48c4", textAccentPrimary: "#ffffff",
+  borderDefault: "rgba(0,0,0,0.10)", radiusM: "12px" });
 const uiDark = createTheme({ background: "#0b1220", foreground: "#111a2e",
   textNeutralPrimary: "#f1f5f9", interactiveAccentDefault: "#818cf8",
   interactiveAccentHover: "#a5b4fc", textAccentPrimary: "#0b1220",
@@ -567,6 +569,94 @@ onmessage = async (ev) => {
 const CORE_TABS = ["Overview", "Timeline & Powers", "Damage Out", "Deaths"];
 const EXTRA_TABS = ["Healing", "Damage Taken", "Shielding", "Timing", "Positioning", "Other"];
 
+// Alive graph (NW Hub interaction parity, OpenUI tokens): crosshair +
+// tooltip, legend toggle, drag-to-zoom window, click point -> pick time
+// (encounter filter), animated draw-in. Series values are bucket DPS.
+const CHART_COLORS = ["#5e5ce6", "#30b0c7", "#ff9f0a", "#ff375f", "#0a84ff", "#bf5af2"];
+function AliveChart({ title, subtitle, seriesList, bucketS, startS, onPickTime, dark, height }) {
+  const [hidden, setHidden] = React.useState({});
+  const [hover, setHover] = React.useState(null); // index
+  const [win, setWin] = React.useState(null);     // [i0,i1] zoom window
+  const [drag, setDrag] = React.useState(null);   // [x0,x1] px fractions
+  const ref = React.useRef(null);
+  const all = seriesList.map((sr, i) => ({ ...sr, color: sr.color || CHART_COLORS[i % CHART_COLORS.length] }));
+  const vis = all.filter(sr => !hidden[sr.name]);
+  const len = Math.max(2, ...all.map(sr => sr.values.length));
+  const i0 = win ? win[0] : 0, i1 = win ? win[1] : len - 1;
+  const max = Math.max(1, ...vis.flatMap(sr => sr.values.slice(i0, i1 + 1)));
+  const W = 1000, H = height || 260, PL = 8, PR = 8, PT = 14, PB = 26;
+  const X = i => PL + (W - PL - PR) * (i - i0) / Math.max(1, i1 - i0);
+  const Y = v => PT + (H - PT - PB) * (1 - v / max);
+  const path = sr => sr.values.slice(i0, i1 + 1)
+    .map((v, k) => (k ? "L" : "M") + X(i0 + k).toFixed(1) + " " + Y(v).toFixed(1)).join(" ");
+  const fracOf = e => { const r = ref.current.getBoundingClientRect();
+    return Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)); };
+  const idxOf = f => Math.round(i0 + f * (i1 - i0));
+  const tOf = i => (startS || 0) + i * (bucketS || 5);
+  return (
+    <div className="dps-card dps-chart" style={{ border: "1px solid " + (dark ? "rgba(148,163,184,.18)" : "rgba(0,0,0,.08)"),
+      borderRadius: 18, background: dark ? "#111a2e" : "#fff", padding: "18px 20px 10px", margin: "16px 32px 0" }}>
+      <div style={{ display: "flex", gap: 10, alignItems: "baseline", flexWrap: "wrap" }}>
+        <span style={{ fontWeight: 700, fontSize: 16, letterSpacing: "-0.01em" }}>{title}</span>
+        {subtitle && <span style={{ fontSize: 12, color: dark ? "rgba(245,245,247,.6)" : "rgba(29,29,31,.55)" }}>{subtitle}</span>}
+        <span style={{ flex: 1 }} />
+        {all.map(sr => (
+          <button key={sr.name} className="dps-legend" aria-pressed={!hidden[sr.name]}
+            title={(hidden[sr.name] ? "Show " : "Hide ") + sr.name}
+            onClick={() => setHidden(h => ({ ...h, [sr.name]: !h[sr.name] }))}
+            style={{ opacity: hidden[sr.name] ? 0.35 : 1 }}>
+            <span style={{ background: sr.color }} />{sr.name}
+          </button>))}
+        {win && <button className="dps-legend" title="Reset zoom" onClick={() => setWin(null)}>Reset zoom</button>}
+      </div>
+      <div ref={ref} role="img" aria-label={title + ". Hover for values, drag to zoom, click to filter to that fight."}
+        style={{ position: "relative", cursor: "crosshair", touchAction: "none", userSelect: "none" }}
+        onPointerMove={e => { const f = fracOf(e); setHover(idxOf(f));
+          if (drag) setDrag([drag[0], f]); }}
+        onPointerLeave={() => { setHover(null); setDrag(null); }}
+        onPointerDown={e => setDrag([fracOf(e), fracOf(e)])}
+        onPointerUp={e => { const f = fracOf(e);
+          if (drag && Math.abs(f - drag[0]) > 0.04) {
+            const a = idxOf(Math.min(drag[0], f)), b = idxOf(Math.max(drag[0], f));
+            if (b - a >= 2) setWin([a, b]);
+          } else if (onPickTime) onPickTime(tOf(idxOf(f)));
+          setDrag(null); }}>
+        <svg viewBox={"0 0 " + W + " " + H} style={{ width: "100%", display: "block" }} preserveAspectRatio="none">
+          {[0.25, 0.5, 0.75, 1].map(g => (
+            <g key={g}><line x1={PL} x2={W - PR} y1={Y(max * g)} y2={Y(max * g)}
+              stroke={dark ? "rgba(148,163,184,.14)" : "rgba(0,0,0,.06)"} />
+            <text x={PL + 2} y={Y(max * g) - 4} fontSize="11"
+              fill={dark ? "rgba(245,245,247,.55)" : "rgba(29,29,31,.5)"}>{fmtC(max * g)}</text></g>))}
+          {vis.map(sr => (
+            <g key={sr.name}>
+              <path d={path(sr) + " L" + X(i1) + " " + Y(0) + " L" + X(i0) + " " + Y(0) + " Z"}
+                fill={sr.color} opacity="0.10" className="dps-chart-area" />
+              <path d={path(sr)} fill="none" stroke={sr.color} strokeWidth="2.4"
+                strokeLinejoin="round" strokeLinecap="round" className="dps-chart-line" vectorEffect="non-scaling-stroke" />
+            </g>))}
+          {hover !== null && hover >= i0 && hover <= i1 && (
+            <g><line x1={X(hover)} x2={X(hover)} y1={PT} y2={H - PB}
+              stroke={dark ? "rgba(245,245,247,.45)" : "rgba(29,29,31,.35)"} strokeDasharray="3 3" />
+            {vis.map(sr => <circle key={sr.name} cx={X(hover)} cy={Y(sr.values[hover] || 0)} r="4.5"
+              fill={sr.color} stroke="#fff" strokeWidth="2" />)}</g>)}
+          {drag && Math.abs(drag[1] - drag[0]) > 0.01 && (
+            <rect x={Math.min(drag[0], drag[1]) * W} width={Math.abs(drag[1] - drag[0]) * W}
+              y={PT} height={H - PT - PB} fill="rgba(94,92,230,.14)" />)}
+          {[0, 0.25, 0.5, 0.75, 1].map(f => (
+            <text key={f} x={PL + (W - PL - PR) * f} y={H - 6} fontSize="11" textAnchor={f === 0 ? "start" : f === 1 ? "end" : "middle"}
+              fill={dark ? "rgba(245,245,247,.55)" : "rgba(29,29,31,.5)"}>
+              {fmtClock(tOf(Math.round(i0 + f * (i1 - i0))))}</text>))}
+        </svg>
+        {hover !== null && hover >= i0 && hover <= i1 && (
+          <div className="dps-chart-tip" style={{ left: "calc(" + (100 * (hover - i0) / Math.max(1, i1 - i0)) + "% )" }}>
+            <b>{fmtClock(tOf(hover))}</b>
+            {vis.map(sr => <span key={sr.name}><i style={{ background: sr.color }} />{sr.name} {fmtC(sr.values[hover] || 0)}</span>)}
+            {onPickTime && <em>click = filter to this fight · drag = zoom</em>}
+          </div>)}
+      </div>
+    </div>);
+}
+
 function App() {
   // Live vs History session modes (native parity): live companion stream
   // and uploaded-file parse are kept separately; switching loses neither.
@@ -591,11 +681,9 @@ function App() {
   const snap = (wantDetail && detailSnap && detailSnap.session === sessionMode)
     ? detailSnap.snap : lightSnap;
   const [fileName, setFileName] = React.useState("");
-  const cachedTauri = isTauri ? lsGet("tauriInfo", null) : null;
+  const cachedTauri = null; // auto-scan every launch — folder never remembered
   const [status, setStatus] = React.useState(initialLiveUrl ? "Connecting live…"
-    : isTauri ? (cachedTauri && cachedTauri.logFolder
-        ? "Recording from your remembered source: " + cachedTauri.logFolder + " — connecting…"
-        : "Starting DPSPULSE — loading remembered settings…")
+    : isTauri ? "Scanning for your Neverwinter log folder…"
       : "Drop a combat log to parse it locally.");
   // Tauri-only native settings (never rendered / read on web).
   const [tauriInfo, setTauriInfo] = React.useState(() =>
@@ -605,10 +693,11 @@ function App() {
   const [drag, setDrag] = React.useState(false);
   const [mode, setMode] = React.useState(() => lsGet("mode", "light")); // native default light; choice persists
   const [tab, setTab] = React.useState("dashboard");         // dashboard | players | encounters | diagnostics
-  const [fewer, setFewer] = React.useState(() => lsGet("fewer", false));
+  const [fewer, setFewer] = React.useState(() => lsGet("fewer2", true));
   const [moreTabs, setMoreTabs] = React.useState(false); // +4 more expansion (native)
   const [leftNav, setLeftNav] = React.useState(() => lsGet("leftNav", true));
-  const [navOpen, setNavOpen] = React.useState({ home: true, players: true, encounters: true, compare: true, diagnostics: false, settings: false });
+  const [navOpen, setNavOpen] = React.useState({ Overview: true, Combat: true, Advanced: false });
+  const [rail, setRail] = React.useState(false); // icon-rail sidebar
   const [view, setView] = React.useState("party");           // party | compare | player | rotation | pet
   const [petKey, setPetKey] = React.useState(null);
   const [splitPets, setSplitPets] = React.useState(false);
@@ -634,7 +723,7 @@ function App() {
   const [tlCats, setTlCats] = React.useState(["All"]);
   const [tlMode, setTlMode] = React.useState("dps"); // dps | buff (CA/Crit cast rate)
   const [timingEnc, setTimingEnc] = React.useState(false);
-  const [rotCats, setRotCats] = React.useState(() => lsGet("rotCats", ["Encounters", "Dailies", "Artifacts", "Mount", "Belt"]));
+  const [rotCats, setRotCats] = React.useState(() => lsGet("rotCats2", [])); // NW Hub: SHOW chips all off by default
   const [rotShowDebuff, setRotShowDebuff] = React.useState(() => lsGet("rotDebuff", true));
   const [debuffBaseline, setDebuffBaseline] = React.useState(() => lsGet("debuffBaseline", "p10"));
   const [debuffScope, setDebuffScope] = React.useState(() => lsGet("debuffScope", "party")); // party|player|power|target
@@ -661,12 +750,12 @@ function App() {
   const [settingsOpen, setSettingsOpen] = React.useState(false); // corner Settings menu
   const [textSize, setTextSize] = React.useState(() => lsGet("textSize", "A")); // A | A+ | A++
   const tourAutoRef = React.useRef(false);
-  React.useEffect(() => { if (isTauri) lsSet("tauriInfo", tauriInfo); }, [tauriInfo]);
+  // tauriInfo (log folder) is session-only: auto-scan finds it each launch.
   React.useEffect(() => { lsSet("mode", mode); }, [mode]);
-  React.useEffect(() => { lsSet("fewer", fewer); }, [fewer]);
+  React.useEffect(() => { lsSet("fewer2", fewer); }, [fewer]);
   React.useEffect(() => { lsSet("leftNav", leftNav); }, [leftNav]);
   React.useEffect(() => { lsSet("textSize", textSize); }, [textSize]);
-  React.useEffect(() => { lsSet("rotCats", rotCats); }, [rotCats]);
+  React.useEffect(() => { lsSet("rotCats2", rotCats); }, [rotCats]);
   React.useEffect(() => { lsSet("rotDebuff", rotShowDebuff); }, [rotShowDebuff]);
   React.useEffect(() => { lsSet("debuffBaseline", debuffBaseline); }, [debuffBaseline]);
   React.useEffect(() => { lsSet("debuffScope", debuffScope); }, [debuffScope]);
@@ -752,9 +841,7 @@ function App() {
     if (typeof m.past_paused === "boolean")
       setTauriInfo(prev => prev.pastPaused === m.past_paused ? prev
         : { ...prev, pastPaused: m.past_paused });
-    setStatus((isTauri ? "● Live (native IPC) · " : "● Connected · Synced live · ") +
-      (m.live_status || "") + " · " + (m.parse_health?.parsed || 0).toLocaleString() +
-      " lines parsed" + (m.past_status ? " · " + m.past_status : ""));
+    setStatus(isTauri ? "Live" : "Connected"); // detail lives in Settings/Diagnostics
   };
   const applyTauriInfo = (info, opts) => {
     if (!info || info.cancelled) return false;
@@ -767,6 +854,7 @@ function App() {
       patch.startupMode = s(info.startupMode);
     if (info.webSyncUrl && /^https?:\/\//.test(s(info.webSyncUrl)))
       patch.webSyncUrl = s(info.webSyncUrl);
+    if (info.scanStatus) patch.scanStatus = s(info.scanStatus);
     if (Object.keys(patch).length) setTauriInfo(prev => ({ ...prev, ...patch }));
     // Exe transport is Tauri IPC only — a live_url must NEVER make the
     // exe open a WebSocket (that was the Live/Past-dead bug).
@@ -821,8 +909,10 @@ function App() {
     }).catch(e => { setNativeParse(null); setErrorBanner("Open Past Log failed — " +
       s(e && e.message || e) + " · Try again, or Export diagnostics (Advanced) and share the file."); });
   };
+  const rescanLogFolder = () => tauriCall("rescan_log_folder", {},
+    null, "Rescanned — auto-found log folder is recording live.");
   const chooseLogFolder = () => tauriCall("choose_log_folder", {},
-    null, "Log folder chosen — DPSPULSE watches it; /combatlog 1 auto-records live.");
+    null, "Manual folder set for this session — /combatlog 1 auto-records live. Next launch auto-scans again.");
   const togglePastPaused = () => {
     const paused = !tauriInfo.pastPaused;
     tauriCall("set_past_paused", { paused, value: paused }, { pastPaused: paused },
@@ -944,11 +1034,7 @@ function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [liveUrl]);
 
-  React.useEffect(() => { // first dashboard ever -> guided tour (once, dismissible)
-    if (snap && !tourAutoRef.current && !lsGet("tourSeen", false)) {
-      tourAutoRef.current = true; setTourStep(0);
-    }
-  }, [snap]);
+  // Guided tour is manual only (? Help) — never blocks first data view.
   React.useEffect(() => { // lazy full detail only where events are used
     const need = view === "player" || view === "compare" || view === "rotation"
       || view === "pet" || encFilter.length > 0;
@@ -967,14 +1053,14 @@ function App() {
   const shownName = fileName || (snap && snap.log_file ? s(snap.log_file).split(/[\\/]/).pop() : liveUrl ? "Live companion" : "");
 
   // ---------- host chrome (black pills, Inter) ----------
-  const ink = dark ? "#f1f5f9" : "#0f1b2d", paper = dark ? "#0b1220" : "#edf1f7";
+  const ink = dark ? "#f5f5f7" : "#1d1d1f", paper = dark ? "#0b1220" : "#f5f5f7";
   const surface = dark ? "#111a2e" : "#ffffff";
-  const muted = dark ? "rgba(241,245,249,0.74)" : "rgba(15,27,45,0.72)";
-  const line = dark ? "rgba(148,163,184,0.18)" : "rgba(15,27,45,0.10)";
-  const accent = dark ? "#818cf8" : "#4f46e5";
+  const muted = dark ? "rgba(245,245,247,0.72)" : "rgba(29,29,31,0.60)";
+  const line = dark ? "rgba(148,163,184,0.18)" : "rgba(0,0,0,0.08)";
+  const accent = dark ? "#a5a3ff" : "#5e5ce6";
   const accentInk = dark ? "#0b1220" : "#ffffff";
   const amber = dark ? "#fbbf24" : "#f59e0b";
-  const subtle = dark ? "rgba(129,140,248,0.10)" : "rgba(79,70,229,0.06)";
+  const subtle = dark ? "rgba(165,163,255,0.12)" : "rgba(94,92,230,0.07)";
   const pill = (label, active, onClick, opts) => (
     <button key={(opts && opts.key) || label} className="dps-pill" onClick={onClick} disabled={opts && opts.disabled}
       title={(opts && opts.title) || label} aria-label={(opts && opts.title) || label}
@@ -1254,22 +1340,6 @@ function App() {
         kpi("Top healing" + tag, healTop.healing || 0, FC,
           (healTop.name || "—") + (filtered ? " · filtered" : "")),
       ])], filtered ? scope : undefined),
-      section("Party" + tag, [row([
-        card("Damage leaderboard" + tag, [leaderboard(top.map(r => r.name), top.map(r => r.damage))], "half",
-          (filtered ? scope + " · " : "") + "Pets folded into owner · full table in Players tab"),
-        card("Damage share" + tag, [segBar(top.map(r => r.name), top.map(r => r.damage))], "half",
-          filtered ? "share of filtered party damage " + fmtC(total) : undefined),
-      ])]),
-      section("Fight" + tag, [row([
-        card("Party DPS" + tag, [timeSeries(ds.labels.length ? ds.labels : ["0:00"], [series("Party", ds.values.length ? ds.values : [0])], "area")], "two-thirds",
-          filtered ? "Only buckets inside the filtered encounter(s) · artifact windows in Players → Rotation"
-                   : "Live graph · artifact windows in Players → Rotation"),
-        card("Parse health", [keyVals([
-          ["Lines parsed", data.parse_health.parsed, FN], ["Dropped", data.parse_health.dropped, FN],
-          ["Encounters", encounters.length, FN], ["Boss", bossAll.length, FN],
-          ["Idle", fmtDur(data.idle_s), null],
-        ])], "third", filtered ? "whole log (parse health is file-level)" : undefined),
-      ])]),
       section("Powers" + tag, [row([
         card("Top party powers" + tag, [bars(partyPowers.slice(0, 10).map(w => w.name), [series("Damage", partyPowers.slice(0, 10).map(w => w.damage))], "horizontal")], "two-thirds", "Hover a bar for exact damage · full attack breakdown in Players"),
         card("Damage by category" + tag, [donut(partyCats.map(c => c.cat), partyCats.map(c => c.damage), "Damage")], "third"),
@@ -1342,24 +1412,10 @@ function App() {
         { label: "Avg Mult", values: sel.map(p => p.avg_mult), kind: "number", fmt: FM },
       ], Math.max(sel.length, 1), false)], "full",
         (enc ? "Focus: " + encLabel(enc) : "Whole log") + " · Pets " + (comparePets ? "included" : "excluded (approx)"))]),
-      ...sel.map(p => section(p.name, [kpis([
-        kpi("DPS", p.dps, FC, "wall-clock"), kpi("Combat DPS", p.combat_dps, FC, "encounter time"),
-        kpi("Total", p.damage, FC, fmtN(p.hits) + " hits"), kpi("Duration", p.duration_s, FD, "in-combat " + fmtDur(p.in_combat_s)),
-        kpi("Crit", 100 * p.crit_rate, FP), kpi("Flank", 100 * p.ca_rate, FP, "avg mult " + p.avg_mult.toFixed(2) + "x"),
-      ])])),
+
     ])];
     if (compareSub === "DPS Timeline") {
-      const sliced = sel.map(p => {
-        if (!enc) return p.timeline;
-        const a = Math.floor(enc.start_rel / data.bucket_s), b = Math.ceil((enc.start_rel + enc.duration_s) / data.bucket_s);
-        return p.timeline.slice(a, b);
-      });
-      const ds = sliced.map(v => downsample(v, data.bucket_s, 160, enc ? enc.start_rel : 0));
-      const labels = ds.reduce((m, d) => (d.labels.length > m.length ? d.labels : m), []);
-      sections.push(section("DPS Timeline", [row([card("DPS over time (" + data.bucket_s + "s buckets)",
-        [timeSeries(labels.length ? labels : ["0:00"],
-          sel.map((p, i) => series(p.name, ds[i] ? ds[i].values : [0])), "line")],
-        "full", data.hasDetail ? "per-" + data.bucket_s + "s bucket DPS" : "live snapshot has no timeline yet")])]));
+      // AliveChart rendered by host below (crosshair/legend/zoom/click)
     } else if (compareSub === "Category Totals") {
       const cats = [...new Set(sel.flatMap(p => catTotals(p.powers).map(c => c.cat)))];
       sections.push(section("Category Totals", [row([card("Damage by category",
@@ -1445,14 +1501,11 @@ function App() {
           kpi("Max hit", p.max_hit, FC, p.max_hit_power || "—"), kpi("Encounters", p.encounters, FN),
           kpi("Healing", p.healing, FC), kpi("Avg Mult", p.avg_mult, FM)]),
         row([
-          card("Top 8 powers", [leaderboard(
-            top8.map(w => (w.pet ? "🐾 " : "") + w.name + " · " + fmtShare(w.damage, total)),
-            top8.map(w => w.damage))], "two-thirds", "share of own damage"),
           card("Taken / shielded", [keyVals([
             ["Damage taken", p.incoming, FC], ["Shielded", p.shielded, FC],
             ["Healing done", p.healing, FC], ["Kills", p.kills, FN],
             ["Class", p.class], ["Handle", p.handle || "—"],
-          ])], "third"),
+          ])], "full"),
         ]),
         row([card("Damage by category", [segBar(cats.map(c => c.cat), cats.map(c => c.damage))], "full")]),
       ]));
@@ -1497,31 +1550,10 @@ function App() {
         kpis([kpi("Activations", acts.length, FN, tlChip + " casts shown · click power below for raw hits"),
           kpi("All activations", p.activations.length, FN), kpi("Hits (raw events)", p.hits, FN),
           kpi("Peak bucket DPS", Math.max(0, ...slice), FC, data.bucket_s + "s buckets")]),
-        row([card(tlMode === "buff" ? "Buff timeline — CA / Crit cast rate (approx)" : "DPS timeline",
-          [tlMode === "buff"
-            ? timeSeries(buffDs.labels, [series("🔵 CA %", buffDs.ca), series("🟡 Crit %", buffDs.crit)], "line")
-            : timeSeries(ds.labels, [series(p.name, ds.values)], "area")], "full",
-          tlMode === "buff" ? "% of categorized casts with Combat Advantage / Crit per window (debuff uptime not in snapshot)"
-            : data.hasDetail ? "per-" + data.bucket_s + "s bucket · hover for exact DPS" : "live snapshot has no timeline yet")]),
-        row([card("Usage frequency", [tbl([
-          { label: "Power", values: usageRows.map(u => u.power), kind: "primary" },
-          { label: "Category", values: usageRows.map(u => u.cat), kind: "chip" },
-          { label: "Activations", values: usageRows.map(u => u.casts), kind: "number", fmt: FN, total: "sum" },
-          { label: "Damage", values: usageRows.map(u => u.damage), kind: "bar", fmt: FC, total: "sum" },
-          { label: "Avg interval", values: usageRows.map(u => div(p.duration_s, u.casts)), kind: "number", fmt: FD },
-        ], Math.max(usageRows.length, 1), true)], "full")]),
         row([card("Rotation heatmap — top 15 powers × " + bucketW + "s buckets", [
           heatmap(heatPowers.map(u => u.power),
             Array.from({ length: W }, (_, i) => fmtClock(t0 + i * bucketW)), heatVals)],
           "full", "activations per " + bucketW + "s bucket" + (bucketW > 5 ? " (5s buckets widened to fit; focus an encounter for true 5s)" : "") + " · click a power below for raw hits")]),
-        row([card("Biggest casts (raw drilldown approx)", [tbl([
-          { label: "Time", values: recent.map(a => fmtClock(a.t_rel)) },
-          { label: "Power", values: recent.map(a => a.power), kind: "primary" },
-          { label: "Category", values: recent.map(a => catKey(a.category)), kind: "chip" },
-          { label: "Damage", values: recent.map(a => a.damage), kind: "bar", fmt: FC },
-          { label: "Base", values: recent.map(a => a.base), kind: "number", fmt: FC },
-          { label: "Flags", values: recent.map(a => [a.flank ? "🔵 CA" : "", a.crit ? "🟡 Crit" : "", a.deflected ? "⚪ Deflected" : ""].filter(Boolean).join(" ") || "—") },
-        ], Math.max(recent.length, 1), false)], "full")]),
       ]));
     } else if (tab === "Damage Out") {
       const cats = catTotals(p.powers);
@@ -1972,6 +2004,52 @@ function App() {
   // ---------- render ----------
   // Streaming build-in: each view remounts (key) and sections fade-up staggered
   // (OpenUI streaming feel); charts/tables/KPIs animate + hover via dashboard-library.
+
+  const pickTime = t => { const e = encounters.find(x => t >= x.start_rel && t <= x.start_rel + x.duration_s)
+      || [...encounters].sort((a, b) => Math.abs(a.start_rel - t) - Math.abs(b.start_rel - t))[0];
+    if (e) openEncounter(e.id); };
+  const homeAlive = () => {
+    const partyTl = [];
+    players.forEach(pl => A(pl.timeline).forEach((v, i) => { partyTl[i] = (partyTl[i] || 0) + n(v); }));
+    const top = [...players].sort((a, b) => b.damage - a.damage).slice(0, 5);
+    const total = sum(players, p => p.damage);
+    return (<div>
+      <AliveChart title="Party DPS" subtitle="hover = crosshair · drag = zoom · click = filter to that fight"
+        dark={dark} bucketS={data.bucket_s || 5} startS={0} onPickTime={pickTime}
+        seriesList={[{ name: "Party", values: (partyTl.length ? partyTl : [0]).map(v => v / (data.bucket_s || 5)) },
+          ...top.slice(0, 3).map(pl => ({ name: pl.name, values: A(pl.timeline).map(v => v / (data.bucket_s || 5)) }))]} />
+      <div style={{ margin: "16px 32px 0" }}><div className="dps-card" style={{ border: "1px solid " + line,
+        borderRadius: 18, background: surface, padding: "18px 20px" }}>
+        <div style={{ fontWeight: 700, fontSize: 16, marginBottom: 10 }}>Damage leaderboard</div>
+        {top.map((pl, i) => (
+          <button key={pkey(pl)} className="dps-leader" title={"Open " + pl.name} aria-label={"Open " + pl.name}
+            onClick={() => openPlayer(pkey(pl))}>
+            <span style={{ width: 22, color: muted, fontWeight: 700 }}>{i + 1}</span>
+            <ClassIcon cls={pl.class} size={26} />
+            <span style={{ fontWeight: 600, minWidth: 150, textAlign: "left" }}>{pl.name}</span>
+            <span className="dps-leader-bar"><i style={{ width: (top[0].damage ? 100 * pl.damage / top[0].damage : 0) + "%",
+              background: CHART_COLORS[i % CHART_COLORS.length] }} /></span>
+            <b>{fmtC(pl.damage)}</b><span style={{ color: muted }}>{fmtShare(pl.damage, total)}</span>
+            <span style={{ color: muted }}>›</span>
+          </button>))}
+      </div></div>
+    </div>);
+  };
+  const compareAlive = () => {
+    const sel = comparePlayers();
+    const enc = encounters.find(e => e.id === compareFocus) || null;
+    return <AliveChart title="DPS Timeline" subtitle={(enc ? encLabel(enc) + " · " : "Whole log · ") + "legend toggles · drag zooms · click filters fight"}
+      dark={dark} bucketS={data.bucket_s || 5} startS={0} onPickTime={pickTime}
+      seriesList={sel.map(p => ({ name: p.name, values: (A(p.timeline).length ? A(p.timeline) : [0]).map(v => v / (data.bucket_s || 5)) }))} />;
+  };
+  const playerAlive = () => {
+    const base = detailBase(); if (!base) return null;
+    const p = scopedPlayer(base, encounters.find(e => e.id === playerFocus) || null, petsIncluded);
+    return <AliveChart title={tlMode === "buff" ? "Buff timeline — CA / Crit cast rate (approx)" : "DPS timeline — " + p.name}
+      subtitle="drag zooms · click filters to that fight" dark={dark}
+      bucketS={data.bucket_s || 5} startS={0} onPickTime={pickTime}
+      seriesList={[{ name: p.name, values: (A(p.timeline).length ? A(p.timeline) : [0]).map(v => v / (data.bucket_s || 5)) }]} />;
+  };
   const dashRenderer = (lang, key) => (
     <ThemeProvider key={key + "-" + mode} mode={mode} lightTheme={lightTheme} darkTheme={darkTheme}>
       <div className="dps-stream" style={{margin:"0 auto",padding:"0 32px"}}>
@@ -1987,7 +2065,6 @@ function App() {
     { key: "sort-" + key, title: "Sort by " + label });
 
   const partyControls = () => {
-    const rows = partyRows();
     const validCompare = compareSel.filter(k => players.some(pl => pkey(pl) === k));
     return (
       <div>
@@ -1999,31 +2076,12 @@ function App() {
         ])}
         {bar([
           pill("Split Pets" + (splitPets ? " ✓" : ""), splitPets, () => setSplitPets(!splitPets),
-            { key: "split", pressed: splitPets, title: data.pets.length ? "Split pets into own rows (" + data.pets.length + ")" : "No pet rows in snapshot" }),
-          label13("Sort"),
-          sortPill("# / Damage", "damage"), sortPill("Player", "name"), sortPill("Class", "class"),
-          sortPill("DPS", "dps"), sortPill("Combat DPS", "combat_dps"), sortPill("Hits", "hits"),
-          sortPill("Duration", "duration_s"),
-          blackBtn("Compare (" + validCompare.length + ")", () => setView("compare"),
-            { key: "cmp", disabled: validCompare.length < 2 }),
-          validCompare.length < 2 && <span key="hint" style={{ fontSize: 12, color: muted }}>tick 2+ players to compare</span>,
-        ])}
-        {bar([label13("Open player / tick to compare"),
+            { key: "split", pressed: splitPets, title: data.pets.length ? "Split pet/companion damage into separate rows (" + data.pets.length + ")" : "No pet rows in snapshot" }),
+          blackBtn("Compare Players (" + validCompare.length + ")", () => setView("compare"),
+            { key: "cmp", disabled: validCompare.length < 2, title: "Tick 2+ players in the table to compare" }),
+          validCompare.length < 2 && <span key="hint" style={{ fontSize: 12, color: muted }}>tick 2+ players in the table · click a row to analyse · click a header to sort</span>,
           helpBtn("players", "Players — drill in",
-            "Click a player (or their row) for the full attack breakdown: every power with icon, hits, damage, crit and Combat Advantage. Tick 2+ checkboxes to compare. DPS includes idle time; Combat DPS only counts time in encounters."),
-          ...rows.map(r => (
-            <span key={r.key} style={{ display: "inline-flex", gap: 4, alignItems: "center" }}>
-              {!r.pet && <input type="checkbox" checked={compareSel.includes(r.key)}
-                onChange={() => toggleIn(compareSel, setCompareSel, r.key)}
-                aria-label={"Select " + r.name + " to compare"}
-                title={"Select " + r.name + " to compare"} style={{ accentColor: accent, width: 18, height: 18 }} />}
-              {pill(r.name, false, () => {
-                  if (r.pet) { const pt = data.pets.find(x => x.owner === r.handle && "🐾 " + x.name === r.name);
-                    if (pt) { openPet(pt); return; } if (r.ownerKey) openPlayer(r.ownerKey); }
-                  else openPlayer(r.key); },
-                { key: "open-" + r.key, title: r.pet ? "Pet of " + r.handle + " — open pet detail" : "Open " + r.name })}
-            </span>
-          )),
+            "Click a row for the full attack breakdown. Tick checkboxes to compare. DPS includes idle; Combat DPS only counts encounter time."),
         ])}
       </div>
     );
@@ -2042,7 +2100,7 @@ function App() {
       : debuffScope === "target" && debuffTarget
         ? players.flatMap(pl => A(pl.raw_hits)).filter(h => h.target === debuffTarget)
       : allActs;
-    const wins = rotShowDebuff && debuffScope !== "player"
+    const wins = rotShowDebuff && rotCats.length && debuffScope !== "player"
       ? debuffWindowsApprox(scopedActs, debuffOpts) : [];
     const winsFor = pl => !rotShowDebuff ? []
       : debuffScope === "player" ? debuffWindowsApprox(pl.activations, debuffOpts) : wins;
@@ -2377,7 +2435,6 @@ function App() {
         pill("Fight type", encGroup === "class", () => setEncGroup("class"), { key: "g-class" }),
         pill("Mob / boss name", encGroup === "mob", () => setEncGroup("mob"), { key: "g-mob" }),
       ])}
-      {note("Click a fight to open Players filtered to it (player/compare focus synced) · Mobs expands its mob breakdown · checkbox or Ctrl/Cmd-click toggles multi-select · Shift-click range-selects · Combine checked = one segment filter, Split clears it · 🔥 = boss · Kill/Wipe detected inference.")}
     </div>
   );
 
@@ -2466,15 +2523,19 @@ function App() {
   }
   function partyIconTable() {
     const rows=partyRows();
-    return iconTable("Players — click a row for full attack breakdown · click a header to sort",
-      [{label:"#",sort:"damage"},{label:"Player",sort:"name"},{label:"Class",sort:"class"},
+    return iconTable("Players",
+      ["✓",{label:"#",sort:"damage"},{label:"Player",sort:"name"},{label:"Class",sort:"class"},
        {label:"Damage",sort:"damage"},{label:"DPS",sort:"dps"},{label:"Combat DPS",sort:"combat_dps"},
        {label:"Hits",sort:"hits"},{label:"Crit",sort:"crit_rate"},{label:"CA",sort:"ca_rate"},{label:"Duration",sort:"duration_s"},"›"],
       rows.map((r,i)=>{const open=()=>{ if(r.pet){ const pt=data.pets.find(x=>x.owner===r.handle&&"🐾 "+x.name===r.name);
           if(pt)openPet(pt); else if(r.ownerKey)openPlayer(r.ownerKey); } else openPlayer(r.key); };
         return (<tr key={r.key} className="dps-row" onClick={open} tabIndex={0} role="button"
         aria-label={"Open "+r.name+" detail"} onKeyDown={e=>{if(e.key==="Enter"||e.key===" "){e.preventDefault();open();}}}
-        style={{cursor:"pointer",background:i%2?(dark?"rgba(129,140,248,0.06)":"rgba(79,70,229,0.03)"):"transparent"}} title={"Open "+r.name+" — full attack breakdown"}>
+        style={{cursor:"pointer",background:i%2?(dark?"rgba(165,163,255,0.06)":"rgba(94,92,230,0.03)"):"transparent"}} title={"Click to analyse "+r.name}>
+        <td style={tdR}>{!r.pet && <input type="checkbox" checked={compareSel.includes(r.key)}
+          onClick={e=>e.stopPropagation()} onChange={()=>toggleIn(compareSel,setCompareSel,r.key)}
+          aria-label={"Select "+r.name+" to compare"} title={"Select "+r.name+" to compare"}
+          style={{accentColor:accent,width:17,height:17}}/>}</td>
         <td style={tdR}>{i+1}</td>
         <td style={tdL}><span style={{display:"inline-flex",gap:10,alignItems:"center"}}><ClassIcon cls={r.class} size={30}/>
           <span><span style={{fontWeight:600}}>{r.name}</span>{r.handle&&<span style={{display:"block",fontSize:11,color:muted}}>{r.pet?"→ ":"@"}{r.handle}</span>}</span></span></td>
@@ -2483,7 +2544,7 @@ function App() {
         <td style={tdR} title="DPS = damage / wall-clock duration (idle included)">{fmtC(r.dps)}</td>
         <td style={tdR} title="Combat DPS = damage / sum of encounter durations active">{fmtC(r.combat_dps)}</td><td style={tdR}>{fmtN(r.hits)}</td>
         <td style={tdR}>{fmtPct(r.crit_rate)}</td><td style={tdR}>{fmtPct(r.ca_rate)}</td><td style={tdR}>{fmtDur(r.duration_s)}</td><td style={{...tdR,color:muted}}>›</td></tr>);}),
-      ["","Total","",fmtC(sum(rows.filter(r=>!r.pet),r=>r.damage)),"","",fmtN(sum(rows.filter(r=>!r.pet),r=>r.hits)),"","",""]);
+      ["","","Total","",fmtC(sum(rows.filter(r=>!r.pet),r=>r.damage)),"","",fmtN(sum(rows.filter(r=>!r.pet),r=>r.hits)),"","","",""]);
   }
 
   // Timeline drilldown: usage click -> activations -> raw hits (native parity)
@@ -2684,7 +2745,7 @@ function App() {
                       () => setExpandedEnc(expandedEnc === e.id ? null : e.id),
                       { key: "encmobs-" + e.id, expanded: expandedEnc === e.id,
                         title: "Expand mob breakdown for " + encLabel(e) })}
-                    {pill(encFilter.length === 1 && encFilter[0] === e.id ? "Filtering ✓" : "Filter parser",
+                    {pill(encFilter.length === 1 && encFilter[0] === e.id ? "Filtering ✓" : "Filter",
                       encFilter.length === 1 && encFilter[0] === e.id,
                       () => openEncounter(e.id),
                       { key: "encf-" + e.id, title: "Filter whole parser to this encounter and open Players" })}
@@ -2753,16 +2814,22 @@ function App() {
         fontWeight: active ? 700 : 500 }}>
       {m && !child
         ? <><span aria-hidden="true" style={{ width: 20, flex: "0 0 20px", textAlign: "center",
-            fontSize: 15, lineHeight: 1 }}>{m[1]}</span><span style={{ flex: 1, minWidth: 0 }}>{m[2]}</span></>
-        : <span style={{ flex: 1, minWidth: 0 }}>{label}</span>}
-      {shortcut && <span className="dps-kbd" aria-hidden="true">Ctrl+{shortcut}</span>}
+            fontSize: 15, lineHeight: 1 }}>{m[1]}</span>{!rail && <span style={{ flex: 1, minWidth: 0 }}>{m[2]}</span>}</>
+        : !rail && <span style={{ flex: 1, minWidth: 0 }}>{label}</span>}
+      {shortcut && !rail && <span className="dps-kbd" aria-hidden="true">Ctrl+{shortcut}</span>}
     </button>); };
-  const navGroup = (title, items) => (
-    <div key={title} style={{ marginBottom: 20 }}>
-      <div style={{ fontSize: 11, fontWeight: 700, letterSpacing: "0.09em",
-        textTransform: "uppercase", color: muted, padding: "0 12px 7px" }}>{title}</div>
-      <div style={{ display: "grid", gap: 2 }}>{items}</div>
-    </div>);
+  const navGroup = (title, items) => {
+    const open = rail || navOpen[title] !== false && (navOpen[title] || title === "Combat");
+    return (
+    <div key={title} style={{ marginBottom: 14 }}>
+      {!rail && <button className="dps-navgroup" aria-expanded={!!open}
+        title={(open ? "Collapse " : "Expand ") + title} aria-label={(open ? "Collapse " : "Expand ") + title}
+        onClick={() => setNavOpen(o => ({ ...o, [title]: !open }))}>
+        <span>{title}</span><span aria-hidden="true" style={{ transition: "transform .24s ease",
+          transform: open ? "rotate(90deg)" : "none", display: "inline-block" }}>›</span>
+      </button>}
+      {open && <div style={{ display: "grid", gap: 2 }}>{items}</div>}
+    </div>); };
   const goHome = () => { setTab("dashboard"); setView("party"); };
   const crumbs = () => {
     const base = view === "player" ? detailBase() : null;
@@ -2828,69 +2895,39 @@ function App() {
     </div>
   );
   const leftNavEl = () => (
-    <aside aria-label="Sections" style={{ width: 264, flex: "0 0 264px", borderRight: "1px solid " + line,
-      padding: "24px 16px", position: "sticky", top: 66, height: "calc(100vh - 66px)", overflowY: "auto",
-      background: surface }}>
-      <div style={{ fontSize: 12, color: muted, padding: "0 12px 16px" }}>
-        {sessionMode === "live" ? "● Live recording" : "🕘 Past Log"} · {players.length} players · {encounters.length} fights
-      </div>
+    <aside aria-label="Sections" className="dps-sidebar" style={{ width: rail ? 64 : 248, flex: "0 0 " + (rail ? 64 : 248) + "px",
+      borderRight: "1px solid " + line, padding: rail ? "18px 8px" : "18px 12px",
+      position: "sticky", top: 61, height: "calc(100vh - 61px)", overflowY: "auto",
+      background: dark ? "rgba(17,26,46,.72)" : "rgba(255,255,255,.72)",
+      backdropFilter: "saturate(180%) blur(20px)", WebkitBackdropFilter: "saturate(180%) blur(20px)",
+      transition: "width .28s cubic-bezier(.22,1,.36,1), flex-basis .28s cubic-bezier(.22,1,.36,1)" }}>
       {navGroup("Overview", [
         navItem("⌂  Home", activeTab === "dashboard", goHome, "nav-home", false, 1),
-        navItem("?  Guided tour", false, () => setTourStep(0), "nav-tour"),
       ])}
       {navGroup("Combat", [
         navItem("◉  Players (" + players.length + ")", activeTab === "players" && view === "party",
           () => { setTab("players"); setView("party"); }, "nav-players", false, 2),
-        ...(activeTab === "players" && (view === "party" || view === "player")
-          ? [...players].sort((a, b) => b.damage - a.damage).slice(0, 10).map(pl =>
-              navItem(pl.name + " · " + fmtC(pl.damage), view === "player" && detailKey === pkey(pl),
-                () => openPlayer(pkey(pl)), "nav-" + pkey(pl), true))
-          : []),
         navItem("⚔  Encounters (" + encounters.length + ")", activeTab === "encounters",
           () => setTab("encounters"), "nav-enc", false, 3),
-        // Individual boss fights: same openEncounter scope as clicking the
-        // fight in Encounters (party filter + player/compare focus synced,
-        // opens Players) — visible from every tab, not just Encounters.
-        ...encounters.filter(isBoss).map(e =>
-          navItem("🔥 " + encLabel(e).replace(" 🔥", "") + " · " + fmtDur(e.duration_s),
-            encFilter.length === 1 && encFilter[0] === e.id,
-            () => openEncounter(e.id), "nav-boss-" + e.id, true)),
-        ...(encFilter.length ? [navItem("Clear encounter filter (" + encFilter.length + ")", false,
-          clearEncFilter, "nav-clearf", true)] : []),
-        ...(activeTab === "encounters" ? [
-          navItem("🔥 Boss fights (" + encounters.filter(isBoss).length + ")", encClass === "Boss",
-            () => { setTab("encounters"); setEncClass("Boss"); setSegMode("boss"); }, "nav-boss", true),
-          navItem("Segments: Encounter", segMode === "encounter", () => { setTab("encounters"); setSegMode("encounter"); setEncClass("All"); }, "nav-seg-enc", true),
-          navItem("Segments: 5m windows", segMode === "5m", () => { setTab("encounters"); setSegMode("5m"); setEncClass("All"); }, "nav-seg-5m", true),
-          navItem("Segments: Session", segMode === "session", () => { setTab("encounters"); setSegMode("session"); setEncClass("All"); }, "nav-seg-sess", true),
-        ] : []),
         navItem("⇄  Compare", activeTab === "players" && view === "compare",
           () => { setTab("players"); setView("compare"); }, "nav-compare", false, 4),
         navItem("↻  Party Rotation", activeTab === "players" && view === "rotation",
           () => { setTab("players"); setView("rotation"); }, "nav-rot", false, 5),
+        ...(encFilter.length ? [navItem("✕  Clear fight filter (" + encFilter.length + ")", false,
+          clearEncFilter, "nav-clearf")] : []),
       ])}
-      {(!fewer || moreTabs) && navGroup("Advanced", [
-        navItem("◎  Diagnostics", activeTab === "diagnostics", () => setTab("diagnostics"), "nav-diag", false, 6),
+      {navGroup("Advanced", [
+        navItem("◎  Diagnostics", activeTab === "diagnostics",
+          () => { setMoreTabs(true); setTab("diagnostics"); }, "nav-diag", false, 6),
         navItem("⇩  Exports — JSON", false, exportJson, "nav-xj"),
         navItem("⇩  Improvement bundle", false, exportBundle, "nav-xb"),
         ...(isTauri ? [navItem("⇩  Export diagnostics (share)", false, exportDiagnostics, "nav-diagx")] : []),
+        navItem("?  Guided tour", false, () => setTourStep(0), "nav-tour"),
       ])}
-      {fewer && !moreTabs && (
-        <button className="dps-pill" title="Show Advanced sections" aria-expanded={moreTabs} onClick={() => setMoreTabs(true)}
-          style={{ background: "none", border: "none", color: muted, cursor: "pointer",
-            fontFamily: "Inter, sans-serif", fontSize: 13, padding: "4px 12px" }}>
-          + Advanced (Diagnostics / Exports)
-        </button>)}
-      <div style={{ marginTop: 14, padding: 14, borderRadius: 12, fontSize: 13, lineHeight: 1.55,
-        background: subtle, color: muted }}>
-        <b style={{ color: ink }}>Where am I?</b><br />
-        {sessionMode === "live" ? "Live" : "Past Log"} › {activeTab === "dashboard" ? "Home"
-          : activeTab === "encounters" ? "Encounters"
-          : activeTab === "diagnostics" ? "Diagnostics"
-          : view === "compare" ? "Compare" : view === "rotation" ? "Party Rotation"
-          : view === "player" ? "Players › player detail" : "Players"}.
-        Pick a section on the left; click a name to drill into its detail.
-      </div>
+      {!rail && snap && <div style={{ marginTop: 10, padding: "10px 12px", fontSize: 12, color: muted, lineHeight: 1.6 }}>
+        {players.length} players · {encounters.length} fights
+        {shownName ? <><br />{shownName}</> : null}
+      </div>}
     </aside>
   );
 
@@ -2917,9 +2954,13 @@ function App() {
         aria-label="Choose combat log file" title="Choose combat log file"
         onChange={e => onFile(e.target.files[0])} />
       {/* ===== Top bar: source (Live | Past Log), Open Past Log, Settings ===== */}
-      <header style={{ display: "flex", alignItems: "center", gap: 16, padding: "12px 32px",
-        background: surface, borderBottom: "1px solid " + line, position: "sticky", top: 0, zIndex: 40,
-        flexWrap: "wrap" }}>
+      <header className="dps-topbar" style={{ display: "flex", alignItems: "center", gap: 14, padding: "10px 24px",
+        background: dark ? "rgba(11,18,32,.72)" : "rgba(251,251,253,.72)",
+        backdropFilter: "saturate(180%) blur(20px)", WebkitBackdropFilter: "saturate(180%) blur(20px)",
+        borderBottom: "1px solid " + line, position: "sticky", top: 0, zIndex: 40, flexWrap: "wrap" }}>
+        <button className="dps-pill" style={actionBtn} aria-label={rail ? "Expand sidebar" : "Collapse sidebar"}
+          aria-expanded={!rail} title={rail ? "Expand sidebar" : "Collapse sidebar to icons"}
+          onClick={() => setRail(!rail)}>☰</button>
         <div style={{ display: "flex", alignItems: "center", gap: 12, minWidth: 200 }}>
           <div style={{ width: 38, height: 38, borderRadius: 10, background: accent, color: accentInk,
             display: "grid", placeItems: "center", fontWeight: 800, fontSize: 19 }}>∿</div>
@@ -2939,13 +2980,11 @@ function App() {
             title="Uploaded finished log — preserved while Live streams"
             onClick={() => setSessionMode("history")}>🕘 PAST LOG{historySnap ? " (" + A(O(historySnap.detail).encounters).length + ")" : ""}</button>
         </div>
-        <div style={{ fontSize: 13, color: muted, lineHeight: 1.4 }}>
-          {sessionMode === "live"
-            ? <><b style={{ color: dark ? "#2dd4bf" : "#047857" }}>● Recording</b> — new combat appears as it happens</>
-            : pastStatus
-              ? <><b style={{ color: dark ? "#2dd4bf" : "#047857" }}>● Past Log</b> — {pastStatus}</>
-              : <><b style={{ color: ink }}>Past Log</b> — old fights from a log file; Live keeps recording</>}
-          {snap && <><br />{shownName} · {fmtN(lines)} lines · {fmtN(data.parse_health.parsed)} parsed, {fmtN(data.parse_health.dropped)} dropped</>}
+        <div title={status + (shownName ? " · " + shownName : "") + (snap ? " · " + fmtN(lines) + " lines · " + fmtN(data.parse_health.parsed) + " parsed, " + fmtN(data.parse_health.dropped) + " dropped" : "")}
+          style={{ display: "flex", alignItems: "center", gap: 7, fontSize: 13, fontWeight: 600, color: muted }}>
+          <span className="dps-live-dot" style={{ background: sessionMode === "live" ? "#30d158" : "#98989f", animation: sessionMode === "live" ? undefined : "none" }} />
+          {sessionMode === "live" ? "Live" : "Past Log"}
+          {snap && <span style={{ fontWeight: 500 }}>{players.length} players · {encounters.length} fights</span>}
         </div>
         {helpBtn("live-vs-past", "Live or Past Log?",
           "🔴 Live streams from the DPSPULSE companion while you play — numbers update as you fight. 🕘 Past Log is a finished combat .log you upload; it is parsed in your browser and never leaves this device. You can keep both and switch freely.")}
@@ -2990,13 +3029,18 @@ function App() {
                   <div style={{ fontSize: 12, color: muted, lineHeight: 1.55, marginBottom: 8,
                     wordBreak: "break-all" }}>
                     {tauriInfo.logFolder
-                      ? "Log folder: " + tauriInfo.logFolder
-                      : "No log folder chosen yet — pick Neverwinter\\Live\\logs\\GameClient and DPSPULSE watches it; a new /combatlog 1 file auto-records live."}
+                      ? "Auto-found: " + tauriInfo.logFolder + " (scanned each launch, never remembered)"
+                      : "Scanning common Neverwinter locations… if nothing is found, pick the folder manually (this session only)."}
+                    <br />Status: {status}{pastStatus ? " · " + pastStatus : ""}{tauriInfo.scanStatus ? <><br />{tauriInfo.scanStatus}</> : null}
                   </div>
                   <button className="dps-pill" style={{ ...actionBtn, width: "100%" }}
-                    title="Choose the Neverwinter GameClient log folder (watched natively)"
-                    aria-label="Choose log folder" onClick={chooseLogFolder}>
-                    📁 Choose log folder…</button>
+                    title="Rescan this PC for the Neverwinter log folder"
+                    aria-label="Rescan for log folder" onClick={rescanLogFolder}>
+                    🔍 Rescan for log folder</button>
+                  <button className="dps-pill" style={{ ...actionBtn, width: "100%", marginTop: 8 }}
+                    title="Manually choose the GameClient log folder (this session only, not remembered)"
+                    aria-label="Choose log folder manually" onClick={chooseLogFolder}>
+                    📁 Choose manually…</button>
                   <button className="dps-pill" style={{ ...actionBtn, width: "100%", marginTop: 8 }}
                     title={tauriInfo.pastPaused
                       ? "Resume Past Log live updates — lines written while paused are caught up, nothing lost"
@@ -3040,7 +3084,7 @@ function App() {
       {leftNav && leftNavEl()}
       <main id="dps-main" style={{ flex: 1, minWidth: 0 }} aria-label="DPSPULSE dashboard">
       <div style={{ margin: "0 auto", padding: "24px 32px" }}>
-        <div role="status" aria-live="polite" style={{ fontSize: 13, color: muted, padding: "0 0 4px" }}>{status}</div>
+        <div role="status" aria-live="polite" className="dps-sr">{status}</div>
         {errorBanner && (
           <div role="alert" style={{ border: "1px solid " + (dark ? "#f87171" : "#dc2626"),
             borderRadius: 12, padding: "12px 16px", margin: "10px 0", background: dark ? "rgba(248,113,113,0.12)" : "#fef2f2",
@@ -3060,10 +3104,10 @@ function App() {
         {!snap && liveUrl && (
           <div role="status" style={{ border: "1px solid " + line, borderRadius: 16,
             padding: 24, marginTop: 16, background: surface }}>
-            <div style={{ fontSize: 17, fontWeight: 700 }}>Connecting to your remembered log…</div>
+            <div style={{ fontSize: 17, fontWeight: 700 }}>Scanning for your Neverwinter log…</div>
             <div style={{ fontSize: 13, color: muted, margin: "8px 0 16px", lineHeight: 1.65 }}>
               {tauriInfo.logFolder
-                ? <>Source: <code>{tauriInfo.logFolder}</code> (remembered on this PC). </>
+                ? <>Auto-found: <code>{tauriInfo.logFolder}</code>. </>
                 : null}
               Parsing runs in the background — Home appears as soon as the first
               snapshot arrives. If this stays over ~10 seconds, use Open Past Log
@@ -3074,7 +3118,6 @@ function App() {
           </div>)}
         {!snap && !liveUrl && (
           <div>
-            {flowSteps(pct !== null ? 2 : 1)}
             <div style={{ display: "flex", gap: 12, flexWrap: "wrap", marginTop: 12 }}>
               <div role="region" aria-label="Drop combat log here" title="Drop your combat .log file here"
                 style={{ flex: "1 1 320px", border: "1.5px dashed " + (drag ? accent : line), borderRadius: 16,
@@ -3107,11 +3150,11 @@ function App() {
                 <div style={{ fontSize: 17, fontWeight: 700, marginTop: 4 }}>Live — watch numbers as you fight</div>
                 <div style={{ fontSize: 13, color: muted, margin: "8px 0 16px", lineHeight: 1.65 }}>
                   {isTauri
-                    ? "Choose your GameClient log folder in Settings — DPSPULSE watches it and records each new /combatlog 1 file live, right in this window."
+                    ? "DPSPULSE auto-scans this PC for your Neverwinter log folder every launch — nothing to pick, nothing remembered. Manual pick in Settings if scan misses."
                     : "Run the DPSPULSE companion on your PC, then open the live link it shows you. This page then streams your current fight in real time."}
                 </div>
                 {isTauri
-                  ? blackBtn("📁 Choose log folder…", chooseLogFolder, { key: "live-folder" })
+                  ? blackBtn("🔍 Rescan for log folder", rescanLogFolder, { key: "live-folder" })
                   : pill("Live needs the companion app", false, () => setHelpId("live-vs-past"),
                       { key: "live-how", title: "How Live works" })}
                 <div style={{ fontSize: 12, color: muted, marginTop: 16, lineHeight: 1.6 }}>
@@ -3120,11 +3163,6 @@ function App() {
                 </div>
               </div>
             </div>
-            {emptyState("🏠", "Your dashboard is empty — for now",
-              isTauri
-                ? "Open a Past Log or choose a log folder and Home fills in first: party damage, leaderboard, DPS graph and recent fights. Then drill into Players, Encounters, Compare and Rotation."
-                : "Upload a Past Log (or connect Live) and Home fills in first: party damage, leaderboard, DPS graph and recent fights. Then drill into Players, Encounters, Compare and Rotation.",
-              pill("? Take the 30-second tour", false, () => setTourStep(0), { key: "empty-tour" }))}
           </div>
         )}
         {!snap && liveUrl && <div>{flowSteps(2)}{skeleton(isTauri ? "Waiting for native app — dashboard loading…" : "Waiting for companion — dashboard loading…")}
@@ -3143,8 +3181,21 @@ function App() {
 
         {snap && (
           <div>
-            {crumbs()}
-            <h1 style={{ fontSize: 28, fontWeight: 800, margin: "8px 0 2px", letterSpacing: "-0.02em" }}>
+            <div role="tablist" aria-label="Analysis" className="dps-toptabs">
+              {[["players", "Players (" + players.length + ")"], ["encounters", "Encounters (" + encounters.length + ")"],
+                ...(!fewer || moreTabs ? [["diagnostics", "Diagnostics"]] : [])].map(([k, label]) => (
+                <button key={k} role="tab" aria-selected={activeTab === k}
+                  className={"dps-toptab" + (activeTab === k ? " dps-toptab-on" : "")}
+                  title={label} aria-label={label}
+                  onClick={() => { if (k === "players") { setTab("players"); if (view === "player" || view === "pet") setView("party"); }
+                    else setTab(k); }}>{label}</button>))}
+              <span style={{ flex: 1 }} />
+              <button className="dps-toptab" title={fewer && !moreTabs ? "Show niche analysis tabs" : "Hide the niche analysis tabs"}
+                aria-label={fewer && !moreTabs ? "Show more tabs" : "Fewer tabs"}
+                onClick={() => { if (fewer && !moreTabs) { setMoreTabs(true); } else { setFewer(true); setMoreTabs(false); } }}>
+                {fewer && !moreTabs ? "+7 more" : "Fewer tabs"}</button>
+            </div>
+            <h1 style={{ fontSize: 28, fontWeight: 800, margin: "14px 0 2px", letterSpacing: "-0.02em" }}>
               {activeTab === "dashboard" ? (sessionMode === "live" ? "Live combat" : "Past Log — session summary")
                 : activeTab === "encounters" ? "Encounters"
                 : activeTab === "diagnostics" ? "Diagnostics · Advanced"
@@ -3154,8 +3205,13 @@ function App() {
                 : view === "pet" ? "Pet detail" : "Players"}
             </h1>
             <p style={{ margin: "0 0 6px", color: muted, fontSize: 14 }}>
-              Party first, then players, rotation and encounters — in that order, every time.
-              {!leftNav && " Use the section row below (left navigation is off in Settings)."}
+              {activeTab === "dashboard" ? "Who won, which fight, what changed — click any graph point to filter to that fight."
+                : activeTab === "encounters" ? "Every fight segmented. Click a fight to filter the whole parser to it; tick to combine."
+                : activeTab === "diagnostics" ? "Parse health, evidence and exports — only when numbers look wrong."
+                : view === "compare" ? "Same fight, side by side. Legend toggles series; drag the graph to zoom."
+                : view === "rotation" ? "Every cast as an icon lane. Drag to pan, scroll to zoom, hover a cast."
+                : view === "player" ? "Full attack breakdown for one player — every power, cast and raw hit."
+                : "Ranked party table, rotation below — exactly like NW Hub. Click a row to analyse."}
             </p>
             {!leftNav && bar([
               pill("⌂ Home", activeTab === "dashboard", goHome, { key: "t-dash" }),
@@ -3211,30 +3267,9 @@ function App() {
         )}
       </div>
 
-      {snap && activeTab === "dashboard" && (
-        <div style={{ margin: "0 auto", padding: "0 32px" }}>
-          {bar([label13("🏠 Home · Overview — start here, then drill in"),
-            helpBtn("home", "Home · Overview",
-              "The whole run at a glance: party damage, combat time, top Combat DPS, leaderboard, party DPS graph, top powers and recent fights. Combat DPS = damage ÷ encounter time (idle excluded); DPS includes idle. Click Players or Encounters to drill in."),
-            pill("👥 Players →", false, () => { setTab("players"); setView("party"); }, { key: "home-players" }),
-            pill("🔥 Encounters →", false, () => setTab("encounters"), { key: "home-enc" }),
-            pill("⚖️ Compare →", false, () => { setTab("players"); setView("compare"); }, { key: "home-cmp" }),
-            pill("🔁 Rotation →", false, () => { setTab("players"); setView("rotation"); }, { key: "home-rot" }),
-            ...(encFilter.length ? [
-              <span key="home-filt" style={{ fontSize: 13, fontWeight: 600,
-                color: dark ? "#fdba74" : "#c2410c" }}>
-                🔶 Home filtered to {encFilter.map(id => {
-                  const e = encounters.find(x => x.id === id);
-                  return e ? encLabel(e) : "#" + id; }).join(", ")}
-              </span>,
-              pill("Clear filter — whole log", false, clearEncFilter, { key: "home-clearf" }),
-            ] : []),
-          ])}
-        </div>
-      )}
+      {snap && activeTab === "dashboard" && homeAlive()}
       {snap && activeTab === "dashboard" && dashRenderer(dashboardLang(), "dashboard")}
       {snap && activeTab === "players" && view === "party" && partyIconTable()}
-      {snap && activeTab === "players" && view === "party" && dashRenderer(partyLang(), "party")}
       {snap && activeTab === "players" && view === "party" && players.length > showRows && (
         <div style={{ textAlign: "center", margin: "12px 0" }}>
           <button className="dps-pill" style={actionBtn} title="Show more players"
@@ -3245,24 +3280,25 @@ function App() {
         <div>
           <div style={{ margin: "0 auto", padding: "0 32px" }}>{rotationControls()}</div>
           <RotationLanes />
-          {dashRenderer(rotationLang(), "rotation")}
         </div>
       )}
       {snap && activeTab === "players" && view === "rotation" && data.hasDetail && (
-        <div><RotationLanes />{dashRenderer(rotationLang(), "rotation-page")}</div>
+        <div><RotationLanes /></div>
       )}
       {snap && activeTab === "players" && view === "rotation" && !data.hasDetail && (
         <div style={{ margin: "0 auto", padding: "0 32px" }}>
           {emptyState("🔁", "No rotation data yet", "Cast-by-cast lanes need detailed combat lines. They appear automatically once fighting starts (Live) or a full Past Log is parsed.")}
         </div>
       )}
-      {snap && activeTab === "players" && view === "compare" && compareSel.length >= 2 && compareIconTables()}
       {snap && activeTab === "players" && view === "compare" && compareSel.length >= 2 &&
         compareSub === "Activations" && compareActBars()}
       {snap && activeTab === "players" && view === "compare" && compareSel.length >= 2 &&
         dashRenderer(compareLang(), "compare-" + compareSub)}
+      {snap && activeTab === "players" && view === "compare" && compareSel.length >= 2 &&
+        compareSub === "DPS Timeline" && compareAlive()}
       {snap && activeTab === "players" && view === "compare" && compareSel.length < 2 && partyIconTable()}
       {snap && activeTab === "players" && view === "player" && playerIconBreakdown()}
+      {snap && activeTab === "players" && view === "player" && playerTab === "Timeline & Powers" && playerAlive()}
       {snap && activeTab === "players" && view === "player" && playerTab === "Timeline & Powers" && timelineDrill()}
       {snap && activeTab === "players" && view === "player" && dashRenderer(playerLang(), "player-" + playerTab)}
       {snap && activeTab === "players" && view === "pet" && petDetail()}
